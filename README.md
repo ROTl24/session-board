@@ -1,110 +1,401 @@
-# session-board
+<div align="center">
 
-会话看板：跨所有项目列出 Claude 桌面应用里各会话的状态，不用在侧边栏里逐个分组展开、滚动查找。有两种用法：聊天旁的面板，和一个单独的 Windows 窗口。
+<img src="docs/images/logo.svg" width="88" height="88" alt="session-board logo" />
 
-## 安装与打开
+<h1>session-board</h1>
 
-需要 Claude 桌面应用提供 `ccd_session_mgmt` 会话管理工具，并支持本插件的钩子模块；仅安装终端版 Claude Code 不能获取桌面会话。Windows 独立窗口的系统要求见下文。
+<p>
+  <strong>跨项目的 Claude 桌面端会话看板与 Windows 液态玻璃浮窗</strong><br />
+  一眼掌握所有并行会话的真实状态——在等你回复、刚完成、报错还是正在思考——告别侧边栏里反复展开与滚动查找。
+</p>
 
-在终端运行：
+<p>
+  <img src="https://img.shields.io/badge/version-0.2.20-D97757?style=flat-square" alt="Version 0.2.20" />
+  <img src="https://img.shields.io/badge/Claude_Desktop-Plugin-1F1E1D?style=flat-square" alt="Claude Desktop Plugin" />
+  <img src="https://img.shields.io/badge/platform-Windows_10_%2F_11-2A78D6?style=flat-square" alt="Windows 10 / 11" />
+  <img src="https://img.shields.io/badge/UI-WPF_%2B_Composition-2E9E4F?style=flat-square" alt="WPF + Windows.UI.Composition" />
+  <img src="https://img.shields.io/badge/runtime-Zero_Dependencies-6E6D67?style=flat-square" alt="Zero Dependencies" />
+</p>
 
-```powershell
-claude plugin marketplace add ROTl24/session-board
+<p>
+  <a href="#核心特性">核心特性</a> &nbsp;·&nbsp;
+  <a href="#界面预览">界面预览</a> &nbsp;·&nbsp;
+  <a href="#快速安装">快速安装</a> &nbsp;·&nbsp;
+  <a href="#使用指南">使用指南</a> &nbsp;·&nbsp;
+  <a href="#工作原理">工作原理</a> &nbsp;·&nbsp;
+  <a href="#开发指南">开发指南</a>
+</p>
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.png" />
+  <img src="docs/images/hero-light.png" alt="session-board 完整亚克力窗口与液态玻璃浮窗预览" width="100%" />
+</picture>
+
+<p>
+  <sub>左：Windows 亚克力完整窗口 &nbsp;|&nbsp; 右上：液态玻璃智能落卡提醒 &nbsp;|&nbsp; 右下：展开后的实时会话动态列表（随 GitHub 主题自动切换浅 / 深色）</sub>
+</p>
+
+</div>
+
+---
+
+## 核心特性
+
+当你同时推进多个项目的 Claude 会话时，最耗神的不是等待模型输出，而是不断切回桌面端、在侧边栏各个分组里翻找「哪个在等我确认、哪个刚跑完、哪个报错卡住了」。**session-board** 通过 **内置面板** 与 **Windows 独立浮窗** 两种形态彻底解决这个问题：
+
+| 维度 | 亮点说明 |
+| :--- | :--- |
+| **优先级自动归类** | 跨所有项目聚合会话，按处理紧急度排序：**等你处理 → 出错 → 完成未读 → 运行中 → 已停下**，一秒聚焦最该处理的任务。 |
+| **双形态无缝协同** | 支持聊天旁的 Claude 内置面板与小组件（`/session-board`），也支持脱离 Claude 独立存在的 Windows 原生窗口与顶置浮窗（`/session-board-window`）。 |
+| **实时进度与一键停止** | 浮窗卡片第二行直出各会话当前动作（`正在思考`、`已搜索“…”`、`已读 README.md` 或回复首行），悬停即可一键关注、跳转或 **远程停止** 当前轮次。 |
+| **液态玻璃与物理动效** | 基于 `Windows.UI.Composition` 打造薄液态玻璃质感，DWM 垂直同步统一帧时钟、弹簧变形、惯性甩动、三边磁吸胶囊与局部精准刷新。 |
+| **多屏混合 DPI 自适应** | 内置 `PerMonitorV2` 声明，在 150% 笔记本屏与 100% 外接屏间自由拖拽不发虚，跨屏磁吸与停靠比例精准换算。 |
+| **零额外依赖、即装即用** | 无需安装额外运行时或预编译二进制；首次打开独立窗口时自动调用 Windows 自带 `.NET Framework 4` 编译器（`csc.exe`）按需编译并缓存。 |
+
+---
+
+## 界面预览
+
+### 动态演示
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/demo-dark.gif" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/demo-light.gif" />
+    <img src="docs/images/demo-light.gif" alt="浮窗动态演示：会话完成提醒、展开列表、实时动态、悬停停止与吸顶胶囊" width="640" />
+  </picture>
+  <br />
+  <sub>会话跑完铃铛轻摇落卡 → 点铃铛叠成卡片栈 → 展开列表看实时动态 → 悬停露出关注 / 跳转 / 停止 → 拖到顶边吸成胶囊</sub>
+</div>
+
+### 完整窗口：浅色与深色双主题
+
+跟随 Windows 系统浅色 / 深色模式自动切换，Windows 11 22H2+ 启用原生系统亚克力毛玻璃，支持「全部 / 关注」快速筛选、悬停一键星标、置顶以及一键收起为浮窗。
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/full-light.png" alt="完整窗口浅色主题" width="92%" />
+      <br />
+      <sub><strong>浅色模式 · Light</strong> — 暖象牙亚克力底色</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/full-dark.png" alt="完整窗口深色主题" width="92%" />
+      <br />
+      <sub><strong>深色模式 · Dark</strong> — 炭黑亚克力与柔和亮边</sub>
+    </td>
+  </tr>
+</table>
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/full-states-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/full-states-light.png" />
+    <img src="docs/images/full-states-light.png" alt="完整窗口只看关注与数据过期提示、还没有数据的空状态" width="92%" />
+  </picture>
+  <br />
+  <sub><strong>只看关注 · 数据过期</strong> — 超过 1 分钟没有新数据时顶部写明停在何时、为什么 &nbsp;|&nbsp; <strong>还没有数据</strong> — 首次安装尚无会话写入时</sub>
+</div>
+
+### 液态玻璃浮窗：全状态交互
+
+浮窗始终置顶，采用薄液态玻璃呈现（背后桌面半模糊透出，勾勒外圈细线、内圈折光白边与下沿微暗），以下预览随 GitHub 主题自动呈现浅色 / 深色效果：
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/island-toolbar-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/island-toolbar-light.png" />
+    <img src="docs/images/island-toolbar-light.png" alt="浮窗工具条的三种状态" width="94%" />
+  </picture>
+  <br />
+  <sub><strong>工具条</strong> — 有人等你（铃铛角标计数） &nbsp;|&nbsp; 都在运行（蓝色转圈） &nbsp;|&nbsp; 全部停下（火花图标）</sub>
+</div>
+
+<br />
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/island-stack-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/island-stack-light.png" />
+        <img src="docs/images/island-stack-light.png" alt="浮窗卡片堆叠态" width="100%" />
+      </picture>
+      <br />
+      <sub><strong>卡片堆叠</strong> — 点击铃铛展开，最紧急卡片置顶完整显示，下方叠露两层卡边</sub>
+    </td>
+    <td align="center" width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/island-alert-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/island-alert-light.png" />
+        <img src="docs/images/island-alert-light.png" alt="浮窗智能提醒态" width="100%" />
+      </picture>
+      <br />
+      <sub><strong>智能落卡提醒</strong> — 会话完成、等待或出错时铃铛轻摇，自动滑落最紧急卡片，6 秒收回</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/island-spread-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/island-spread-light.png" />
+        <img src="docs/images/island-spread-light.png" alt="浮窗展开列表态" width="100%" />
+      </picture>
+      <br />
+      <sub><strong>实时动态列表</strong> — 点击卡片栈展开最多 6 张，第二行直出实时工具调用与回复首行</sub>
+    </td>
+    <td align="center" width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/island-hover-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/island-hover-light.png" />
+        <img src="docs/images/island-hover-light.png" alt="浮窗卡片悬停操作" width="100%" />
+      </picture>
+      <br />
+      <sub><strong>悬停快捷操作</strong> — 左上 <code>×</code> 暂移，右侧 <code>★</code> 关注、<code>↩</code> 跳转回复；运行中的会话另有 <code>■</code> 停止（见动态演示）</sub>
+    </td>
+  </tr>
+</table>
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/island-dock-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/island-dock-light.png" />
+    <img src="docs/images/island-dock-light.png" alt="浮窗吸在顶边、左边、右边的胶囊，以及指针移入后展开" width="94%" />
+  </picture>
+  <br />
+  <sub><strong>三边磁吸胶囊</strong> — 拖近或轻甩至屏幕顶边、左边或右边自动吸边缩成极简胶囊（顶边横排、左右竖排），指针移入展开（右上）、离开约 0.6 秒收回</sub>
+</div>
+
+---
+
+## 快速安装
+
+本仓库本身即是一个可直接挂载的本地 Claude 插件市场（`.claude-plugin/marketplace.json`）：
+
+```bash
+# 1. 克隆本仓库到本地（请使用真实目录路径）
+git clone https://github.com/ROTl24/session-board.git
+
+# 2. 将本仓库添加为本地插件市场
+claude plugin marketplace add ./session-board
+
+# 3. 安装插件
 claude plugin install session-board@session-board
 ```
 
-安装后，在 Claude 桌面应用里新开或重新打开一个会话：
+安装完成后，**新开或重新打开**一个 Claude 桌面端会话即可生效。
 
-- 输入 `/session-board` 打开聊天旁的面板。
-- Windows 上输入 `/session-board-window` 打开独立窗口，也可以点面板里的「独立窗口」。第一次打开会自动编译，需等几秒。
+> [!WARNING]
+> **请勿使用 Windows 目录联接（junction）将本仓库挂入其他插件市场目录。**
+> Claude 引擎会将联接解析为真实路径，若发现钩子文件不在目标市场目录内会拒绝加载插件，导致所有会话停止写入看板数据。
 
-更新插件：
+### 快捷指令
 
-```powershell
-claude plugin marketplace update session-board
-claude plugin update session-board@session-board
+| 指令 | 作用 |
+| :--- | :--- |
+| `/session-board` | 打开 Claude 桌面端内置看板面板（未打开面板时后台仍照常刷新数据） |
+| `/session-board-window` | 打开独立的 Windows 看板窗口 / 浮窗（也可点击面板上的「独立窗口」按钮） |
+
+---
+
+## 使用指南
+
+### 会话状态分组
+
+会话依据 Claude 桌面端侧边栏标记自动归类，分组顺序即推荐处理优先级：
+
+| 分组 | 含义 | 说明 |
+| :--- | :--- | :--- |
+| **等你处理** | 正在等你批准操作或回答问题 | 最高优先级，置顶高亮 |
+| **出错** | 会话执行过程中发生错误 | 紧随其后提醒排查 |
+| **完成未读** | 已完成回复，你尚未点开查看 | 在独立窗口与浮窗中排在运行中之前 |
+| **运行中** | 模型正在思考或调用工具 | 浮窗卡片第二行实时展示当前动态 |
+| **已停下** | 已读空闲的历史会话 | 「全部」仅列 24 小时内；「只看关注」不限时间；完整窗口默认折叠 |
+
+> 未带桌面端侧边栏标记的会话，自动按运行状态分为「运行中」与「已停下」。
+
+### 1. 内置面板与小组件
+
+- **手动按需打开**：面板不会自动弹出，通过 `/session-board` 随时呼出。
+- **一键关注与跳转**：每行带 `☆` 关注按钮；点击会话标题通过系统打开 `claude://` 链接，直接切到对应会话。
+- **关注提醒**：已关注的会话状态变化时会弹出系统提示；列表每 10 秒自动刷新，本会话自身状态变化时立即刷新。
+- **小组件模式**：仅展示紧凑文字列表，行数不足时末尾自动提示剩余未列出数量。
+
+### 2. Windows 独立窗口与浮窗
+
+#### 完整窗口
+- 支持顶部「全部 / 关注」切换、一键收起为浮窗、窗口置顶。
+- 鼠标移到会话行上，右侧时间戳切换为 `☆`（实心 `★` 表示已关注），右键菜单同样提供快捷操作；关闭完整窗口即退出看板。
+
+#### 液态玻璃浮窗
+- **工具条与状态指示**：从左到右依次为状态图标、打开完整窗口、只看关注、带未处理角标（等你 + 出错 + 完成未读）的铃铛。数字位数增多时工具条自动平滑拓宽，不遮挡铃铛。
+  - **蓝色转圈**：有会话正在运行
+  - **火花图标**：当前空闲
+  - **时钟 +「停在 N 分钟前」**：超 1 分钟无新数据（无开着的 Claude 会话在更新，或读取会话列表出错），悬停查看具体原因；文字显隐时工具条自适应宽度
+- **卡片堆叠与展开**：点铃铛展开叠成一摞，再点收起；点卡片栈展开为最多 6 张的列表（超出折叠为「还有 N 个，打开完整窗口」），点击任意卡片直达该会话。
+- **卡片悬停操作**：
+  - 左上角 `×`：暂时移出浮窗，该会话状态再次变化时重新出现
+  - 右侧 `☆ / ★`：关注或取消关注
+  - 右侧 `↩`：打开会话去回复
+  - 右侧 `■`：停止当前正在运行的一轮（仅运行中的会话可见）
+- **局部细腻更新**：内容变化只作用于变动的局部——文字换行、图标淡入淡出、角标轻弹、卡片丝滑挪位，绝不整窗闪烁重画。
+- **手势拖拽与三边磁吸**：
+  - 工具条和卡片任意位置（含按钮上）按住移动超过阈值即可拖动，松手不误触点击，支持**惯性甩出**与**出屏自动回弹**。
+  - 卡片展开或提醒滑落若触及屏幕底边，会自动上移让出空间，收起后回归原位（吸顶边时不挪）。
+  - 拖近或甩向屏幕**顶边、左边、右边**自动吸边（顶边近中点自动居中对齐；边界紧邻另一块显示器时不误吸，避免半截露出到副屏）。
+  - 吸边后工具条与屏幕边之间的缝隙仍属于有效命中区，指针顶着屏幕边缘也不会误收；可沿边拖动，向屏幕内拉动超过 30px 或轻甩即可脱吸，拉不够自动弹回。
+  - 右键菜单支持手动切换「吸到屏幕顶边 / 左边 / 右边」与「离开屏幕…边」，以及「退出会话看板」；首次打开默认吸在主屏顶边正中。
+- **智能提醒策略**：有会话进入「等你 / 出错 / 完成未读」时铃铛轻摇并滑落单张提醒卡，约 6 秒收回（悬停不收）；多条同时触发只提醒最紧急的一条（等你 > 出错 > 完成）；卡片区已展开时不重复弹窗；正在桌面端查看的会话完成后直接标为已读不打扰。
+- **混合 DPI 多屏与记忆**：形态、位置与筛选持久化至 `window.json`（物理像素位置 + DPI 无关尺寸，小屏高缩放时自动收缩至工作区内）；多块不同缩放比例的显示器之间拖动、甩动或修改系统缩放时，窗口实时按所在屏 DPI 重绘，保持抓点与中心不跳动。
+
+---
+
+## 工作原理
+
+`session-board` 不启动后台常驻守护服务，也不依赖端口通信，而是由 **Claude 会话插件** 与 **轻量原生 WPF 进程** 通过插件数据目录（`~/.claude/plugins/data/session-board-session-board/`）里的原子文件协作完成：
+
+```mermaid
+flowchart LR
+    subgraph Desktop["Claude 桌面端（任意数量的打开会话）"]
+        P1["会话插件<br/>hooks/register.tsx"]
+        MCP["ccd_session_mgmt<br/>list_sessions"]
+        P1 -- "10s 轮询 / 状态变更即刷" --> MCP
+    end
+
+    subgraph IPC["插件数据目录（原子临时文件替换 + EPERM 重试）"]
+        B["board.json<br/>会话列表快照与报错"]
+        S["stars.json<br/>双向同步关注列表"]
+        PR["peers/{id}.json<br/>实时动态与回复首行"]
+        RQ["requests/{id}.stop<br/>远程停止指令"]
+        W["window.json<br/>形态 / 位置 / 筛选"]
+    end
+
+    subgraph Win["Windows 独立窗口（单实例）"]
+        EXE["SessionBoard-{hash}.exe<br/>WPF + Windows.UI.Composition"]
+    end
+
+    P1 -- "写快照" --> B
+    P1 <-- "读写关注" --> S
+    P1 -- "~0.4s 节流写动态" --> PR
+    RQ -- "0.7s 轮询并执行停止" --> P1
+
+    B -- "变更监听 + 兜底校验" --> EXE
+    S <-- "双向读写" --> EXE
+    PR -- "30s 存活窗口" --> EXE
+    EXE -- "写停止请求" --> RQ
+    EXE <-- "读写偏好" --> W
 ```
 
-更新后重新打开会话，才会加载新版本。
+<details>
+<summary><strong>展开查看技术实现细节（原子文件 IPC、按需编译、双层液态玻璃与合成层转圈）</strong></summary>
 
-### 本地数据
+<br />
 
-会话标题、项目名、动态和回复摘要会写到本机的 `~/.claude/plugins/data/session-board-session-board/`。这个目录不是源码的一部分；反馈问题时请先检查日志、截图和数据文件，去掉私人会话内容。
+- **零脏读文件同步**：`board.json`、`stars.json` 均采用「写临时文件 → 改名替换」的原子写入策略；Windows 上若另一侧正打开文件读取导致替换报 `EPERM`，插件与窗口两端都会自动短暂重试（约 1 秒内）。
+- **容错与停更诊断**：只要仍有一个开着的 Claude 会话，数据就会持续刷新（超过 1 分钟未更新即提示停更）。若某次 `list_sessions` 失败，插件保留上一次有效列表与 `writtenAt`，仅写入 `checkedAt` 与 `error`，且不覆盖其他正常会话写出的新鲜快照。
+- **实时动态与远程停止**：每个活跃会话独立写入 `peers/<会话 id>.json`（一轮内动态变化约 0.4 秒合并写入一次，关闭会话自动删除，窗口只认 30 秒内文件）；点击浮窗 `■` 时写入 `requests/<会话 id>.stop`，目标会话运行中每 0.7 秒检查一次，命中 10 秒内有效请求即立即删除并中止本轮。
+- **按需编译与自动热替换**：独立窗口源码位于 `window/`（C# 5 + WPF）。首次打开时，插件调用 Windows 自带 `csc.exe`，引用 `System32\WinMetadata` 并嵌入 `window/app.manifest`（`PerMonitorV2`），编译生成 `SessionBoard-<源码哈希>.exe` 缓存于数据目录的 `window/` 下。源码未变直接复用；源码更新后自动重新编译，新实例启动时通知旧版本退出并清理旧 exe，单实例互斥唤醒。
+- **双层窗口液态玻璃**：Windows 分层透明窗口无法将系统模糊裁切为任意局部圆角，因此浮窗由**前景内容层**与正下方的 **`Windows.UI.Composition` 宿主背景模糊层**组成——模糊仅精确铺在每块玻璃胶囊与卡片的形状下，形状之外的点击完全穿透至底层窗口，拖动时双层同步位移。
+- **薄玻璃通透度调校**：系统原生模糊强度固定且偏重，窗口仅按 `BackdropMix`（浅色 `55%`、深色 `80%`）混合模糊层，将其余比例让清晰的桌面背景透出，再叠以淡着色与玻璃内折光，实现薄而通透的观感；深色主题适当加重模糊与着色，防止背后的白字干扰白色图标。
+- **零重绘合成层转圈**：运行中的转圈动画直接托管在顶层 `Windows.UI.Composition` 合成层，由 Windows 系统合成器独立驱动旋转，有会话运行时 WPF 主线程无需每帧重绘。
 
-## 面板
+</details>
 
-面板不会自动打开，用 `/session-board` 打开。没打开面板时插件也照常刷新会话列表，给独立窗口写数据。
+---
 
-会话按侧边栏的标记分组，组的顺序就是处理的先后：
+## 系统要求与优雅降级
 
-- **等你处理**：在等你批准或回答。
-- **出错**
-- **完成未读**：做完了，你还没点开看。
-- **运行中**
-- **已停下**：「全部」里只列 24 小时内停下的；「只看关注」不限时间。
+| 环境条件 | 实际表现 |
+| :--- | :--- |
+| **Windows 11 22H2 及以上**（推荐） | 完整体验：完整窗口系统亚克力 + 浮窗液态玻璃模糊 + 合成层独立转圈 + `PerMonitorV2` 多屏高清 |
+| **Windows 10 / 早期 Windows 11** | 完整窗口自动降级为暖色不透明底色；浮窗及其他全部交互功能照常可用 |
+| **系统关闭「透明效果」或合成层不可用** | 浮窗自动降级为不透明玻璃配色，转圈回退由 WPF 绘制，原因记录于数据目录的 `window/window.log` |
+| **运行时依赖** | 仅需 Windows 系统自带的 **.NET Framework 4.x**，无需安装额外软件 |
 
-应用没给标记的会话只分运行中和已停下。
-
-面板里每行有 ☆ 关注按钮，点标题用系统打开该会话的 `claude://` 链接，应用会切到那个会话。小组件里点击不一定有效，所以只显示文字，行数不够时最后一行显示还有几个没列出。关注的会话状态变化时会弹出提示。每 10 秒自动刷新一次，本会话自己的状态一变也会马上刷新。
-
-## 独立窗口（Windows）
-
-面板上的「独立窗口」按钮，或 `/session-board-window`，会打开一个单独的窗口，不在 Claude 里也能看。
-
-- **完整窗口**：系统亚克力玻璃背景，分组和面板一致。点一行跳到该会话。指针移到行上，右端的时间换成 ☆，点它关注或取消关注（关注了是实心的）；右键菜单里也有。标题栏有「全部 / 关注」切换、收起为浮窗、置顶。「已停下」默认折叠。
-- **浮窗**：始终置顶。上面是一条工具条：状态、打开完整窗口、只看关注、铃铛。铃铛上的橙色数字是等你处理、出错和完成未读的会话数，压在铃铛右上角，数字位数多时工具条跟着变宽，不盖住铃铛。
-  - 状态图标：转圈是有会话在运行，火花是空闲；数据停了时是钟，后面写「停在 N 分钟前」，指针停在上面说明原因（没有开着的 Claude 会话在更新，或者读不到会话列表时的报错）。字出现、消失时工具条的宽度跟着变。
-  - 点铃铛，会话卡片在工具条下面叠成一摞，铃铛变成收起箭头，再点一次收起。顺序和完整窗口一致：等你处理、出错、完成未读、运行中，最上面一张完整显示，后面露出两层边。
-  - 点这摞卡片展开成列表，最多六张，其余的折叠成「还有 N 个，打开完整窗口」。展开后点卡片打开该会话。
-  - 每张卡片第二行是会话当前在做什么：运行中的显示「正在思考」、正在用的工具（如「已搜索“…”」「已读 README.md」）或模型刚说的话；完成的显示回复的第一行；等你处理的显示「等你回复」。
-  - 指针移到卡片上：左上角出现 ×，把它从浮窗移走，状态再变化时会重新出现；右边出现 ☆（关注或取消关注，关注了是实心的）、↩（打开会话去回复）和 ■（停止这一轮，只在运行中的会话上有）。
-  - 状态变了只动变的那一处：文字换行、图标淡入淡出、数字弹一下、卡片挪位置，整个浮窗不重画。
-  - 数据停了时，卡片区最后一张写明停在什么时候、为什么；上面的卡片是停之前的样子。
-- **拖动**：在工具条或卡片的任何地方按住都能拖，按钮上也行。按下后移动超过几个像素才算拖动，松手时不会点到按钮或打开会话。拖动时浮窗紧跟指针；松手时指针还在动，浮窗顺着方向再滑一段，像甩出去。停的地方出了屏幕，它会滑回屏幕里。卡片区展开、提醒落下时浮窗变高，下面出了屏幕就往上挪，够放下为止，收起后回到原来的位置；记住的仍是原来的位置。吸在顶边时不挪。
-- **吸边**：把工具条拖到屏幕顶边、左边或右边附近松手，或者往那边甩，浮窗会吸在那条边上；吸顶边时靠近正中会对齐到正中。吸边时平时缩成边上的一小块，只显示状态图标和待处理数：顶边上横排，左右边上竖排（图标在上、数字在下）。指针移上去展开成工具条，离开后约 0.6 秒收回；吸在左右边上时，工具条和下面的卡片都靠那条边。工具条和屏幕边之间那一截也算在浮窗上，指针顶在屏幕边上时工具条不会收回。吸着时可以沿着边拖。往屏幕里拉时浮窗带着阻力跟一点，拉过 30 像素或往里甩就离开那条边，没拉够就弹回去。边外面紧挨着另一块显示器时不吸，否则藏到屏幕外的那截会出现在那块显示器上。右键菜单里有「吸到屏幕顶边 / 左边 / 右边」，正吸着的那条显示为「离开屏幕…边」。第一次打开时默认吸在主屏幕顶边正中。
-- **提醒**：有会话刚做完（完成未读）、在等你或出错时，铃铛摇一下，那个会话的卡片从工具条下面落下来，约 6 秒后收回，指针停在上面时不收。点卡片打开该会话，× 收起提醒。同时有几个，只提醒最要紧的一个（等你 > 出错 > 做完）。卡片区开着时不另外弹卡片；吸边收着时浮窗先展开，提醒收回后再缩回去。在应用里正看着的会话做完后直接标成已读，不会提醒。
-- **玻璃**：浮窗的工具条和卡片是薄的液态玻璃：背后的桌面一部分模糊、一部分直接透过来，背后的字淡淡地看得出来；边上一圈细线勾出形状，里面一圈亮边，往里渐淡的白光像玻璃的厚度，下沿里面略暗。
-- 窗口跟随系统的浅色 / 深色设置。关闭完整窗口就退出看板；浮窗右键菜单里有「退出会话看板」。
-- 窗口记住上次用的形态、位置和筛选，存在数据目录的 `window.json` 里。位置存物理像素，大小存与缩放无关的尺寸；旧版本存的位置第一次读到时自动换算。完整窗口打开时整个放进所在显示器的工作区：笔记本屏幕小、缩放比例大时，上次的大小放不下就缩到放得下。
-- 几块显示器缩放比例不同时（比如笔记本 150%、外接显示器 100%），两个窗口都按所在那块屏的比例画，拖过去不会被系统拉伸得发虚。浮窗拖到另一块屏上时，指针抓住的地方留在指针下；吸着边拖过去的贴回那块屏的边上；甩过去的按那块屏的比例停好、吸边。停着时那块屏改了缩放，浮窗按新比例重画，工具条中心不动。
-- 超过一分钟没有新数据（没有开着的 Claude 会话在写），窗口会显示「数据停在 N 分钟前」。
-
-### 工作方式
-
-- 插件每次刷新都把会话列表写到插件数据目录（`~/.claude/plugins/data/session-board-session-board/`）的 `board.json`。窗口只读这个文件，文件改过才重读，内容变了才重画。每个开着的会话都在写，所以只要还有一个会话开着，数据就是新的；一分钟没写就算停了。
-- 读会话列表失败时（之前读成功过），插件保留上次的会话和 `writtenAt`，只写上 `checkedAt` 和 `error`；别的会话还在正常写时不动它。窗口据此说明数据为什么停了。
-- 关注列表存在同一目录的 `stars.json`，插件和窗口都读写它。两边都先写临时文件再改名替换，读的一方不会读到写了一半的内容。Windows 上别的进程正开着目标文件读时，改名替换会被拒绝（插件这边报 EPERM），两边都稍等重试，约 1 秒内还不行才报错。
-- 每个开着的会话还写自己的 `peers/<会话 id>.json`：这一轮是否在跑、在做什么、上一轮回复的第一行。一轮里有变化时约 0.4 秒内写一次，每 10 秒刷新时也写一次；窗口只认 30 秒内写过的文件，会话关掉时删除。`list_sessions` 只给出运行或停下，卡片第二行的动态来自这些文件。
-- 停止：窗口写 `requests/<会话 id>.stop`。那个会话的这一轮在跑时每 0.7 秒看一次，读到 10 秒内的请求就删掉它并停下这一轮（和你在那个会话里按停止一样）。过期或读不懂的请求只删掉。
-- 窗口程序的源码在 `window/` 下（C# 5，WPF）。第一次打开时，插件用 Windows 自带的 .NET Framework 4 编译器（`csc.exe`）编译出 `SessionBoard-<源码哈希>.exe`，放在数据目录的 `window/` 下，要等几秒。编译时还引用系统 `System32\WinMetadata` 下的 Windows 运行时元数据，浮窗的模糊层和转圈要用；并嵌入 `window/app.manifest`，声明按每块显示器的缩放比例画（PerMonitorV2）。源码不变就直接用已编译的 exe；源码变了会重新编译，新窗口启动时让旧版本退出，并删掉旧 exe。
-- 窗口只开一个：再打开时把已有的窗口叫到前面。
-
-### 要求
-
-- Windows 10 或 11，带 .NET Framework 4.x（系统自带）。
-- 完整窗口的玻璃背景要 Windows 11 22H2 以上；更早的系统用不透明背景。
-- 浮窗是透明分层窗口，系统给分层窗口的模糊只能铺满整个窗口矩形。所以模糊由排在浮窗正下方的另一个窗口画（Windows.UI.Composition 的宿主背景画刷），只铺在玻璃块的形状上，形状外的点击直接穿到后面的窗口；拖动时两个窗口一起移动。
-- 系统给的模糊程度固定而且很重。模糊层只画出一部分（配色里的 `BackdropMix`：浅色 55%，深色 80%），其余让清晰的桌面透过来，再叠一层淡的着色，玻璃就是薄的。深色主题背后多是白字，和图标同色，所以模糊层和着色都更重，背后的字认不出、颜色还透得过来。浅色主题的玻璃放在深色窗口上会偏灰。
-- 系统设置里关了「透明效果」，或模糊层建不起来，浮窗改用不透明的玻璃色；建不起来的原因记在数据目录的 `window/window.log`。
-- 转圈画在窗口最上面的系统合成层（Windows.UI.Composition）上，由系统合成器转动：有会话在运行时，窗口程序不用每帧重画。合成层建不起来时转圈由 WPF 自己画，原因同样记在 `window/window.log`。
+---
 
 ## 已知限制
 
-- 数据来自桌面应用的会话管理工具（`ccd_session_mgmt` 的 `list_sessions`），最多取最近活动的 100 个未归档会话。会话多、列表超过引擎给工具结果的长度上限时，引擎返回的是一句「结果太长、已存到文件」而不是列表；插件这时把条数减半重读（最少 12 个），之后按读得出的条数读，所以列出的会话会少一些。
-- 只在桌面应用里有效。终端里的 Claude Code 没有这个工具，插件连续 3 次读不到就停止轮询。桌面应用里读失败时一直接着读，面板上写出失败原因。
-- 「等了多久」「多久以前」按会话最后活动时间算，不是进入当前状态的时间。
-- 实时动态和停止按钮要那个会话加载了新版插件才有：装好新版后新开或重新打开的会话才写 `peers/`，旧会话的卡片只显示「运行中」，也没有 ■。
+- **会话条数上限**：数据来源于 Claude 桌面端内置工具 `ccd_session_mgmt` 的 `list_sessions`，默认最多获取最近活动的 100 个未归档会话；若会话过多触发引擎工具结果长度上限，插件会自动将请求条数减半重试（最少 12 条）并按可读条数继续工作。
+- **仅限桌面应用**：终端版 Claude Code 不提供该会话管理工具，插件在连续 3 次读取不到后会自动停止轮询；桌面端偶发读取失败时会持续重试并在面板标明原因。
+- **相对时间口径**：「等了多久」「多久以前」依据会话最后活动时间计算，而非进入当前状态的精确时刻。
+- **实时动态与停止按钮生效范围**：仅加载了新版插件后新开或重新打开的会话会写入 `peers/` 动态文件；旧会话卡片仅显示「运行中」，不显示 `■` 停止按钮。
 
-## 开发
+---
 
-- `claude plugin validate <本目录>`：检查清单和钩子模块。
-- `claude plugin test <本目录>`：运行 `tests/` 下的测试。要用和桌面应用同版本的引擎跑（桌面应用自带的 `claude.exe` 在 `%LOCALAPPDATA%\Claude-Data\<账号目录>\claude-code\<版本>\` 下）。PATH 里的 `claude` 版本较旧时，不认识新事件，测试会全部失败。
-- `tools/build-window.ps1`：用插件里同样的 csc 参数编译窗口程序。不给 `-Out` 时按插件的算法（`tools/build-id.js`）算出构建号，输出到数据目录的 `window/SessionBoard-<构建号>.exe`，和插件以后找的是同一个文件；加 `-Launch` 编译完就启动，正在运行的旧窗口会退出。
-- 窗口程序可以单独自查：`SessionBoard.exe --render out.png --data <数据目录> --mode full|island [--theme dark] [--island toolbar|open|spread|hover|alert|docked[-left|-right][-open]] [--view starred] [--idle-open]` 会把界面画在设计稿的壁纸上存成 PNG，不打开窗口。浮窗的模糊在这里用模糊过的壁纸代替。
-- 克隆仓库后，源码目录本身也可以作为本地插件市场（`.claude-plugin/marketplace.json`，插件来源是 `./`），插件全名是 `session-board@session-board`。本地开发时，把上面的 GitHub 市场地址换成源码目录的绝对路径：`claude plugin marketplace add <源码目录的绝对路径>`，再运行同一条安装命令。
-- 不要用目录联接（junction）把本目录挂进别的插件市场：引擎会把联接解析成真实路径，钩子文件不在那个市场目录里就拒绝加载插件，所有会话都不再写 `board.json`。
-- 会话加载的不是本目录，而是安装时复制过去的 `~/.claude/plugins/cache/session-board/session-board/<版本>/`（复制的是工作区，没提交的改动也在内）。改完后要把 `.claude-plugin/plugin.json` 的版本号加一，再运行 `claude plugin marketplace update session-board` 和 `claude plugin update session-board@session-board`；之后新开或重新打开的会话才用新代码。版本号不变时 `update` 不会重新复制。
+## 开发指南
 
-## 许可证
+### 目录结构
 
-本项目采用 [MIT 许可证](LICENSE)。
+```text
+session-board/
+├── .claude-plugin/          # 插件清单 (plugin.json) 与本地市场配置 (marketplace.json)
+├── hooks/                   # Claude 插件主逻辑 (register.tsx) 与钩子入口 (hooks.json)
+├── window/                  # Windows 独立窗口与浮窗源码 (C# 5 / WPF / Composition)
+│   ├── App.cs               # 入口、单实例控制、控制器与 --render 离屏渲染
+│   ├── Board.cs             # 原子 JSON 读写、文件监听与 peers/requests 同步
+│   ├── IslandWindow.cs      # 液态玻璃浮窗、弹簧动效、惯性拖拽与三边磁吸
+│   ├── MainWindow.cs        # 亚克力完整窗口
+│   ├── Composition.cs       # Windows.UI.Composition 宿主背景模糊与合成层转圈
+│   ├── Glass.cs / Theme.cs  # 浅/深色配色、玻璃材质与高光层
+│   ├── Native.cs / Ui.cs    # Win32 / DWM 互操作与通用 UI 组件
+│   └── app.manifest         # PerMonitorV2 多显示器高分屏清单
+├── tests/                   # 插件行为测试 (board.test.tsx)
+├── tools/                   # 独立编译脚本 (build-window.ps1) 与构建哈希计算 (build-id.js)
+│   └── demo/                # 模拟数据 (data.js)、README 截图 (screenshots.ps1) 与演示动图录制 (record.ps1)
+├── types/                   # TypeScript 类型定义 (index.d.ts)
+└── docs/images/             # README 展示图与矢量图标
+```
+
+### 常用开发命令
+
+```powershell
+# 1. 校验插件清单与钩子模块
+claude plugin validate .
+
+# 2. 运行测试套件（需使用与 Claude 桌面端同版本的 claude.exe，位于：
+#    %LOCALAPPDATA%\Claude-Data\<账号目录>\claude-code\<版本>\；PATH 中旧版本会不识别新事件）
+claude plugin test .
+
+# 3. 单独编译独立窗口（默认输出至数据目录并匹配插件构建号；加 -Launch 编译后立即启动并替换旧窗口）
+.\tools\build-window.ps1 -Launch
+```
+
+### 离屏渲染自查
+
+窗口程序内置 `--render` 离屏渲染模式，无需打开窗口即可在设计稿同款壁纸上输出高分屏 PNG，方便做视觉回归检查：
+
+```powershell
+SessionBoard.exe --render out.png --data <数据目录> --mode full|island `
+  [--theme dark] `
+  [--island toolbar|open|spread|hover|alert|docked|docked-left|docked-right|docked-open] `
+  [--view starred] [--idle-open] [--scale 2] [--height 440]
+```
+
+### 重新生成 README 截图与动图
+
+`tools/demo/data.js` 按插件写给窗口的格式生成一组虚构会话（`board.json`、`stars.json`、`peers/*.json`），只写进临时目录，不碰真实数据。界面改动后用它重出 `docs/images/` 下的图（需要 Node.js；动图还需要带 `gdigrab` 的 ffmpeg）：
+
+```powershell
+# 浅色、深色各一套静态截图（离屏渲染并拼图）
+.\tools\demo\screenshots.ps1
+
+# 浮窗演示动图：启动真实窗口、铺假壁纸、脚本驱动鼠标并录屏。录制约 20 秒，期间不要动鼠标
+.\tools\demo\record.ps1 -Theme light
+.\tools\demo\record.ps1 -Theme dark
+```
+
+### 本地修改后更新已安装插件
+
+会话实际加载的是安装时复制到 `~/.claude/plugins/cache/session-board/session-board/<版本>/` 的副本（含工作区未提交改动）。修改源码后请：
+
+1. 将 `.claude-plugin/plugin.json` 中的 `version` 递增（版本号不变时更新命令不会重新复制）；
+2. 执行市场与插件更新：
+   ```bash
+   claude plugin marketplace update session-board
+   claude plugin update session-board@session-board
+   ```
+3. 新开或重新打开 Claude 会话即可启用最新代码。

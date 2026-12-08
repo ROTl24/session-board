@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E68A68"/>
+      <stop offset="55%" stop-color="#D97757"/>
+      <stop offset="100%" stop-color="#B85636"/>
+    </linearGradient>
+    <linearGradient id="glassTop" x1="24" y1="26" x2="104" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#FAF6F0" stop-opacity="0.82"/>
+    </linearGradient>
+    <linearGradient id="glassMid" x1="28" y1="58" x2="100" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#FAF6F0" stop-opacity="0.38"/>
+    </linearGradient>
+    <linearGradient id="glassBot" x1="34" y1="84" x2="94" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#FAF6F0" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="20" y1="10" x2="108" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.55"/>
+      <stop offset="40%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+    </linearGradient>
+    <filter id="cardShadow" x="14" y="24" width="100" height="58" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="6" stdDeviation="5" flood-color="#5A2210" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+
+  <!-- Squircle background -->
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)"/>
+  <rect x="6.75" y="6.75" width="114.5" height="114.5" rx="27.25" stroke="url(#rim)" stroke-width="1.5"/>
+
+  <!-- Stacked glass layer 3 (bottom) -->
+  <rect x="33" y="79" width="62" height="22" rx="11" fill="url(#glassBot)" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="1"/>
+
+  <!-- Stacked glass layer 2 (middle) -->
+  <rect x="27" y="63" width="74" height="26" rx="13" fill="url(#glassMid)" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.2"/>
+
+  <!-- Top floating glass card -->
+  <g filter="url(#cardShadow)">
+    <rect x="21" y="34" width="86" height="40" rx="16" fill="url(#glassTop)" stroke="#FFFFFF" stroke-opacity="0.9" stroke-width="1.5"/>
+  </g>
+
+  <!-- Status indicator dot (Waiting clay pulse) -->
+  <circle cx="38" cy="54" r="9.5" fill="#D97757" fill-opacity="0.18"/>
+  <circle cx="38" cy="54" r="6" fill="#D97757"/>
+  <rect x="37" y="50.5" width="2" height="4.4" rx="1" fill="#FFFFFF"/>
+  <circle cx="38" cy="57.2" r="1.15" fill="#FFFFFF"/>
+
+  <!-- Session text bars -->
+  <rect x="53" y="47" width="38" height="5.5" rx="2.75" fill="#2A2724" fill-opacity="0.86"/>
+  <rect x="53" y="56.5" width="24" height="4.5" rx="2.25" fill="#D97757" fill-opacity="0.78"/>
+
+  <!-- Top floating island pill indicator -->
+  <rect x="44" y="18" width="40" height="9" rx="4.5" fill="#FFFFFF" fill-opacity="0.88"/>
+  <circle cx="52" cy="22.5" r="2.3" fill="#2A78D6"/>
+  <circle cx="64" cy="22.5" r="2" fill="#2A2724" fill-opacity="0.35"/>
+  <circle cx="76" cy="22.5" r="2.6" fill="#D97757"/>
+</svg>
