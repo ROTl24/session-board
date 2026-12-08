@@ -173,24 +173,17 @@
 
 ## 快速安装
 
-本仓库本身即是一个可直接挂载的本地 Claude 插件市场（`.claude-plugin/marketplace.json`）：
-
 ```bash
-# 1. 克隆本仓库到本地（请使用真实目录路径）
-git clone https://github.com/ROTl24/session-board.git
-
-# 2. 将本仓库添加为本地插件市场
-claude plugin marketplace add ./session-board
-
-# 3. 安装插件
+claude plugin marketplace add ROTl24/session-board
 claude plugin install session-board@session-board
 ```
 
-安装完成后，**新开或重新打开**一个 Claude 桌面端会话即可生效。
+安装完成后，**新开或重新打开**一个 Claude 桌面端会话即可生效。更新到最新版：
 
-> [!WARNING]
-> **请勿使用 Windows 目录联接（junction）将本仓库挂入其他插件市场目录。**
-> Claude 引擎会将联接解析为真实路径，若发现钩子文件不在目标市场目录内会拒绝加载插件，导致所有会话停止写入看板数据。
+```bash
+claude plugin marketplace update session-board
+claude plugin update session-board@session-board
+```
 
 ### 快捷指令
 
@@ -319,6 +312,7 @@ flowchart LR
 
 ## 已知限制
 
+- **依赖桌面端内部工具**：会话列表取自 Claude 桌面端的内部工具 `ccd_session_mgmt`，它没有公开、稳定的接口约定。桌面端更新后，看板可能读不到数据或显示不全，需要等插件跟进。
 - **会话条数上限**：数据来源于 Claude 桌面端内置工具 `ccd_session_mgmt` 的 `list_sessions`，默认最多获取最近活动的 100 个未归档会话；若会话过多触发引擎工具结果长度上限，插件会自动将请求条数减半重试（最少 12 条）并按可读条数继续工作。
 - **仅限桌面应用**：终端版 Claude Code 不提供该会话管理工具，插件在连续 3 次读取不到后会自动停止轮询；桌面端偶发读取失败时会持续重试并在面板标明原因。
 - **相对时间口径**：「等了多久」「多久以前」依据会话最后活动时间计算，而非进入当前状态的精确时刻。
@@ -388,6 +382,22 @@ SessionBoard.exe --render out.png --data <数据目录> --mode full|island `
 .\tools\demo\record.ps1 -Theme dark
 ```
 
+### 从源码安装
+
+仓库本身就是一个插件市场（`.claude-plugin/marketplace.json`，插件来源是 `./`）。克隆后用源码目录的绝对路径代替 GitHub 地址添加：
+
+```powershell
+git clone https://github.com/ROTl24/session-board.git
+claude plugin marketplace add <源码目录的绝对路径>
+claude plugin install session-board@session-board
+```
+
+两种来源的市场同名（`session-board`）。已经从 GitHub 添加过的，先运行 `claude plugin marketplace remove session-board`。
+
+> [!WARNING]
+> **请勿使用 Windows 目录联接（junction）将本仓库挂入其他插件市场目录。**
+> Claude 引擎会将联接解析为真实路径，若发现钩子文件不在目标市场目录内会拒绝加载插件，导致所有会话停止写入看板数据。
+
 ### 本地修改后更新已安装插件
 
 会话实际加载的是安装时复制到 `~/.claude/plugins/cache/session-board/session-board/<版本>/` 的副本（含工作区未提交改动）。修改源码后请：
@@ -399,3 +409,9 @@ SessionBoard.exe --render out.png --data <数据目录> --mode full|island `
    claude plugin update session-board@session-board
    ```
 3. 新开或重新打开 Claude 会话即可启用最新代码。
+
+---
+
+## 声明
+
+本项目是个人开发的第三方插件，不是 Anthropic 官方产品，与 Anthropic 没有关联，也未经其认可。Claude 是 Anthropic 的商标。
