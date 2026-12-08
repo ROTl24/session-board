@@ -1,0 +1,72 @@
+/** 桌面应用侧边栏给会话打的标记，来自会话管理工具的 `state`。 */
+export type SessionMark = 'needs_input' | 'failed' | 'working' | 'unread' | 'idle'
+
+/** 看板里的一行：一个会话在最近一次刷新时的样子。 */
+export type BoardRow = {
+  id: string
+  title: string
+  /** 项目名：工作目录的最后一级；worktree 取仓库名；应用临时目录记为「无文件夹」。 */
+  project: string
+  isRunning: boolean
+  /** 侧边栏标记；应用说不上来时为 null，这时只按 isRunning 分组。 */
+  mark: SessionMark | null
+  /** 最后活动时间，毫秒时间戳；读不到时为 0。 */
+  lastActivityAt: number
+  /** 应用提供的 claude:// 跳转链接；组织关闭了链接时为 null。 */
+  link: string | null
+}
+
+/** 看板分组，按这个顺序显示。 */
+export type BoardGroup = 'waiting' | 'failed' | 'running' | 'done' | 'stopped'
+
+/** 最近一次刷新的结果。 */
+export type BoardData = {
+  rows: BoardRow[]
+  /** 刷新时间，毫秒时间戳；从未刷新过为 0。 */
+  fetchedAt: number
+  /** 最近一次刷新失败的原因；成功时为 null。 */
+  error: string | null
+}
+
+export type BoardFilter = 'all' | 'starred'
+
+/** 写给独立窗口读的快照文件 board.json 的内容。 */
+export type BoardSnapshot = {
+  version: 1
+  /** 最后一次读到会话列表的时间，毫秒时间戳；窗口据此判断数据是否过期。 */
+  writtenAt: number
+  /** 最后一次去读的时间。读成功时等于 writtenAt；读失败时只更新它和 error。 */
+  checkedAt: number
+  /** 最后一次读失败的原因，读成功时是 null。窗口在数据过期时显示它。 */
+  error: string | null
+  rows: Array<BoardRow & { starred: boolean }>
+}
+
+/**
+ * 每个会话自己写的实时动态 peers/<会话 id>.json。独立窗口拿它写卡片的第二行，
+ * 并据此判断能不能从窗口停止这个会话（只有跑着本插件、正在干活的会话才能停）。
+ */
+export type PeerSnapshot = {
+  version: 1
+  /** 会话 id，和 BoardRow.id 一致。 */
+  id: string
+  /** 写入时间，毫秒时间戳；每次刷新都会重写，窗口据此判断这个会话的插件还在不在。 */
+  at: number
+  /** 主循环的这一轮是否还在跑。 */
+  running: boolean
+  /** 这一轮正在做什么：“正在思考”“正在运行命令：…”“已搜索“…””，或模型刚说的一句话；没在跑时为空。 */
+  activity: string
+  /** 最近一轮回复的第一行；还没有时为空。 */
+  answer: string
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'session-board': {
+      data: Shaped<BoardData>
+      filter: BoardFilter
+      /** 关注的会话 id。各会话和独立窗口共用插件数据目录里的 stars.json，这里是本会话最近一次读到的。 */
+      stars: Shaped<string[]>
+    }
+  }
+}

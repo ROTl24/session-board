@@ -1,0 +1,10 @@
+{
+  "name": "session-board",
+  "version": "0.2.20",
+  "author": { "name": "ROTl24" },
+  "homepage": "https://github.com/ROTl24/session-board",
+  "repository": "https://github.com/ROTl24/session-board",
+  "license": "MIT",
+  "description": "会话看板：跨项目列出各会话在等你、出错、已完成还是在运行，可关注、可一键跳转；聊天旁的面板之外，Windows 上还有带浮窗的独立窗口",
+  "types": "./types/index.d.ts"
+}

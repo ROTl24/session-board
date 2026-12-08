@@ -1,0 +1,1128 @@
+import { atom, read, update } from 'claude-code'
+import type {
+  EngineInterface,
+  McpToolResult,
+  ProcessRunResult,
+  Register,
+  Timer,
+} from 'claude-code'
+
+import type {
+  BoardData,
+  BoardFilter,
+  BoardGroup,
+  BoardRow,
+  BoardSnapshot,
+  PeerSnapshot,
+  SessionMark,
+} from '../types'
+
+const PANE = 'session-board'
+const TITLE = '会话看板'
+const COMMAND = 'session-board'
+const WINDOW_COMMAND = 'session-board-window'
+/** 桌面应用的会话管理 MCP 服务；终端里的 Claude Code 没有它。 */
+const SERVER = 'ccd_session_mgmt'
+const LIST_LIMIT = 100
+/** 会话列表太长、按减半重读时最少读这么多个。 */
+const MIN_LIST_LIMIT = 12
+const POLL_MS = 10_000
+const FIRST_POLL_MS = 1_500
+/** 本会话状态变了以后等这么久再刷新，让应用先更新侧边栏标记。 */
+const STATE_SETTLE_MS = 1_500
+/** 从未成功读到会话列表时，连续失败这么多次就停止轮询（例如在终端会话里）。 */
+const GIVE_UP_AFTER = 3
+const RECENT_MS = 24 * 60 * 60 * 1000
+const MAX_PER_GROUP = 40
+/** 旧版把关注列表存在 $.store 的这个键下；现在只在迁移到 stars.json 时读一次。 */
+const STARS_KEY = 'stars'
+/** 插件数据目录里的两个文件：board.json 是给独立窗口的快照，stars.json 是关注列表。 */
+const SNAPSHOT_NAME = 'board'
+const STARS_NAME = 'stars'
+/** 每个会话把自己的实时动态写到 peers/<会话 id>.json（PeerSnapshot）。 */
+const PEERS_DIR = 'peers'
+/** 独立窗口把停止请求写到 requests/<会话 id>.stop，由目标会话自己的插件取走、停下这一轮。 */
+const REQUESTS_DIR = 'requests'
+/** 动态变了以后最多等这么久写一次 peers 文件，连续调用工具时合并成一次。 */
+const PUBLISH_MS = 400
+/** 本会话有一轮在跑时，隔这么久看一次有没有停止请求。 */
+const STOP_POLL_MS = 700
+/** 停止请求放了这么久还没被取走就作废，免得停掉请求之后才开始的一轮。 */
+const STOP_FRESH_MS = 10_000
+const ACTIVITY_MAX = 80
+/** 用系统默认程序打开 claude:// 链接：Windows、macOS、Linux 各一个。 */
+const OPENERS = ['explorer.exe', 'open', 'xdg-open'] as const
+/** 独立窗口的 C# 源文件，在插件的 window/ 目录下，打开窗口时用 .NET Framework 4 自带的 csc.exe 编译。 */
+const WINDOW_SOURCES = [
+  'App.cs',
+  'Board.cs',
+  'Theme.cs',
+  'Native.cs',
+  'Ui.cs',
+  'Glass.cs',
+  'Composition.cs',
+  'MainWindow.cs',
+  'IslandWindow.cs',
+] as const
+/** 窗口程序的清单（按每块显示器的缩放比例画），编译时嵌进 exe，内容也算进构建号。 */
+const WINDOW_MANIFEST = 'app.manifest'
+/** csc.exe 在 Windows 目录下的位置：先 64 位，再 32 位。 */
+const CSC_DIRS = [
+  'Microsoft.NET\\Framework64\\v4.0.30319',
+  'Microsoft.NET\\Framework\\v4.0.30319',
+] as const
+const COMPILE_TIMEOUT_MS = 90_000
+const LAUNCH_TIMEOUT_MS = 15_000
+const WINDOW_OPENED = '会话看板独立窗口已打开。'
+
+export const GROUP_ORDER: readonly BoardGroup[] = ['waiting', 'failed', 'running', 'done', 'stopped']
+const MARKS: readonly SessionMark[] = ['needs_input', 'failed', 'working', 'unread', 'idle']
+
+// 存储结构变了就改 shape 标签：旧版本存下的值会被当作初始值丢弃。
+const data = atom(
+  { plugin: 'session-board', key: 'data' } as const,
+  { rows: [], fetchedAt: 0, error: null } as BoardData,
+  { shape: 'board-2' },
+)
+const filter = atom(
+  { plugin: 'session-board', key: 'filter' } as const,
+  'all' as BoardFilter,
+)
+const stars = atom(
+  { plugin: 'session-board', key: 'stars' } as const,
+  [] as string[],
+  { shape: 'stars-1' },
+)
+
+type RawSession = {
+  sessionId?: unknown
+  title?: unknown
+  cwd?: unknown
+  isRunning?: unknown
+  isArchived?: unknown
+  state?: unknown
+  lastActivityAt?: unknown
+  link?: unknown
+}
+
+export function projectOf(cwd: string): string {
+  const parts = cwd.split(/[\\/]+/).filter(part => part !== '')
+  if (parts.length === 0 || parts.some(part => part.toLowerCase() === 'scratch-workspaces')) {
+    return '无文件夹'
+  }
+  const worktree = parts.findIndex(
+    (part, i) => part === '.claude' && parts[i + 1] === 'worktrees',
+  )
+  if (worktree > 0) {
+    return parts[worktree - 1] ?? '无文件夹'
+  }
+  return parts[parts.length - 1] ?? '无文件夹'
+}
+
+function rowOf(item: RawSession): BoardRow | null {
+  if (typeof item?.sessionId !== 'string' || item.isArchived === true) {
+    return null
+  }
+  const at = typeof item.lastActivityAt === 'string' ? Date.parse(item.lastActivityAt) : Number.NaN
+  const mark = MARKS.find(one => one === item.state) ?? null
+  return {
+    id: item.sessionId,
+    title: typeof item.title === 'string' && item.title !== '' ? item.title : '（未命名会话）',
+    project: projectOf(typeof item.cwd === 'string' ? item.cwd : ''),
+    isRunning: item.isRunning === true,
+    mark,
+    lastActivityAt: Number.isFinite(at) ? at : 0,
+    link: typeof item.link === 'string' && item.link !== '' ? item.link : null,
+  }
+}
+
+/** 会话工具返回的是 JSON（数组或对象）。不是时，多半是引擎把太长的结果换成了一句说明。 */
+function isJsonText(text: string): boolean {
+  return /^\s*[[{]/.test(text)
+}
+
+/** 解析 list_sessions 的结果（数组）或 get_session 的结果（单个对象）。 */
+export function parseSessions(text: string): BoardRow[] {
+  if (!isJsonText(text)) {
+    // 原样报出那句话的第一行，比 JSON 解析错误好懂。
+    const first = text.trim().split('\n')[0] ?? ''
+    throw new Error(first === '' ? '会话工具没有返回内容' : first.slice(0, 160))
+  }
+  const raw: unknown = JSON.parse(text)
+  if (raw === null || typeof raw !== 'object') {
+    throw new Error('会话列表格式不对')
+  }
+  const items: unknown[] = Array.isArray(raw) ? raw : [raw]
+  return items.map(item => rowOf(item as RawSession)).filter((row): row is BoardRow => row !== null)
+}
+
+/** 按侧边栏标记分组；应用没给标记时只分运行中和已停下。 */
+export function groupOf(row: BoardRow): BoardGroup {
+  switch (row.mark) {
+    case 'needs_input':
+      return 'waiting'
+    case 'failed':
+      return 'failed'
+    case 'working':
+      return 'running'
+    case 'unread':
+      return 'done'
+    case 'idle':
+      return 'stopped'
+    default:
+      return row.isRunning ? 'running' : 'stopped'
+  }
+}
+
+export function headingOf(group: BoardGroup, mode: BoardFilter): string {
+  switch (group) {
+    case 'waiting':
+      return '等你处理'
+    case 'failed':
+      return '出错'
+    case 'running':
+      return '运行中'
+    case 'done':
+      return '完成未读'
+    case 'stopped':
+      return mode === 'all' ? '已停下 · 24 小时内' : '已停下'
+  }
+}
+
+export function ago(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000)
+  if (minutes < 1) return '刚刚'
+  if (minutes < 60) return `${minutes} 分钟前`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时前`
+  return `${Math.floor(hours / 24)} 天前`
+}
+
+function textOf(result: McpToolResult): string {
+  return result.content
+    .map(block => {
+      const { type, text } = block as { type?: unknown; text?: unknown }
+      return type === 'text' && typeof text === 'string' ? text : ''
+    })
+    .join('')
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function byRecent(a: BoardRow, b: BoardRow): number {
+  return b.lastActivityAt - a.lastActivityAt
+}
+
+function idsOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
+}
+
+/**
+ * 读关注列表。stars.json 是唯一的来源，独立窗口也会写它。
+ * 文件还不存在时，把旧版存在 $.store 里的那份迁移过去，只写这一次；
+ * 文件在但这次读不了或解析不了时，沿用上次读到的，不覆盖文件，
+ * 免得窗口刚改过的关注被 $.store 里的旧值冲掉。
+ */
+async function loadStars($: EngineInterface): Promise<string[]> {
+  try {
+    const { dir } = await pluginData($)
+    const file = `${dir}/${STARS_NAME}.json`
+    if (!(await $.fs.exists(file))) {
+      const ids = idsOf(await $.store.get(STARS_KEY))
+      // 写不成就下一轮再迁移，不算读失败。
+      await writeJson($, STARS_NAME, ids).catch(() => undefined)
+      return ids
+    }
+    return idsOf(JSON.parse(await $.fs.read(file)))
+  } catch {
+    return [...(await read($, stars))]
+  }
+}
+
+async function toggleStar($: EngineInterface, id: string): Promise<void> {
+  const current = await loadStars($)
+  const next = current.includes(id) ? current.filter(one => one !== id) : [...current, id]
+  try {
+    await writeJson($, STARS_NAME, next)
+  } catch (error) {
+    $.ui.toast(`关注没有保存：${messageOf(error)}`)
+    return
+  }
+  await update($, stars, () => next)
+  const board = await read($, data)
+  await writeSnapshot($, board.rows, next)
+}
+
+async function openSession($: EngineInterface, row: BoardRow): Promise<void> {
+  if (row.link === null) {
+    $.ui.toast('这个会话没有跳转链接（组织可能关闭了应用链接），请在侧边栏打开')
+    return
+  }
+  // 依次试各平台打开链接的程序：启动不了（该平台没有这个程序）才换下一个。
+  // explorer.exe 打开链接成功时也常返回非 0 退出码，所以不看退出码。
+  let lastError: unknown
+  for (const opener of OPENERS) {
+    try {
+      await $.process.run([opener, row.link], { timeoutMs: 10_000 })
+      return
+    } catch (error) {
+      lastError = error
+    }
+  }
+  $.ui.toast(`打开会话失败：${messageOf(lastError)}`)
+}
+
+async function isOnDesktop($: EngineInterface): Promise<boolean> {
+  try {
+    return (await $.session.surfaces()).includes('desktop')
+  } catch {
+    return false
+  }
+}
+
+/** 插件的数据目录，和给本会话临时文件起名用的标记。 */
+type DataPaths = { dir: string; token: string }
+
+let dataPaths: Promise<DataPaths> | undefined
+
+function pluginData($: EngineInterface): Promise<DataPaths> {
+  dataPaths ??= $.process.hookEnv().then(env => {
+    const dir = env.CLAUDE_PLUGIN_DATA
+    if (dir === undefined || dir === '') {
+      throw new Error('拿不到插件数据目录')
+    }
+    const token = (env.CLAUDE_CODE_SESSION_ID ?? 'session').replace(/[^\w-]/g, '')
+    return { dir, token }
+  })
+  dataPaths.catch(() => {
+    dataPaths = undefined
+  })
+  return dataPaths
+}
+
+/**
+ * Windows 上，别的进程（独立窗口、别的会话、杀毒软件）正开着目标文件时，
+ * 用改名覆盖它会被拒绝，哪怕对方允许删除也一样。对方读完就放开，所以这类错误稍等再试。
+ */
+const BUSY_FILE = /\b(EPERM|EACCES|EBUSY)\b/
+/** 每次重试前等多久，合计约 0.8 秒。 */
+const REPLACE_RETRY_MS = [20, 40, 80, 160, 500]
+
+/** 用改名把 from 整体换成 to；目标文件一时被占用就重试，最后还是失败时删掉 from。 */
+async function replaceFile($: EngineInterface, from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await $.fs.rename(from, to)
+      return
+    } catch (error) {
+      const wait = REPLACE_RETRY_MS[attempt]
+      if (wait === undefined || !BUSY_FILE.test(messageOf(error))) {
+        await $.fs.remove(from).catch(() => undefined)
+        throw error
+      }
+      await $.clock.sleep(wait)
+    }
+  }
+}
+
+/**
+ * 写数据目录里的 <name>.json：先写本会话的临时文件再改名，
+ * 读的一方不会读到写了一半的文件，几个会话同时写也不会互相截断。
+ */
+async function writeJson($: EngineInterface, name: string, value: unknown): Promise<void> {
+  const { dir, token } = await pluginData($)
+  const tmp = `${dir}/${name}.${token}.tmp`
+  await $.fs.write(tmp, JSON.stringify(value))
+  await replaceFile($, tmp, `${dir}/${name}.json`)
+}
+
+let hasWarnedSnapshot = false
+
+/** 写给独立窗口读的快照 board.json。 */
+async function writeSnapshot(
+  $: EngineInterface,
+  rows: readonly BoardRow[],
+  starred: readonly string[],
+): Promise<void> {
+  try {
+    const now = await $.clock.now()
+    const snapshot: BoardSnapshot = {
+      version: 1,
+      writtenAt: now,
+      checkedAt: now,
+      error: null,
+      rows: rows.map(row => ({ ...row, starred: starred.includes(row.id) })),
+    }
+    await writeJson($, SNAPSHOT_NAME, snapshot)
+  } catch (error) {
+    if (!hasWarnedSnapshot) {
+      hasWarnedSnapshot = true
+      $.ui.toast(`会话看板写不了给独立窗口的数据：${messageOf(error)}`)
+    }
+  }
+}
+
+/**
+ * 读会话列表失败时也告诉独立窗口：保留上次读到的会话和时间，只写上这次去读的时间和失败原因，
+ * 窗口就能说清楚数据为什么停了。别的会话还在正常写（writtenAt 在两轮轮询以内）时不动它。
+ */
+async function noteFailure($: EngineInterface, error: string): Promise<void> {
+  try {
+    const now = await $.clock.now()
+    const { dir } = await pluginData($)
+    const file = `${dir}/${SNAPSHOT_NAME}.json`
+    let last: BoardSnapshot = { version: 1, writtenAt: 0, checkedAt: 0, error: null, rows: [] }
+    if (await $.fs.exists(file)) {
+      try {
+        last = { ...last, ...(JSON.parse(await $.fs.read(file)) as Partial<BoardSnapshot>) }
+      } catch {
+        // 读不懂就当没有上次的数据。
+      }
+    }
+    if (now - last.writtenAt < 2 * POLL_MS) return
+    await writeJson($, SNAPSHOT_NAME, { ...last, checkedAt: now, error })
+  } catch {
+    // 下一轮再试。
+  }
+}
+
+async function callTool($: EngineInterface, tool: string, args: Record<string, unknown>): Promise<string> {
+  const result = await $.mcp.call(SERVER, tool, args)
+  const text = textOf(result)
+  if (result.isError) {
+    throw new Error(text === '' ? '会话工具返回错误' : text)
+  }
+  return text
+}
+
+async function callSessions(
+  $: EngineInterface,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<BoardRow[]> {
+  return parseSessions(await callTool($, tool, args))
+}
+
+/**
+ * 这次读多少个会话。工具结果超过引擎的长度上限时，引擎给的不是会话列表，而是一句「结果太长、已存到文件」；
+ * 这时减半重读，记住读得出来的条数，之后都按它读（插件重新加载后再从 LIST_LIMIT 试起）。
+ */
+let listLimit = LIST_LIMIT
+
+async function listSessions($: EngineInterface): Promise<BoardRow[]> {
+  for (;;) {
+    const text = await callTool($, 'list_sessions', { limit: listLimit })
+    if (isJsonText(text) || listLimit <= MIN_LIST_LIMIT) return parseSessions(text)
+    listLimit = Math.max(MIN_LIST_LIMIT, Math.floor(listLimit / 2))
+  }
+}
+
+// ───────────────────────── 本会话的实时动态 ─────────────────────────
+
+/** 本会话在会话管理工具里的 id；第一次刷新读到 get_session("self") 以后才知道。 */
+let selfId: string | undefined
+/** 本会话主循环的动态。模块变量：插件重新加载时从头开始，下一轮开始时又会填上。 */
+const live: { turnId: string | null; activity: string; answer: string } = {
+  turnId: null,
+  activity: '',
+  answer: '',
+}
+let publishTimer: Timer | undefined
+let stopPoller: Timer | undefined
+let isTakingStop = false
+
+/** 会话 id 用作文件名时的写法；独立窗口用同样的规则找文件。 */
+export function fileKey(id: string): string {
+  return id.replace(/[^A-Za-z0-9_-]/g, '_')
+}
+
+/** 取第一行非空文字，去掉行首的 Markdown 记号和粗体、代码标记，过长时截断。 */
+export function oneLine(text: string, max = ACTIVITY_MAX): string {
+  const line = text.split(/\r?\n/).map(part => part.trim()).find(part => part !== '') ?? ''
+  const plain = line
+    .replace(/^(#+|>|[-*+]|\d+\.)\s+/, '')
+    .replace(/\*\*|`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return plain.length > max ? `${plain.slice(0, max - 1)}…` : plain
+}
+
+function field(e: object, key: string): string {
+  const value = (e as Record<string, unknown>)[key]
+  return typeof value === 'string' ? value : ''
+}
+
+function baseName(path: string): string {
+  return path.split(/[\\/]/).filter(part => part !== '').pop() ?? ''
+}
+
+function hostOf(url: string): string {
+  return /^[a-z][a-z0-9+.-]*:\/\/([^/?#]+)/i.exec(url)?.[1] ?? oneLine(url, 40)
+}
+
+/**
+ * 工具调用对应的一句动态：调用前是“正在…”，返回后是“已…”。
+ * 记账类的工具（待办、任务列表）不改动态，返回 null。
+ */
+export function describeTool(e: { readonly tool: string }, done: boolean): string | null {
+  const head = (doing: string, did: string) => (done ? did : doing)
+  const spaced = (doing: string, did: string, what: string) =>
+    what === '' ? head(doing, did) : `${head(doing, did)} ${what}`
+  const colon = (doing: string, did: string, what: string) =>
+    what === '' ? head(doing, did) : `${head(doing, did)}：${what}`
+  const quoted = (doing: string, did: string, what: string) => {
+    const text = oneLine(what, 60)
+    return text === '' ? head(doing, did) : `${head(doing, did)}“${text}”`
+  }
+  switch (e.tool) {
+    case 'Bash':
+    case 'PowerShell':
+      return colon('正在运行命令', '已运行命令', oneLine(field(e, 'description'), 60))
+    case 'Read':
+      return spaced('正在读', '已读', baseName(field(e, 'file_path')))
+    case 'Write':
+      return spaced('正在写', '已写', baseName(field(e, 'file_path')))
+    case 'Edit':
+    case 'MultiEdit':
+      return spaced('正在修改', '已修改', baseName(field(e, 'file_path')))
+    case 'NotebookEdit':
+      return spaced('正在修改', '已修改', baseName(field(e, 'notebook_path')))
+    case 'Grep':
+      return quoted('正在搜索代码', '已搜索代码', field(e, 'pattern'))
+    case 'Glob':
+      return spaced('正在找文件', '已找文件', oneLine(field(e, 'pattern'), 60))
+    case 'WebSearch':
+      return quoted('正在搜索', '已搜索', field(e, 'query'))
+    case 'WebFetch':
+      return spaced('正在读网页', '已读网页', hostOf(field(e, 'url')))
+    case 'Agent':
+    case 'Task':
+      return colon('正在交给子代理', '子代理已完成', oneLine(field(e, 'description'), 60))
+    case 'Skill':
+      return spaced('正在使用技能', '已使用技能', field(e, 'skill'))
+    case 'TodoWrite':
+    case 'ToolSearch':
+      return null
+  }
+  if (e.tool.startsWith('mcp__')) {
+    if (e.tool.startsWith('mcp__ccd_turn__')) return null
+    return spaced('正在调用', '已调用', e.tool.split('__').slice(2).join('__'))
+  }
+  return spaced('正在使用', '已使用', e.tool)
+}
+
+async function publishLive($: EngineInterface): Promise<void> {
+  if (selfId === undefined) return
+  const peer: PeerSnapshot = {
+    version: 1,
+    id: selfId,
+    at: await $.clock.now(),
+    running: live.turnId !== null,
+    activity: live.activity,
+    answer: live.answer,
+  }
+  // 写不成就等下一次变化或下一轮刷新。
+  await writeJson($, `${PEERS_DIR}/${fileKey(selfId)}`, peer).catch(() => undefined)
+}
+
+function publishSoon($: EngineInterface): void {
+  if (publishTimer !== undefined) return
+  publishTimer = $.clock.after(PUBLISH_MS, () => {
+    publishTimer = undefined
+    void publishLive($)
+  })
+}
+
+function setActivity($: EngineInterface, text: string): void {
+  if (live.activity === text) return
+  live.activity = text
+  publishSoon($)
+}
+
+/** 有停止请求、请求是新的、这一轮还在跑，就停下这一轮。 */
+async function takeStopRequest($: EngineInterface): Promise<void> {
+  const turnId = live.turnId
+  if (selfId === undefined || turnId === null || isTakingStop) return
+  isTakingStop = true
+  try {
+    const { dir } = await pluginData($)
+    const file = `${dir}/${REQUESTS_DIR}/${fileKey(selfId)}.stop`
+    if (!(await $.fs.exists(file).catch(() => false))) return
+    let at = Number.NaN
+    try {
+      at = Number((JSON.parse(await $.fs.read(file)) as { at?: unknown }).at)
+    } catch {
+      // 读不懂的请求当作过期，照样删掉。
+    }
+    await $.fs.remove(file).catch(() => undefined)
+    if (!Number.isFinite(at) || (await $.clock.now()) - at > STOP_FRESH_MS) return
+    if (live.turnId === turnId) await $.turn.abort({ turnId }).catch(() => undefined)
+  } finally {
+    isTakingStop = false
+  }
+}
+
+/** 关注的会话换了分组时要弹的提示；不用提示时返回 null。 */
+export function changeOf(before: BoardGroup | undefined, row: BoardRow): string | null {
+  const after = groupOf(row)
+  if (before === undefined || before === after) return null
+  if (after === 'waiting') return '在等你处理'
+  if (after === 'failed') return '出错了'
+  if (after === 'done') return '已完成'
+  if (before === 'running' && after === 'stopped') return row.mark === null ? '已停下' : '已完成'
+  return null
+}
+
+/** 读一次会话列表并更新看板和快照；成功返回 true。 */
+async function refresh($: EngineInterface): Promise<boolean> {
+  const now = await $.clock.now()
+  let rows: BoardRow[]
+  try {
+    rows = await listSessions($)
+  } catch (error) {
+    const message = messageOf(error)
+    await update($, data, board => ({ ...board, fetchedAt: now, error: message }))
+    return false
+  }
+  // list_sessions 不含当前会话，单独取一次；旧版应用不认 "self" 时就不列它。
+  try {
+    const [self] = await callSessions($, 'get_session', { session_id: 'self' })
+    if (self !== undefined) {
+      selfId = self.id
+      rows = [self, ...rows.filter(row => row.id !== self.id)]
+      // 每轮刷新都重写一次本会话的动态，独立窗口据此知道这个会话的插件还在。
+      void publishLive($)
+    }
+  } catch {
+    // 只是少列当前会话，不算刷新失败。
+  }
+
+  const before = await read($, data)
+  const groupBefore = new Map(before.rows.map(row => [row.id, groupOf(row)] as const))
+  const starred = await loadStars($)
+  await update($, stars, () => starred)
+  await update($, data, () => ({ rows, fetchedAt: now, error: null }))
+  await writeSnapshot($, rows, starred)
+
+  if (before.fetchedAt !== 0) {
+    for (const row of rows) {
+      if (row.id === selfId || !starred.includes(row.id)) continue
+      const change = changeOf(groupBefore.get(row.id), row)
+      if (change !== null) {
+        $.ui.toast(`关注的会话「${row.title}」${change}`)
+      }
+    }
+  }
+  return true
+}
+
+export type ShownGroup = { group: BoardGroup; rows: BoardRow[] }
+
+/**
+ * 按当前筛选分组，只留有会话的组，按 GROUP_ORDER 排。
+ * 「全部」里已停下只列 24 小时内的；「只看关注」不限时间。
+ */
+export function selectGroups(
+  rows: readonly BoardRow[],
+  mode: BoardFilter,
+  starred: ReadonlySet<string>,
+  now: number,
+): ShownGroup[] {
+  const shown = rows.filter(row =>
+    mode === 'all'
+      ? groupOf(row) !== 'stopped' || now - row.lastActivityAt < RECENT_MS
+      : starred.has(row.id),
+  )
+  return GROUP_ORDER.map(group => ({
+    group,
+    rows: shown
+      .filter(row => groupOf(row) === group)
+      .sort(byRecent)
+      .slice(0, MAX_PER_GROUP),
+  })).filter(one => one.rows.length > 0)
+}
+
+/**
+ * 小组件的行数有限：扣掉每组一行标题，剩下的行按组的顺序轮流分，
+ * 排在前面的组（等你处理、出错）先拿到；放不下时留一行显示还有几个没列出。
+ */
+export function fitWidget(
+  groups: readonly ShownGroup[],
+  bodyRows: number,
+): { groups: ShownGroup[]; hidden: number } {
+  const total = groups.reduce((sum, one) => sum + one.rows.length, 0)
+  let room = Math.max(1, bodyRows - groups.length)
+  if (total > room) room = Math.max(1, room - 1)
+  const counts = groups.map(() => 0)
+  let left = room
+  let progressed = true
+  while (left > 0 && progressed) {
+    progressed = false
+    groups.forEach((one, i) => {
+      if (left > 0 && (counts[i] ?? 0) < one.rows.length) {
+        counts[i] = (counts[i] ?? 0) + 1
+        left -= 1
+        progressed = true
+      }
+    })
+  }
+  const shown = counts.reduce((sum, n) => sum + n, 0)
+  return {
+    groups: groups.map((one, i) => ({ ...one, rows: one.rows.slice(0, counts[i] ?? 0) })),
+    hidden: total - shown,
+  }
+}
+
+/**
+ * csc 的参数。fw 是 csc.exe 所在的 .NET Framework 目录，WPF 的程序集在它下面；
+ * winmd 是系统的 Windows 运行时元数据目录，浮窗的模糊层用其中的 Windows.UI.Composition。
+ */
+function cscArgs(
+  fw: string,
+  winmd: string,
+  out: string,
+  manifest: string,
+  sources: readonly string[],
+): string[] {
+  return [
+    '/nologo',
+    '/target:winexe',
+    '/optimize+',
+    '/utf8output',
+    '/codepage:65001',
+    `/out:${out}`,
+    `/win32manifest:${manifest}`,
+    `/r:${fw}\\WPF\\PresentationFramework.dll`,
+    `/r:${fw}\\WPF\\PresentationCore.dll`,
+    `/r:${fw}\\WPF\\WindowsBase.dll`,
+    `/r:${fw}\\System.Xaml.dll`,
+    `/r:${fw}\\System.Runtime.dll`,
+    `/r:${fw}\\System.Runtime.WindowsRuntime.dll`,
+    `/r:${fw}\\System.Numerics.Vectors.dll`,
+    `/r:${winmd}\\Windows.Foundation.winmd`,
+    `/r:${winmd}\\Windows.UI.winmd`,
+    '/r:System.dll',
+    '/r:System.Core.dll',
+    '/r:System.Xml.dll',
+    '/r:System.Numerics.dll',
+    ...sources,
+  ]
+}
+
+/** 参数模板也算进构建号：改了编译参数就会重新编译。 */
+const BUILD_SALT = cscArgs('<fw>', '<winmd>', '<out>', '<manifest>', []).join(' ')
+
+/** FNV-1a 32 位哈希，按 UTF-8 字节算，返回 8 位十六进制。 */
+function fnv1a(text: string): string {
+  let hash = 0x811c9dc5
+  const add = (byte: number) => {
+    hash = Math.imul(hash ^ byte, 0x01000193)
+  }
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0
+    if (code < 0x80) {
+      add(code)
+    } else if (code < 0x800) {
+      add(0xc0 | (code >> 6))
+      add(0x80 | (code & 0x3f))
+    } else if (code < 0x10000) {
+      add(0xe0 | (code >> 12))
+      add(0x80 | ((code >> 6) & 0x3f))
+      add(0x80 | (code & 0x3f))
+    } else {
+      add(0xf0 | (code >> 18))
+      add(0x80 | ((code >> 12) & 0x3f))
+      add(0x80 | ((code >> 6) & 0x3f))
+      add(0x80 | (code & 0x3f))
+    }
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+/** 交给 Windows 程序的路径统一用反斜杠。 */
+function winPath(path: string): string {
+  return path.replace(/\//g, '\\')
+}
+
+/** 找 .NET Framework 4 自带的 csc.exe：先在 WINDIR（或 SystemRoot）下找，再在 C:\Windows 下找。 */
+async function findCsc($: EngineInterface): Promise<{ csc: string; windows: string }> {
+  const windir =
+    (await $.env.get('WINDIR').catch(() => undefined)) ||
+    (await $.env.get('SystemRoot').catch(() => undefined))
+  const roots = [windir, 'C:\\Windows']
+    .filter((root): root is string => root !== undefined && root !== '')
+    .map(root => winPath(root).replace(/\\+$/, ''))
+  const seen = new Set<string>()
+  for (const root of roots) {
+    for (const dir of CSC_DIRS) {
+      const csc = `${root}\\${dir}\\csc.exe`
+      if (seen.has(csc.toLowerCase())) continue
+      seen.add(csc.toLowerCase())
+      if (await $.fs.exists(csc).catch(() => false)) return { csc, windows: root }
+    }
+  }
+  throw new Error('找不到 Windows 自带的 .NET Framework 4 编译器（csc.exe）')
+}
+
+/** csc 失败时取一行原因：先找含 error CS 的那行，再退到输出的第一行，最后是退出码。 */
+function compileError({ exitCode, stdout, stderr }: ProcessRunResult): string {
+  const lines = `${stdout}\n${stderr}`
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => line !== '')
+  return lines.find(line => line.includes('error CS')) ?? lines[0] ?? `退出码 ${exitCode}`
+}
+
+/** 编译出 exe；exe 已经在了就什么都不做。先编译到本会话的临时文件，成功后再改名。 */
+async function compileWindow(
+  $: EngineInterface,
+  { dir, token }: DataPaths,
+  exe: string,
+  manifest: string,
+  sources: readonly string[],
+): Promise<void> {
+  if (await $.fs.exists(exe)) return
+  const { csc, windows } = await findCsc($)
+  const fw = csc.slice(0, csc.lastIndexOf('\\'))
+  const winmd = `${windows}\\System32\\WinMetadata`
+  const tmp = `${exe}.${token}.tmp.exe`
+  // csc 不会自己建输出目录，$.fs.write 会：先写个占位文件把目录建出来。
+  await $.fs.write(`${dir}/window/.keep`, '')
+  $.ui.toast('正在编译会话看板独立窗口，第一次打开要等几秒…')
+  const args = cscArgs(fw, winmd, winPath(tmp), winPath(manifest), sources.map(winPath))
+  const result = await $.process.run([csc, ...args], {
+    timeoutMs: COMPILE_TIMEOUT_MS,
+  })
+  if (result.exitCode !== 0) {
+    throw new Error(`编译窗口程序出错：${compileError(result)}`)
+  }
+  try {
+    await $.fs.rename(tmp, exe)
+  } catch (error) {
+    // 另一个会话同时编译出了同一个 exe，并且已经在运行（文件被占用）：用它的就行。
+    if (!(await $.fs.exists(exe))) throw error
+    await $.fs.remove(tmp).catch(() => undefined)
+  }
+}
+
+/** 正在进行的编译，按构建号记：同时点两次只编译一次。 */
+const builds = new Map<string, Promise<void>>()
+
+/** 确保当前源码对应的窗口程序已编译好，返回 exe 的路径。 */
+async function buildWindow($: EngineInterface, paths: DataPaths): Promise<string> {
+  const folder = `${$.plugin.root}/window`
+  const files = [...WINDOW_SOURCES, WINDOW_MANIFEST]
+  const contents = await Promise.all(
+    files.map(name =>
+      $.fs.read(`${folder}/${name}`).catch((error: unknown) => {
+        throw new Error(`读不到窗口源文件 ${name}：${messageOf(error)}`)
+      }),
+    ),
+  )
+  const id = fnv1a([BUILD_SALT, ...files.flatMap((name, i) => [name, contents[i] ?? ''])].join('\0'))
+  const exe = `${paths.dir}/window/SessionBoard-${id}.exe`
+  let build = builds.get(id)
+  if (build === undefined) {
+    const sources = WINDOW_SOURCES.map(name => `${folder}/${name}`)
+    build = compileWindow($, paths, exe, `${folder}/${WINDOW_MANIFEST}`, sources).finally(() =>
+      builds.delete(id),
+    )
+    builds.set(id, build)
+  }
+  await build
+  return exe
+}
+
+/**
+ * 启动独立窗口：exe 会再起一个脱离的自己然后马上退出，所以退出码 0 就算打开了。
+ * 窗口自己保证只开一个，已开着时把它提到前面。
+ */
+async function launchWindow($: EngineInterface): Promise<void> {
+  const paths = await pluginData($)
+  const exe = await buildWindow($, paths)
+  const result = await $.process.run([winPath(exe), '--launch', '--data', winPath(paths.dir)], {
+    timeoutMs: LAUNCH_TIMEOUT_MS,
+  })
+  if (result.exitCode !== 0) {
+    throw new Error(result.stderr.trim() || `退出码 ${result.exitCode}`)
+  }
+  await removeOldBuilds($, paths.dir, exe)
+}
+
+/**
+ * 删掉旧源码编译出的 exe。新窗口启动时会让旧版本退出；
+ * 旧版本还没退出时文件被占用，删不掉就留到下次。
+ */
+async function removeOldBuilds($: EngineInterface, dir: string, current: string): Promise<void> {
+  const keep = current.slice(current.lastIndexOf('/') + 1)
+  const entries = await $.fs.list(`${dir}/window`).catch(() => [])
+  for (const entry of entries) {
+    if (entry.kind !== 'file' || entry.name === keep || !/^SessionBoard-[0-9a-f]{8}\.exe$/.test(entry.name)) continue
+    await $.fs.remove(`${dir}/window/${entry.name}`).catch(() => undefined)
+  }
+}
+
+async function openWindow($: EngineInterface): Promise<string> {
+  // 平台说不上来时照样试，找不到 csc.exe 会说明原因。
+  const platform = (await $.session.info().catch(() => undefined))?.platform
+  if (platform !== undefined && platform !== 'windows' && platform !== 'unknown') {
+    return '独立窗口目前只支持 Windows。'
+  }
+  try {
+    await launchWindow($)
+    return WINDOW_OPENED
+  } catch (error) {
+    return `打开独立窗口失败：${messageOf(error)}。`
+  }
+}
+
+/** 本会话状态变了时提前刷新一次；在 session.start 里接上。 */
+let kick: (() => void) | undefined
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    await $.command.register({
+      name: COMMAND,
+      description: '打开会话看板：跨项目查看各会话在等你、在运行还是已完成',
+    })
+    await $.command.register({
+      name: WINDOW_COMMAND,
+      description: '在单独的窗口里打开会话看板',
+    })
+
+    let hasSucceeded = false
+    let failures = 0
+    let isBusy = false
+    let isAgain = false
+    let poller: Timer | undefined
+    let settle: Timer | undefined
+
+    const tick = async (): Promise<void> => {
+      if (isBusy) {
+        isAgain = true
+        return
+      }
+      isBusy = true
+      try {
+        const ok = await refresh($)
+        if (ok) {
+          hasSucceeded = true
+          failures = 0
+        } else if (hasSucceeded || (await isOnDesktop($))) {
+          // 在桌面应用里读失败（读成功过，或者一开始就失败）：接着轮询，并把原因告诉独立窗口。
+          await noteFailure($, (await read($, data)).error ?? '读不到会话列表')
+        } else if (++failures >= GIVE_UP_AFTER) {
+          // 终端会话没有会话工具：不再轮询。
+          poller?.cancel()
+        }
+      } catch (error) {
+        $.ui.toast(`会话看板出错：${messageOf(error)}`)
+      } finally {
+        isBusy = false
+        if (isAgain) {
+          isAgain = false
+          void tick()
+        }
+      }
+    }
+
+    kick = () => {
+      if (!hasSucceeded) return
+      settle?.cancel()
+      settle = $.clock.after(STATE_SETTLE_MS, () => void tick())
+    }
+    $.clock.after(FIRST_POLL_MS, () => void tick())
+    poller = $.clock.every(POLL_MS, () => void tick())
+
+    return started
+  })
+
+  // 本会话开始干活、停下来等你或做完时，马上刷新一次，独立窗口不用等下一轮轮询。
+  on('session.state', ($, e, next) => {
+    kick?.()
+    return next(e)
+  })
+
+  // 本会话主循环的动态写进 peers 文件：开始一轮、模型说了一段话、调用工具、这一轮结束。
+  // 子代理（agentId）里的事不单独显示，主循环那边是“正在交给子代理”。
+  on('turn.start', async ($, e, next) => {
+    const started = await next(e)
+    if (e.agentId === undefined) {
+      live.turnId = e.turnId
+      live.activity = '正在思考'
+      publishSoon($)
+      stopPoller?.cancel()
+      stopPoller = $.clock.every(STOP_POLL_MS, () => void takeStopRequest($))
+    }
+    return started
+  })
+
+  on('turn.step', async function* ($, e, next) {
+    const step = yield* next(e)
+    if (e.agentId === undefined && live.turnId !== null) {
+      const said = oneLine(step.answer)
+      if (said !== '') setActivity($, said)
+    }
+    return step
+  })
+
+  on('tool.call', async ($, e, next) => {
+    if (e.agentId !== undefined || live.turnId === null) return next(e)
+    const doing = describeTool(e, false)
+    if (doing !== null) setActivity($, doing)
+    const result = await next(e)
+    const did = describeTool(e, true)
+    if (did !== null && live.turnId !== null) setActivity($, did)
+    return result
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const ended = await next(e)
+    if (e.agentId === undefined && e.turnId === live.turnId) {
+      live.turnId = null
+      live.activity = ''
+      const answer = oneLine(e.answer)
+      if (answer !== '') live.answer = answer
+      stopPoller?.cancel()
+      stopPoller = undefined
+      publishSoon($)
+    }
+    return ended
+  })
+
+  // 会话结束时删掉自己的 peers 文件，窗口不再把它当成能停止的会话。
+  on('session.end', async ($, e, next) => {
+    publishTimer?.cancel()
+    stopPoller?.cancel()
+    if (selfId !== undefined) {
+      const id = selfId
+      await pluginData($)
+        .then(({ dir }) => $.fs.remove(`${dir}/${PEERS_DIR}/${fileKey(id)}.json`))
+        .catch(() => undefined)
+    }
+    return next(e)
+  })
+
+  on('command.run', { command: COMMAND }, async $ => {
+    await $.ui.open({ id: PANE, title: TITLE })
+    void refresh($)
+    return { text: '会话看板已打开。' }
+  })
+
+  on('command.run', { command: WINDOW_COMMAND }, async $ => ({ text: await openWindow($) }))
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const board = await read($, data)
+    const mode = await read($, filter)
+    const starred = new Set(await read($, stars))
+    const now = await $.clock.now()
+
+    const groups = selectGroups(board.rows, mode, starred, now)
+    const notice =
+      board.error !== null ? (
+        <Text color="error" wrap="end">{`读取会话失败：${board.error}`}</Text>
+      ) : board.fetchedAt === 0 ? (
+        <Text dimColor>正在读取会话…</Text>
+      ) : groups.length === 0 ? (
+        <Text dimColor>{mode === 'all' ? '24 小时内没有会话' : '没有关注的会话'}</Text>
+      ) : null
+    // 面板和小组件共用一种紧凑行：一行一个会话，标题过长时截断，运行中以外的行靠右写多久以前。
+    // 小组件里点击不一定传得到插件，所以那里只画文字，不画关注和跳转按钮。
+    const isWidget = e.props.placement === 'widget'
+    const listRow = (row: BoardRow) => {
+      const label = (
+        <Text wrap="end">
+          {row.title}
+          <Text dimColor>{` ${row.project}`}</Text>
+        </Text>
+      )
+      return (
+        <Box key={`row-${row.id}`} flexDirection="row" gap={1}>
+          {isWidget ? null : (
+            <Button
+              key={`star-${row.id}`}
+              plain
+              label={starred.has(row.id) ? '★' : '☆'}
+              onPress={() => toggleStar($, row.id)}
+            />
+          )}
+          <Box flexGrow={1} flexShrink={1} minWidth={0}>
+            {isWidget ? (
+              label
+            ) : (
+              <Button key={`open-${row.id}`} plain onPress={() => openSession($, row)}>
+                {label}
+              </Button>
+            )}
+          </Box>
+          {groupOf(row) === 'running' ? null : <Text dimColor>{ago(now - row.lastActivityAt)}</Text>}
+        </Box>
+      )
+    }
+    const heading = (one: ShownGroup, count: number) => (
+      <Text key={`heading-${one.group}`} weight="semibold">
+        {`${headingOf(one.group, mode)}（${count}）`}
+      </Text>
+    )
+
+    if (isWidget) {
+      const fitted = fitWidget(groups, e.props.scroll.bodyRows)
+      return (
+        <Box flexDirection="column">
+          {notice}
+          {fitted.groups.map((one, i) => (
+            <Box key={`group-${one.group}`} flexDirection="column">
+              {heading(one, groups[i]?.rows.length ?? one.rows.length)}
+              {one.rows.map(listRow)}
+            </Box>
+          ))}
+          {fitted.hidden > 0 ? <Text dimColor>{`还有 ${fitted.hidden} 个`}</Text> : null}
+        </Box>
+      )
+    }
+
+    return (
+      <Box flexDirection="column">
+        <Box flexDirection="row" flexWrap="wrap" gap={1}>
+          <Button
+            key="mode-all"
+            variant={mode === 'all' ? 'primary' : 'secondary'}
+            onPress={() => update($, filter, () => 'all' as BoardFilter)}
+          >
+            全部
+          </Button>
+          <Button
+            key="mode-starred"
+            variant={mode === 'starred' ? 'primary' : 'secondary'}
+            onPress={() => update($, filter, () => 'starred' as BoardFilter)}
+          >
+            只看关注
+          </Button>
+          <Button key="refresh" onPress={() => refresh($)}>
+            刷新
+          </Button>
+          <Button
+            key="window"
+            onPress={async () => {
+              const text = await openWindow($)
+              if (text !== WINDOW_OPENED) $.ui.toast(text)
+            }}
+          >
+            独立窗口
+          </Button>
+        </Box>
+        {notice}
+        {groups.map(one => (
+          <Box key={`group-${one.group}`} flexDirection="column" marginTop={1}>
+            {heading(one, one.rows.length)}
+            {one.rows.map(listRow)}
+          </Box>
+        ))}
+      </Box>
+    )
+  })
+}

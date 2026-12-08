@@ -1,0 +1,11 @@
+*.exe
+*.tmp
+.claude-plugin/types/
+
+# 本地设计稿、验证产物和私密配置不随源码发布。
+/design/
+/artifacts/
+*.log
+.env
+.env.*
+!.env.example

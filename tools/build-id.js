@@ -1,0 +1,19 @@
+// 按插件 buildWindow 的算法算出构建号，让这里编译出的 exe 和插件以后找的是同一个文件。
+// 用法：node build-id.js <window 目录>
+const fs = require('fs')
+const path = require('path')
+const folder = process.argv[2]
+const names = ['App.cs', 'Board.cs', 'Theme.cs', 'Native.cs', 'Ui.cs', 'Glass.cs', 'Composition.cs', 'MainWindow.cs', 'IslandWindow.cs', 'app.manifest']
+const salt = [
+  '/nologo', '/target:winexe', '/optimize+', '/utf8output', '/codepage:65001', '/out:<out>', '/win32manifest:<manifest>',
+  '/r:<fw>\\WPF\\PresentationFramework.dll', '/r:<fw>\\WPF\\PresentationCore.dll', '/r:<fw>\\WPF\\WindowsBase.dll',
+  '/r:<fw>\\System.Xaml.dll',
+  '/r:<fw>\\System.Runtime.dll', '/r:<fw>\\System.Runtime.WindowsRuntime.dll', '/r:<fw>\\System.Numerics.Vectors.dll',
+  '/r:<winmd>\\Windows.Foundation.winmd', '/r:<winmd>\\Windows.UI.winmd',
+  '/r:System.dll', '/r:System.Core.dll', '/r:System.Xml.dll', '/r:System.Numerics.dll',
+].join(' ')
+const parts = [salt]
+for (const name of names) parts.push(name, fs.readFileSync(path.join(folder, name), 'utf8'))
+let hash = 0x811c9dc5
+for (const byte of Buffer.from(parts.join('\0'), 'utf8')) hash = Math.imul(hash ^ byte, 0x01000193)
+process.stdout.write((hash >>> 0).toString(16).padStart(8, '0'))

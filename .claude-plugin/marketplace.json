@@ -1,0 +1,12 @@
+{
+  "name": "session-board",
+  "owner": { "name": "ROTl24" },
+  "description": "Claude 桌面应用会话看板插件市场",
+  "plugins": [
+    {
+      "name": "session-board",
+      "source": "./",
+      "description": "会话看板：跨项目列出各会话在等你、出错、已完成还是在运行，可关注、可一键跳转；聊天旁的面板之外，Windows 上还有带浮窗的独立窗口"
+    }
+  ]
+}

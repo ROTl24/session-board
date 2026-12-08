@@ -1,0 +1,1014 @@
+import type { On } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+
+import type { BoardSnapshot, PeerSnapshot, SessionMark } from '../types'
+
+const NOW = Date.parse('2026-11-20T10:00:00Z')
+const MINUTE = 60_000
+
+const PANE = {
+  plugin: 'session-board',
+  component: 'Pane',
+  requestId: 'session-board',
+  props: {
+    title: '会话看板',
+    isFocused: false,
+    bodyColumns: 60,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 40 },
+    view: {},
+  },
+} as const
+
+type Fake = {
+  id: string
+  title: string
+  cwd: string
+  isRunning: boolean
+  minutesAgo: number
+  mark?: SessionMark
+}
+
+/** process.run 的假结果。 */
+function ran(exitCode: number, { stdout = '', stderr = '' } = {}) {
+  return {
+    value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
+  }
+}
+
+function rawOf(s: Fake) {
+  return {
+    sessionId: s.id,
+    title: s.title,
+    cwd: s.cwd,
+    isArchived: false,
+    isRunning: s.isRunning,
+    ...(s.mark === undefined ? {} : { state: s.mark }),
+    lastActivityAt: new Date(NOW - s.minutesAgo * MINUTE).toISOString(),
+    link: `claude://claude.ai/epitaxy/${s.id}`,
+  }
+}
+
+function result(text: string, isError = false) {
+  return { value: { isError, content: [{ type: 'text', text }] } }
+}
+
+/**
+ * 假的会话管理工具：list_sessions 返回 sessions()，get_session("self") 返回 self()；
+ * 没给 self 时 get_session 报错，看板就不列当前会话。
+ */
+function sessionTool(on: On, sessions: () => Fake[], self?: () => Fake) {
+  const calls: string[] = []
+  on('mcp.call', (_, e) => {
+    calls.push(e.tool)
+    if (e.tool === 'get_session') {
+      return self === undefined
+        ? result('unknown session self', true)
+        : result(JSON.stringify(rawOf(self())))
+    }
+    return result(JSON.stringify(sessions().map(rawOf)))
+  })
+  return calls
+}
+
+/**
+ * 引擎会把路径解析成本机的绝对路径（Windows 上是 C:\data\…），交给 Windows 程序的参数用反斜杠，
+ * 这里统一成 /data/…
+ */
+function plain(path: string): string {
+  return path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
+}
+
+/** 插件 window/ 下的 C# 源文件和清单，读到的是一行假内容。 */
+function sourceOf(path: string): string | undefined {
+  const name = /\/window\/(\w+\.cs|app\.manifest)$/.exec(path)?.[1]
+  return name === undefined ? undefined : `// ${name}\n`
+}
+
+/**
+ * 插件数据目录和文件读写都替换掉，测试不碰真实的文件。
+ * disk 是假的磁盘（键是 plain 过的路径），present 是一开始就在的文件。
+ */
+function fakeFiles(on: On, present: Record<string, string> = {}) {
+  const disk = new Map<string, string>(Object.entries(present))
+  const renames: Array<[string, string]> = []
+  /** 目标路径 → 还要拒绝几次改名覆盖（像 Windows 上独立窗口正开着它读）。 */
+  const busy = new Map<string, number>()
+  on('process.hookEnv', () => ({
+    value: { CLAUDE_PLUGIN_DATA: '/data', CLAUDE_CODE_SESSION_ID: 's1' },
+  }))
+  on('fs.write', (_, e) => {
+    disk.set(plain(e.path), e.text)
+    return { value: undefined }
+  })
+  on('fs.rename', (_, e) => {
+    const [from, to] = [plain(e.from), plain(e.to)]
+    renames.push([from, to])
+    const refusals = busy.get(to) ?? 0
+    if (refusals > 0) {
+      busy.set(to, refusals - 1)
+      return { deny: `$.fs.rename(${to}) failed: EPERM` }
+    }
+    const text = disk.get(from)
+    if (text !== undefined) {
+      disk.delete(from)
+      disk.set(to, text)
+    }
+    return { value: undefined }
+  })
+  on('fs.read', (_, e) => {
+    const path = plain(e.path)
+    const text = disk.get(path) ?? sourceOf(path)
+    if (text === undefined) throw new Error(`ENOENT: no such file ${path}`)
+    return { value: text }
+  })
+  on('fs.exists', (_, e) => ({ value: disk.has(plain(e.path)) }))
+  on('fs.list', (_, e) => {
+    const dir = `${plain(e.path).replace(/\/+$/, '')}/`
+    const names = [...disk.keys()]
+      .filter(path => path.startsWith(dir) && !path.slice(dir.length).includes('/'))
+      .map(path => path.slice(dir.length))
+    return { value: names.map(name => ({ name, kind: 'file' as const, size: 0, mtimeMs: 0, isLink: false })) }
+  })
+  on('fs.remove', (_, e) => {
+    disk.delete(plain(e.path))
+    return { value: undefined }
+  })
+  return { disk, renames, busy }
+}
+
+function setup(
+  on: On,
+  sessions: () => Fake[],
+  {
+    self,
+    stars,
+    present,
+  }: { self?: () => Fake; stars?: string[]; present?: Record<string, string> } = {},
+) {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on, stars === undefined ? undefined : { stars })
+  const files = fakeFiles(on, present)
+  const calls = sessionTool(on, sessions, self)
+  return { clock, files, calls }
+}
+
+const RUNNING: Fake = {
+  id: 'local_a',
+  title: '修复示例页面',
+  cwd: 'D:\\code\\example-app',
+  isRunning: true,
+  minutesAgo: 1,
+  mark: 'working',
+}
+const WORKTREE: Fake = {
+  id: 'local_b',
+  title: '导入数据检查',
+  cwd: 'D:\\code\\example-app\\.claude\\worktrees\\data-check-65acef',
+  isRunning: false,
+  minutesAgo: 5,
+  mark: 'idle',
+}
+const OLD: Fake = {
+  id: 'local_c',
+  title: '两天前的问题',
+  cwd: 'C:\\Users\\x\\AppData\\Local\\Claude-Data\\c\\scratch-workspaces\\1\\2\\scratch-1',
+  isRunning: false,
+  minutesAgo: 2 * 24 * 60,
+  mark: 'idle',
+}
+
+test('看板分出运行中与 24 小时内停下的会话，每个界面都一样', async ($, on) => {
+  setup(on, () => [RUNNING, WORKTREE, OLD])
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'refresh' })
+
+    expect(await ui.find({ type: 'Text', text: /^运行中（1）$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^已停下 · 24 小时内（1）$/ })).toBeDefined()
+    // worktree 会话记在仓库名下，所以两行都是 example-app
+    expect(await ui.findAll({ type: 'Text', text: /^ example-app$/ })).toHaveLength(2)
+    expect(await ui.find({ type: 'Text', text: /^5 分钟前$/ })).toBeDefined()
+    // 两天前停下的不在「全部」视图里
+    expect(await ui.find({ key: 'open-local_c' })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('按应用的侧边栏标记分组：等你处理、出错、完成未读排在前面，空组不显示', async ($, on) => {
+  setup(on, () => [
+    { ...WORKTREE, id: 'local_w', title: '等批准', mark: 'needs_input', isRunning: true },
+    { ...WORKTREE, id: 'local_f', title: '跑挂了', mark: 'failed' },
+    { ...WORKTREE, id: 'local_d', title: '做完了', mark: 'unread' },
+    WORKTREE,
+  ])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  const headings = (await ui.findAll({ type: 'Text', text: /（\d+）$/ })).map(one => one.text)
+  expect(headings).toEqual([
+    '等你处理（1）',
+    '出错（1）',
+    '完成未读（1）',
+    '已停下 · 24 小时内（1）',
+  ])
+  expect(await ui.find({ type: 'Text', text: /^运行中/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('关注的会话等你处理、完成时弹提示，点标题跳转', async ($, on) => {
+  let sessions: Fake[] = [RUNNING, WORKTREE]
+  const { clock } = setup(on, () => sessions)
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  const opened: string[][] = []
+  on('process.run', (_, e) => {
+    opened.push([...e.argv])
+    return ran(1)
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'star-local_a' })
+  expect((await ui.find({ key: 'star-local_a' }))?.props.label).toBe('★')
+
+  sessions = [{ ...RUNNING, mark: 'needs_input' }, WORKTREE]
+  await clock.advance(MINUTE)
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /^等你处理（1）$/ })).toBeDefined()
+
+  sessions = [{ ...RUNNING, isRunning: false, mark: 'unread', minutesAgo: 0 }, WORKTREE]
+  await clock.advance(MINUTE)
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /^完成未读（1）$/ })).toBeDefined()
+
+  // 没关注的会话变化不提示
+  expect(toasts).toEqual(['关注的会话「修复示例页面」在等你处理', '关注的会话「修复示例页面」已完成'])
+
+  await ui.press({ key: 'open-local_a' })
+  expect(opened).toEqual([['explorer.exe', 'claude://claude.ai/epitaxy/local_a']])
+  await ui.unmount()
+})
+
+test('应用没给标记时，按是否在运行分组，停下时提示「已停下」', async ($, on) => {
+  const plain = { ...RUNNING, mark: undefined }
+  let sessions: Fake[] = [plain]
+  const { clock } = setup(on, () => sessions, { stars: ['local_a'] })
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /^运行中（1）$/ })).toBeDefined()
+
+  sessions = [{ ...plain, isRunning: false }]
+  await clock.advance(MINUTE)
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /^已停下 · 24 小时内（1）$/ })).toBeDefined()
+  expect(toasts).toEqual(['关注的会话「修复示例页面」已停下'])
+  await ui.unmount()
+})
+
+test('「只看关注」只列关注的会话，含 24 小时以前停下的', async ($, on) => {
+  setup(on, () => [RUNNING, WORKTREE, OLD], { stars: ['local_c'] })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'mode-starred' })
+
+  expect(await ui.find({ key: 'open-local_c' })).toBeDefined()
+  expect(await ui.find({ key: 'open-local_a' })).toBeUndefined()
+  expect(await ui.find({ key: 'open-local_b' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^已停下（1）$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('读取失败时显示原因', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  fakeFiles(on)
+  on('mcp.call', () => result('no server named ccd_session_mgmt', true))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect(await ui.find({ type: 'Text', text: /^读取会话失败：.*ccd_session_mgmt/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('列表加上当前会话，并写快照给独立窗口：先写临时文件再改名', async ($, on) => {
+  const self: Fake = { ...RUNNING, id: 'local_me', title: '会话看板独立窗口' }
+  const { files } = setup(on, () => [WORKTREE], { self: () => self, stars: ['local_b'] })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect(await ui.find({ key: 'open-local_me' })).toBeDefined()
+  // 先是关注列表从 $.store 迁移到 stars.json，再是快照（peers 文件另有测试）
+  expect(files.renames.filter(([, to]) => !to.startsWith('/data/peers/'))).toEqual([
+    ['/data/stars.s1.tmp', '/data/stars.json'],
+    ['/data/board.s1.tmp', '/data/board.json'],
+  ])
+  const snapshot = JSON.parse(files.disk.get('/data/board.json') ?? '{}') as BoardSnapshot
+  expect(snapshot.version).toBe(1)
+  expect(snapshot.writtenAt).toBe(NOW)
+  expect(snapshot.rows.map(row => [row.id, row.mark, row.starred])).toEqual([
+    ['local_me', 'working', false],
+    ['local_b', 'idle', true],
+  ])
+  await ui.unmount()
+})
+
+test('stars.json 是关注列表的来源：只认里面的字符串，窗口改了它看板跟着变', async ($, on) => {
+  const { files } = setup(on, () => [RUNNING, WORKTREE], {
+    stars: ['local_a'],
+    present: { '/data/stars.json': '["local_b", 3, null]' },
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  // 文件已经在，$.store 里的旧值不用
+  expect((await ui.find({ key: 'star-local_a' }))?.props.label).toBe('☆')
+  expect((await ui.find({ key: 'star-local_b' }))?.props.label).toBe('★')
+  expect(files.renames.filter(([, to]) => to === '/data/stars.json')).toHaveLength(0)
+
+  // 独立窗口改了 stars.json，下一次刷新看板和快照都跟上
+  files.disk.set('/data/stars.json', '["local_a"]')
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ key: 'star-local_a' }))?.props.label).toBe('★')
+  expect((await ui.find({ key: 'star-local_b' }))?.props.label).toBe('☆')
+  const snapshot = JSON.parse(files.disk.get('/data/board.json') ?? '{}') as BoardSnapshot
+  expect(snapshot.rows.map(row => [row.id, row.starred])).toEqual([
+    ['local_a', true],
+    ['local_b', false],
+  ])
+  await ui.unmount()
+})
+
+test('没有 stars.json 时把 $.store 里的关注迁移过去，只写一次', async ($, on) => {
+  const { files } = setup(on, () => [RUNNING, WORKTREE], { stars: ['local_b', 'local_x'] })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'refresh' })
+
+  expect(files.disk.get('/data/stars.json')).toBe('["local_b","local_x"]')
+  expect(files.renames.filter(([, to]) => to === '/data/stars.json')).toEqual([
+    ['/data/stars.s1.tmp', '/data/stars.json'],
+  ])
+  expect((await ui.find({ key: 'star-local_b' }))?.props.label).toBe('★')
+  await ui.unmount()
+})
+
+test('点星标写 stars.json：先写本会话的临时文件再改名，快照跟着更新', async ($, on) => {
+  const { files } = setup(on, () => [RUNNING, WORKTREE], {
+    present: { '/data/stars.json': '["local_b"]' },
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  files.renames.length = 0
+
+  await ui.press({ key: 'star-local_a' })
+  expect(files.disk.get('/data/stars.json')).toBe('["local_b","local_a"]')
+  expect(files.renames).toEqual([
+    ['/data/stars.s1.tmp', '/data/stars.json'],
+    ['/data/board.s1.tmp', '/data/board.json'],
+  ])
+  const snapshot = JSON.parse(files.disk.get('/data/board.json') ?? '{}') as BoardSnapshot
+  expect(snapshot.rows.map(row => [row.id, row.starred])).toEqual([
+    ['local_a', true],
+    ['local_b', true],
+  ])
+
+  await ui.press({ key: 'star-local_b' })
+  expect(files.disk.get('/data/stars.json')).toBe('["local_a"]')
+  expect((await ui.find({ key: 'star-local_b' }))?.props.label).toBe('☆')
+  await ui.unmount()
+})
+
+const CSC_DIR = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319'
+const CSC = `${CSC_DIR}\\csc.exe`
+const CSC_32 = 'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe'
+const SOURCES = [
+  'App.cs',
+  'Board.cs',
+  'Theme.cs',
+  'Native.cs',
+  'Ui.cs',
+  'Glass.cs',
+  'Composition.cs',
+  'MainWindow.cs',
+  'IslandWindow.cs',
+]
+const WINMD = 'C:\\Windows\\System32\\WinMetadata'
+const EXE = /^\\data\\window\\SessionBoard-[0-9a-f]{8}\.exe$/
+
+/**
+ * 假的 Windows 主机：WINDIR 是 C:\Windows，csc 列表里的编译器在。
+ * 假的 csc 成功时在 /out: 指的位置留下 exe；compile 和 launch 是 csc 与窗口程序的结果，测试里可以换。
+ */
+function windowsHost(
+  on: On,
+  {
+    platform = 'windows',
+    csc = [CSC],
+    windir = 'C:\\Windows',
+  }: { platform?: 'windows' | 'macos'; csc?: string[]; windir?: string } = {},
+) {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  mock.env(on, { WINDIR: windir })
+  on('session.info', () => ({ value: { transcriptPath: '', platform } }))
+  const files = fakeFiles(on, Object.fromEntries(csc.map(path => [plain(path), ''])))
+  const host = { compile: ran(0), launch: ran(0), runs: [] as string[][], toasts: [] as string[] }
+  on('process.run', (_, e) => {
+    const argv = [...e.argv]
+    host.runs.push(argv)
+    if (!argv[0]?.endsWith('csc.exe')) return host.launch
+    const out = argv.find(arg => arg.startsWith('/out:'))
+    if (host.compile.value.exitCode === 0 && out !== undefined) {
+      files.disk.set(plain(out.slice('/out:'.length)), 'MZ')
+    }
+    return host.compile
+  })
+  on('ui.toast', (_, e) => {
+    host.toasts.push(e.text ?? '')
+    return { value: undefined }
+  })
+  return { files, host }
+}
+
+function openWindow($: Engine) {
+  return $.command.run({
+    command: 'session-board-window',
+    args: '',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: false, columns: 80 },
+  })
+}
+
+const isCsc = (argv: string[]) => argv[0]?.endsWith('csc.exe') === true
+
+test('第一次打开独立窗口：用 csc 编译到临时文件，改名成 exe，再启动它', async ($, on) => {
+  const { files, host } = windowsHost(on)
+
+  const done = await openWindow($)
+
+  expect(done.text).toBe('会话看板独立窗口已打开。')
+  expect(host.runs).toHaveLength(2)
+  const [compile = [], launch = []] = host.runs
+  expect(compile).toEqual([
+    CSC,
+    '/nologo',
+    '/target:winexe',
+    '/optimize+',
+    '/utf8output',
+    '/codepage:65001',
+    expect.stringMatching(/^\/out:\\data\\window\\SessionBoard-[0-9a-f]{8}\.exe\.s1\.tmp\.exe$/),
+    expect.stringMatching(/^\/win32manifest:.*\\window\\app\.manifest$/),
+    `/r:${CSC_DIR}\\WPF\\PresentationFramework.dll`,
+    `/r:${CSC_DIR}\\WPF\\PresentationCore.dll`,
+    `/r:${CSC_DIR}\\WPF\\WindowsBase.dll`,
+    `/r:${CSC_DIR}\\System.Xaml.dll`,
+    `/r:${CSC_DIR}\\System.Runtime.dll`,
+    `/r:${CSC_DIR}\\System.Runtime.WindowsRuntime.dll`,
+    `/r:${CSC_DIR}\\System.Numerics.Vectors.dll`,
+    `/r:${WINMD}\\Windows.Foundation.winmd`,
+    `/r:${WINMD}\\Windows.UI.winmd`,
+    '/r:System.dll',
+    '/r:System.Core.dll',
+    '/r:System.Xml.dll',
+    '/r:System.Numerics.dll',
+    ...SOURCES.map(name => expect.stringMatching(new RegExp(`\\\\window\\\\${name}$`))),
+  ])
+  const exe = plain(launch[0] ?? '')
+  expect(launch).toEqual([expect.stringMatching(EXE), '--launch', '--data', '\\data'])
+  // csc 写的是临时文件，成功后改名成 exe；目录先由占位文件建出来
+  expect(plain((compile[6] ?? '').slice('/out:'.length))).toBe(`${exe}.s1.tmp.exe`)
+  expect(files.renames).toContainEqual([`${exe}.s1.tmp.exe`, exe])
+  expect(files.disk.has('/data/window/.keep')).toBe(true)
+  expect(host.toasts).toEqual(['正在编译会话看板独立窗口，第一次打开要等几秒…'])
+})
+
+test('再次打开时 exe 已在，不再编译，直接启动', async ($, on) => {
+  const { host } = windowsHost(on)
+  await openWindow($)
+  host.runs.length = 0
+
+  const again = await openWindow($)
+
+  expect(again.text).toBe('会话看板独立窗口已打开。')
+  expect(host.runs).toEqual([[expect.stringMatching(EXE), '--launch', '--data', '\\data']])
+})
+
+test('启动新编译的窗口后删掉旧版本的 exe，其他文件不动', async ($, on) => {
+  const { files } = windowsHost(on)
+  files.disk.set('/data/window/SessionBoard-0badc0de.exe', 'MZ')
+  files.disk.set('/data/window/window.log', 'log')
+
+  await openWindow($)
+
+  const left = [...files.disk.keys()].filter(path => path.startsWith('/data/window/')).sort()
+  expect(left).toHaveLength(3)
+  expect(left).toContain('/data/window/.keep')
+  expect(left).toContain('/data/window/window.log')
+  expect(left.some(path => /^\/data\/window\/SessionBoard-[0-9a-f]{8}\.exe$/.test(path))).toBe(true)
+  expect(files.disk.has('/data/window/SessionBoard-0badc0de.exe')).toBe(false)
+})
+
+test('同时点两次独立窗口只编译一次', async ($, on) => {
+  const { host } = windowsHost(on)
+
+  const [first, second] = await Promise.all([openWindow($), openWindow($)])
+
+  expect([first.text, second.text]).toEqual(['会话看板独立窗口已打开。', '会话看板独立窗口已打开。'])
+  expect(host.runs.filter(isCsc)).toHaveLength(1)
+  expect(host.runs.filter(argv => !isCsc(argv))).toHaveLength(2)
+})
+
+test('编译出错时报出 error CS 那一行，不改名也不启动', async ($, on) => {
+  const { files, host } = windowsHost(on)
+  host.compile = ran(1, {
+    stdout: [
+      'C:\\mods\\session-board\\window\\Board.cs(3,9): warning CS0168: 变量已声明，但从未使用',
+      'C:\\mods\\session-board\\window\\Ui.cs(12,5): error CS1002: 应输入 ;',
+      '',
+    ].join('\r\n'),
+  })
+
+  const done = await openWindow($)
+
+  expect(done.text).toBe(
+    '打开独立窗口失败：编译窗口程序出错：C:\\mods\\session-board\\window\\Ui.cs(12,5): error CS1002: 应输入 ;。',
+  )
+  expect(host.runs.filter(argv => !isCsc(argv))).toHaveLength(0)
+  expect(files.renames.filter(([, to]) => to.endsWith('.exe'))).toHaveLength(0)
+
+  // 没有 error CS 行时用输出的第一行，什么都没输出时用退出码
+  host.compile = ran(3, { stderr: '\n  fatal error: 内存不足  \nmore\n' })
+  expect((await openWindow($)).text).toBe('打开独立窗口失败：编译窗口程序出错：fatal error: 内存不足。')
+  host.compile = ran(4)
+  expect((await openWindow($)).text).toBe('打开独立窗口失败：编译窗口程序出错：退出码 4。')
+})
+
+test('窗口程序退出码不是 0 时打开失败，报 stderr 或退出码', async ($, on) => {
+  const { host } = windowsHost(on)
+  host.launch = ran(2, { stderr: '  无法创建窗口进程\r\n' })
+
+  expect((await openWindow($)).text).toBe('打开独立窗口失败：无法创建窗口进程。')
+
+  host.launch = ran(5)
+  expect((await openWindow($)).text).toBe('打开独立窗口失败：退出码 5。')
+})
+
+test('找不到 csc.exe 时报错，不运行任何程序', async ($, on) => {
+  const { host } = windowsHost(on, { csc: [] })
+
+  const done = await openWindow($)
+
+  expect(done.text).toBe(
+    '打开独立窗口失败：找不到 Windows 自带的 .NET Framework 4 编译器（csc.exe）。',
+  )
+  expect(host.runs).toEqual([])
+})
+
+test('没有 64 位的 csc.exe 时用 32 位的，引用也从它的目录取', async ($, on) => {
+  const { host } = windowsHost(on, { csc: [CSC_32] })
+
+  expect((await openWindow($)).text).toBe('会话看板独立窗口已打开。')
+  const [compile = []] = host.runs
+  expect(compile[0]).toBe(CSC_32)
+  expect(compile).toContain(
+    '/r:C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\WPF\\PresentationFramework.dll',
+  )
+})
+
+test('Windows 运行时元数据从找到 csc.exe 的那个 Windows 目录取', async ($, on) => {
+  const csc = 'D:\\Win\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
+  const { host } = windowsHost(on, { csc: [csc], windir: 'D:\\Win\\' })
+
+  expect((await openWindow($)).text).toBe('会话看板独立窗口已打开。')
+  const [compile = []] = host.runs
+  expect(compile[0]).toBe(csc)
+  expect(compile).toContain('/r:D:\\Win\\System32\\WinMetadata\\Windows.UI.winmd')
+  expect(compile).toContain('/r:D:\\Win\\Microsoft.NET\\Framework64\\v4.0.30319\\System.Runtime.dll')
+})
+
+test('不是 Windows 时说明独立窗口只支持 Windows', async ($, on) => {
+  const { host } = windowsHost(on, { platform: 'macos' })
+
+  expect((await openWindow($)).text).toBe('独立窗口目前只支持 Windows。')
+  expect(host.runs).toEqual([])
+})
+
+function widgetProps(bodyRows: number) {
+  return {
+    ...PANE,
+    surface: 'desktop' as const,
+    props: { ...PANE.props, placement: 'widget' as const, scroll: { offset: 0, bodyRows } },
+  }
+}
+
+async function loadRows($: Engine) {
+  const full = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await full.press({ key: 'refresh' })
+  await full.unmount()
+}
+
+test('小组件显示紧凑列表：分组标题、会话标题和项目、多久以前，不画按钮', async ($, on) => {
+  setup(on, () => [RUNNING, WORKTREE])
+  await loadRows($)
+
+  const widget = await $.ui.mount(widgetProps(20))
+  expect(await widget.find({ type: 'Text', text: /^运行中（1）$/ })).toBeDefined()
+  expect(await widget.find({ type: 'Text', text: /^已停下 · 24 小时内（1）$/ })).toBeDefined()
+  expect(await widget.find({ type: 'Text', text: /修复示例页面/ })).toBeDefined()
+  expect(await widget.find({ type: 'Text', text: /^ example-app$/ })).toBeDefined()
+  expect(await widget.find({ type: 'Text', text: /^5 分钟前$/ })).toBeDefined()
+  expect(await widget.findAll({ type: 'Button' })).toHaveLength(0)
+  await widget.unmount()
+})
+
+test('面板拖窄后仍是紧凑行，关注和跳转按钮都在', async ($, on) => {
+  setup(on, () => [RUNNING, WORKTREE])
+
+  const ui = await $.ui.mount({
+    ...PANE,
+    surface: 'desktop',
+    props: { ...PANE.props, bodyColumns: 28 },
+  })
+  await ui.press({ key: 'refresh' })
+
+  for (const id of ['local_a', 'local_b']) {
+    expect(await ui.find({ key: `star-${id}` })).toBeDefined()
+    expect(await ui.find({ key: `open-${id}` })).toBeDefined()
+  }
+  expect(await ui.find({ type: 'Text', text: /^5 分钟前$/ })).toBeDefined()
+  expect(await ui.find({ key: 'mode-starred' })).toBeDefined()
+  expect(await ui.find({ key: 'window' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('小组件行数不够时各组轮流分行，并显示还有几个没列出', async ($, on) => {
+  const many: Fake[] = Array.from({ length: 6 }, (_, i) => ({
+    id: `local_s${i}`,
+    title: `停下的会话 ${i}`,
+    cwd: 'D:\\code\\example-tools',
+    isRunning: false,
+    minutesAgo: 10 + i,
+    mark: 'idle',
+  }))
+  setup(on, () => [RUNNING, ...many])
+  await loadRows($)
+
+  // 8 行：2 行标题 + 1 行「还有」+ 5 行会话（运行中 1，已停下 4）
+  const widget = await $.ui.mount(widgetProps(8))
+  expect(await widget.find({ type: 'Text', text: /修复示例页面/ })).toBeDefined()
+  expect(await widget.findAll({ type: 'Text', text: /^停下的会话 \d/ })).toHaveLength(4)
+  expect(await widget.find({ type: 'Text', text: /^已停下 · 24 小时内（6）$/ })).toBeDefined()
+  expect(await widget.find({ type: 'Text', text: /^还有 2 个$/ })).toBeDefined()
+  await widget.unmount()
+})
+
+test('会话启动后不自动打开看板，/session-board 才打开', async ($, on) => {
+  const { clock, calls } = setup(on, () => [RUNNING])
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const opens: { id: string; placement?: string }[] = []
+  on('ui.open', (_, e) => {
+    opens.push(e)
+    return { value: { isPlaced: true } }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(30_000)
+  // 不打开面板，但照常读会话列表，给独立窗口写数据。
+  expect(opens).toEqual([])
+  const listsBefore = calls.filter(tool => tool === 'list_sessions').length
+  expect(listsBefore).toBeGreaterThanOrEqual(3)
+
+  const done = await $.command.run({
+    command: 'session-board',
+    args: '',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: false, columns: 80 },
+  })
+  expect(done.text).toBe('会话看板已打开。')
+  expect(opens).toHaveLength(1)
+  expect(opens[0]).toMatchObject({ id: 'session-board' })
+  expect(opens[0]?.placement).toBeUndefined()
+  // 打开时马上刷新一次，不等下一轮轮询。
+  await clock.advance(1_000)
+  expect(calls.filter(tool => tool === 'list_sessions').length).toBe(listsBefore + 1)
+})
+
+test('本会话状态变化后很快刷新一次，不等下一轮轮询', async ($, on) => {
+  const { clock, calls } = setup(on, () => [RUNNING])
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.state', (_, e) => ({ status: e.status }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(1_500)
+  const listsBefore = calls.filter(tool => tool === 'list_sessions').length
+
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await clock.advance(1_500)
+
+  expect(calls.filter(tool => tool === 'list_sessions').length).toBe(listsBefore + 1)
+})
+
+test('读成功过后又读不到会话列表：board.json 保留上次的会话，写上去读的时间和原因', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  const files = fakeFiles(on)
+  let failing = false
+  on('mcp.call', (_, e) => {
+    if (failing) return result('ccd_session_mgmt is not connected', true)
+    if (e.tool === 'get_session') return result('unknown session self', true)
+    return result(JSON.stringify([rawOf(RUNNING)]))
+  })
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  const board = () => JSON.parse(files.disk.get('/data/board.json') ?? '{}') as BoardSnapshot
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(1_500)
+  expect(board()).toMatchObject({ writtenAt: NOW + 1_500, checkedAt: NOW + 1_500, error: null })
+
+  failing = true
+  // 轮询在 10s、20s、30s……上一次的数据还在两轮以内（别的会话可能还在写）时不动，之后才写原因。
+  await clock.advance(20_000)
+  expect(board().error).toBeNull()
+  await clock.advance(10_000)
+  expect(board()).toMatchObject({
+    writtenAt: NOW + 1_500,
+    checkedAt: NOW + 30_000,
+    error: 'ccd_session_mgmt is not connected',
+  })
+  expect(board().rows.map(row => row.id)).toEqual(['local_a'])
+
+  failing = false
+  await clock.advance(10_000)
+  expect(board()).toMatchObject({ writtenAt: NOW + 40_000, checkedAt: NOW + 40_000, error: null })
+})
+
+/** 开一个桌面会话，记下弹出的提示。 */
+async function startSession($: Engine, on: On) {
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text ?? '')
+    return { value: undefined }
+  })
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  return toasts
+}
+
+test('独立窗口正开着 board.json、改名覆盖被拒时：稍等重试，照样写进去，不弹提示', async ($, on) => {
+  const { clock, files } = setup(on, () => [RUNNING])
+  files.busy.set('/data/board.json', 2)
+
+  const toasts = await startSession($, on)
+  await clock.advance(1_500 + 1_000)
+
+  const board = JSON.parse(files.disk.get('/data/board.json') ?? '{}') as BoardSnapshot
+  expect(board.rows.map(row => row.id)).toEqual(['local_a'])
+  expect(files.renames.filter(([, to]) => to === '/data/board.json')).toHaveLength(3)
+  expect(toasts).toEqual([])
+})
+
+test('board.json 一直被占用：重试完删掉临时文件，只提示一次', async ($, on) => {
+  const { clock, files } = setup(on, () => [RUNNING])
+  files.busy.set('/data/board.json', Infinity)
+
+  const toasts = await startSession($, on)
+  await clock.advance(1_500 + 1_000)
+
+  expect(files.renames.filter(([, to]) => to === '/data/board.json')).toHaveLength(6)
+  expect(files.disk.has('/data/board.s1.tmp')).toBe(false)
+  expect(toasts).toEqual([expect.stringMatching(/^会话看板写不了给独立窗口的数据：.*EPERM$/)])
+
+  await clock.advance(20_000)
+  expect(toasts).toHaveLength(1)
+})
+
+/** 工具结果太长时引擎给的那句说明（不是 JSON）。 */
+const TOO_LONG =
+  'Error: result (51,222 characters across 1,466 lines) exceeds maximum allowed tokens. Output has been saved to C:\\results\\list.txt.\nFormat: Plain text'
+
+test('会话列表太长、引擎换成一句说明时：减半重读，之后都按读得出的条数读', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  fakeFiles(on)
+  const limits: unknown[] = []
+  on('mcp.call', (_, e) => {
+    if (e.tool === 'get_session') return result('unknown session self', true)
+    const limit = Number(e.args?.limit)
+    limits.push(limit)
+    return limit > 50 ? result(TOO_LONG) : result(JSON.stringify([rawOf(RUNNING)]))
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ key: 'open-local_a' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^读取会话失败/ })).toBeUndefined()
+  expect(limits).toEqual([100, 50])
+
+  await ui.press({ key: 'refresh' })
+  expect(limits).toEqual([100, 50, 50])
+  await ui.unmount()
+})
+
+test('减到最少还是太长：报出那句说明，不报 JSON 解析错误', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  fakeFiles(on)
+  on('mcp.call', () => result(TOO_LONG))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  expect(await ui.find({ type: 'Text', text: /^读取会话失败：Error: result .* exceeds maximum allowed tokens/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /JSON/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('桌面会话一开始就读不到会话列表：不停止轮询，并把原因写给独立窗口', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  const files = fakeFiles(on)
+  let calls = 0
+  on('mcp.call', () => {
+    calls++
+    return result('ccd_session_mgmt is not connected', true)
+  })
+  on('session.surfaces', () => ({ value: ['desktop'] as const }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(60_000)
+
+  // 1.5s 一次，之后每 10s 一次，超过放弃的 3 次也接着读
+  expect(calls).toBeGreaterThanOrEqual(6)
+  const board = JSON.parse(files.disk.get('/data/board.json') ?? '{}') as BoardSnapshot
+  expect(board.error).toBe('ccd_session_mgmt is not connected')
+})
+
+test('终端会话没有会话工具：读 3 次就不再轮询', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  fakeFiles(on)
+  let calls = 0
+  on('mcp.call', () => {
+    calls++
+    return result('no server named ccd_session_mgmt', true)
+  })
+  on('session.surfaces', () => ({ value: ['terminal'] as const }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(60_000)
+
+  expect(calls).toBe(3)
+})
+
+// ───────────────────────── 实时动态和停止 ─────────────────────────
+
+const SELF: Fake = { ...RUNNING, id: 'local:me', title: '本会话' }
+/** fileKey('local:me')：冒号换成下划线。 */
+const PEER_FILE = '/data/peers/local_me.json'
+const STOP_FILE = '/data/requests/local_me.stop'
+
+/** 读到本会话 id（刷新一次），并把一轮的各个事件接到假的引擎上。 */
+async function liveSession($: Engine, on: On) {
+  const ctx = setup(on, () => [WORKTREE], { self: () => SELF })
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('tool.call', () => ({ deny: '测试里不运行工具' }))
+  const said = { answer: '' }
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: said.answer, toolUses: [], stopReason: 'end_turn' as const, usage: null }
+  })
+  const aborts: string[] = []
+  on('turn.abort', (_, e) => {
+    aborts.push(e.turnId)
+    return { value: undefined }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  await ui.unmount()
+  const peer = () => JSON.parse(ctx.files.disk.get(PEER_FILE) ?? 'null') as PeerSnapshot | null
+  /** 模型这一步说了 answer。 */
+  const step = async (turnId: string, answer: string) => {
+    said.answer = answer
+    const stream = $.turn.step({ turnId, index: 0, model: 'opus', messageCount: 1 })
+    for await (const _ of stream) {
+      // 流要读完，钩子才走到 next 之后
+    }
+    return stream.result
+  }
+  return { ...ctx, aborts, peer, step }
+}
+
+function complete($: Engine, turnId: string, answer: string) {
+  return $.turn.complete({ turnId, answer, durationMs: 1_000, isAborted: false, reason: 'answer' })
+}
+
+test('刷新时写本会话的 peers 文件，先写临时文件再改名', async ($, on) => {
+  const { files, peer } = await liveSession($, on)
+
+  expect(peer()).toEqual({ version: 1, id: 'local:me', at: NOW, running: false, activity: '', answer: '' })
+  expect(files.renames).toContainEqual(['/data/peers/local_me.s1.tmp', PEER_FILE])
+})
+
+test('一轮里写“正在思考”、工具动态和模型说的话，结束时记下回复的第一行', async ($, on) => {
+  const { clock, peer, step } = await liveSession($, on)
+
+  await $.turn.start({ text: '查一下插件文档', turnId: 't1' })
+  await clock.advance(400)
+  expect(peer()).toMatchObject({ running: true, activity: '正在思考' })
+
+  await $.tool.call({ tool: 'WebSearch', query: '如何安装插件\n并打开面板' })
+  await clock.advance(400)
+  expect(peer()?.activity).toBe('已搜索“如何安装插件”')
+
+  await $.tool.call({ tool: 'Read', file_path: 'D:\\code\\example-app\\README.md' })
+  await clock.advance(400)
+  expect(peer()?.activity).toBe('已读 README.md')
+
+  // 记账类工具和子代理里的调用不改动态
+  await $.tool.call({ tool: 'TodoWrite', todos: [] })
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: '列文件', agentId: 'a1' })
+  await clock.advance(400)
+  expect(peer()?.activity).toBe('已读 README.md')
+
+  await step('t1', '\n## 我先读取相关 **Skill** 和项目文档\n然后再改')
+  await clock.advance(400)
+  expect(peer()?.activity).toBe('我先读取相关 Skill 和项目文档')
+
+  await complete($, 't1', '改好了，`npm test` 全部通过。\n细节如下')
+  await clock.advance(400)
+  expect(peer()).toMatchObject({ running: false, activity: '', answer: '改好了，npm test 全部通过。' })
+})
+
+test('子代理的一轮不算本会话的一轮', async ($, on) => {
+  const { clock, peer } = await liveSession($, on)
+
+  await $.turn.start({ text: '', turnId: 'sub', agentId: 'a1' })
+  await clock.advance(400)
+  expect(peer()?.running).toBe(false)
+})
+
+test('窗口写的停止请求由本会话取走，停下正在跑的这一轮', async ($, on) => {
+  const { clock, files, aborts } = await liveSession($, on)
+
+  await $.turn.start({ text: '跑测试', turnId: 't1' })
+  files.disk.set(STOP_FILE, JSON.stringify({ at: NOW }))
+  await clock.advance(700)
+
+  expect(aborts).toEqual(['t1'])
+  expect(files.disk.has(STOP_FILE)).toBe(false)
+})
+
+test('过期或读不懂的停止请求只删掉，不停任何一轮', async ($, on) => {
+  const { clock, files, aborts } = await liveSession($, on)
+
+  await $.turn.start({ text: '跑测试', turnId: 't1' })
+  files.disk.set(STOP_FILE, JSON.stringify({ at: NOW - 60_000 }))
+  await clock.advance(700)
+  expect(files.disk.has(STOP_FILE)).toBe(false)
+
+  files.disk.set(STOP_FILE, '{')
+  await clock.advance(700)
+  expect(files.disk.has(STOP_FILE)).toBe(false)
+  expect(aborts).toEqual([])
+})
+
+test('这一轮结束后不再看停止请求', async ($, on) => {
+  const { clock, files, aborts } = await liveSession($, on)
+
+  await $.turn.start({ text: '跑测试', turnId: 't1' })
+  await complete($, 't1', '好了')
+  files.disk.set(STOP_FILE, JSON.stringify({ at: NOW + 1_000 }))
+  await clock.advance(2_000)
+
+  expect(aborts).toEqual([])
+  expect(files.disk.has(STOP_FILE)).toBe(true)
+})
