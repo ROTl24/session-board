@@ -12,9 +12,9 @@ import type {
   BoardFilter,
   BoardGroup,
   BoardRow,
-  BoardSnapshot,
   PeerSnapshot,
   SessionMark,
+  WriterSnapshot,
 } from '../types'
 
 const PANE = 'session-board'
@@ -34,15 +34,16 @@ const STATE_SETTLE_MS = 1_500
 const GIVE_UP_AFTER = 3
 const RECENT_MS = 24 * 60 * 60 * 1000
 const MAX_PER_GROUP = 40
-/** 旧版把关注列表存在 $.store 的这个键下；现在只在迁移到 stars.json 时读一次。 */
+/** 旧版 store 的键；stars.json 不存在时迁移为每写者一份的只读基线种子。 */
 const STARS_KEY = 'stars'
-/** 插件数据目录里的两个文件：board.json 是给独立窗口的快照，stars.json 是关注列表。 */
-const SNAPSHOT_NAME = 'board'
+/** stars/<ID>.json 是单 ID 覆盖状态；旧 stars.json 保留为兼容基线。 */
 const STARS_NAME = 'stars'
+const STAR_SEEDS_DIR = 'star-seeds'
+const SNAPSHOTS_DIR = 'snapshots'
 /** 每个会话把自己的实时动态写到 peers/<会话 id>.json（PeerSnapshot）。 */
 const PEERS_DIR = 'peers'
-/** 独立窗口把停止请求写到 requests/<会话 id>.stop，由目标会话自己的插件取走、停下这一轮。 */
-const REQUESTS_DIR = 'requests'
+/** 请求按会话与轮次分文件，旧轮次消费者只能删除自己的请求。 */
+const REQUESTS_DIR = 'requests-v2'
 /** 动态变了以后最多等这么久写一次 peers 文件，连续调用工具时合并成一次。 */
 const PUBLISH_MS = 400
 /** 本会话有一轮在跑时，隔这么久看一次有没有停止请求。 */
@@ -220,39 +221,71 @@ function idsOf(value: unknown): string[] {
 }
 
 /**
- * 读关注列表。stars.json 是唯一的来源，独立窗口也会写它。
- * 文件还不存在时，把旧版存在 $.store 里的那份迁移过去，只写这一次；
- * 文件在但这次读不了或解析不了时，沿用上次读到的，不覆盖文件，
- * 免得窗口刚改过的关注被 $.store 里的旧值冲掉。
+ * 旧 stars.json 或迁移种子提供基线，stars/<ID>.json 的 desired 状态始终优先。
+ * 任一文件暂时读不了时保留本会话上次成功结果，不写回聚合数组。
  */
+let seededStars = false
+
 async function loadStars($: EngineInterface): Promise<string[]> {
   try {
-    const { dir } = await pluginData($)
+    const { dir, writer } = await pluginData($)
     const file = `${dir}/${STARS_NAME}.json`
-    if (!(await $.fs.exists(file))) {
+    let base: string[]
+    if (await $.fs.exists(file)) {
+      base = idsOf(JSON.parse(await $.fs.read(file)))
+    } else {
       const ids = idsOf(await $.store.get(STARS_KEY))
-      // 写不成就下一轮再迁移，不算读失败。
-      await writeJson($, STARS_NAME, ids).catch(() => undefined)
-      return ids
+      // 各会话只迁移自己的旧 store；种子是基线，永远不能覆盖用户的新关注操作。
+      if (!seededStars && ids.length > 0) await writeJson($, `${STAR_SEEDS_DIR}/${writer}`, ids)
+      seededStars = true
+      base = [...ids]
+      for (const entry of await listJson($, `${dir}/${STAR_SEEDS_DIR}`)) {
+        base.push(...idsOf(JSON.parse(await $.fs.read(`${dir}/${STAR_SEEDS_DIR}/${entry}`))))
+      }
     }
-    return idsOf(JSON.parse(await $.fs.read(file)))
+    const current = new Set(base)
+    for (const entry of await listJson($, `${dir}/${STARS_NAME}`)) {
+      const value: unknown = JSON.parse(await $.fs.read(`${dir}/${STARS_NAME}/${entry}`))
+      if (value === null || typeof value !== 'object') throw new Error('关注文件格式不对')
+      const { version, id, starred } = value as Record<string, unknown>
+      if (version !== 1 || typeof id !== 'string' || typeof starred !== 'boolean' || entry !== `${identityKey(id)}.json`) {
+        throw new Error('关注文件格式不对')
+      }
+      if (starred) current.add(id)
+      else current.delete(id)
+    }
+    return [...current]
   } catch {
     return [...(await read($, stars))]
   }
 }
 
-async function toggleStar($: EngineInterface, id: string): Promise<void> {
+async function listJson($: EngineInterface, dir: string): Promise<string[]> {
+  const entries = await $.fs.list(dir).catch((error: unknown) => {
+    if (/\bENOENT\b/.test(messageOf(error))) return []
+    throw error
+  })
+  return entries.filter(entry => entry.kind === 'file' && entry.name.endsWith('.json')).map(entry => entry.name)
+}
+
+let starQueue: Promise<void> = Promise.resolve()
+
+function toggleStar($: EngineInterface, id: string): Promise<void> {
+  const next = starQueue.then(() => toggleStarOnce($, id))
+  starQueue = next.catch(() => undefined)
+  return next
+}
+
+async function toggleStarOnce($: EngineInterface, id: string): Promise<void> {
   const current = await loadStars($)
   const next = current.includes(id) ? current.filter(one => one !== id) : [...current, id]
   try {
-    await writeJson($, STARS_NAME, next)
+    await writeJson($, `${STARS_NAME}/${identityKey(id)}`, { version: 1, id, starred: next.includes(id) })
   } catch (error) {
     $.ui.toast(`关注没有保存：${messageOf(error)}`)
     return
   }
   await update($, stars, () => next)
-  const board = await read($, data)
-  await writeSnapshot($, board.rows, next)
 }
 
 async function openSession($: EngineInterface, row: BoardRow): Promise<void> {
@@ -283,7 +316,7 @@ async function isOnDesktop($: EngineInterface): Promise<boolean> {
 }
 
 /** 插件的数据目录，和给本会话临时文件起名用的标记。 */
-type DataPaths = { dir: string; token: string }
+type DataPaths = { dir: string; token: string; writer: string }
 
 let dataPaths: Promise<DataPaths> | undefined
 
@@ -294,7 +327,7 @@ function pluginData($: EngineInterface): Promise<DataPaths> {
       throw new Error('拿不到插件数据目录')
     }
     const token = (env.CLAUDE_CODE_SESSION_ID ?? 'session').replace(/[^\w-]/g, '')
-    return { dir, token }
+    return { dir, token, writer: identityKey(env.CLAUDE_CODE_SESSION_ID ?? 'session') }
   })
   dataPaths.catch(() => {
     dataPaths = undefined
@@ -331,31 +364,39 @@ async function replaceFile($: EngineInterface, from: string, to: string): Promis
  * 写数据目录里的 <name>.json：先写本会话的临时文件再改名，
  * 读的一方不会读到写了一半的文件，几个会话同时写也不会互相截断。
  */
+let writeSequence = 0
+
 async function writeJson($: EngineInterface, name: string, value: unknown): Promise<void> {
-  const { dir, token } = await pluginData($)
-  const tmp = `${dir}/${name}.${token}.tmp`
+  const { dir, writer } = await pluginData($)
+  const tmp = `${dir}/${name}.${writer}.${++writeSequence}.tmp`
   await $.fs.write(tmp, JSON.stringify(value))
   await replaceFile($, tmp, `${dir}/${name}.json`)
 }
 
 let hasWarnedSnapshot = false
+let ownSnapshot: WriterSnapshot = { version: 2, requestedAt: 0, writtenAt: 0, checkedAt: 0, error: null, rows: [] }
+let loadedOwnSnapshot = false
 
-/** 写给独立窗口读的快照 board.json。 */
+/** 每个会话只替换自己的 snapshots/<writer>.json，不碰其他写者的结果。 */
 async function writeSnapshot(
   $: EngineInterface,
   rows: readonly BoardRow[],
   starred: readonly string[],
+  requestedAt: number,
+  writtenAt: number,
 ): Promise<void> {
   try {
-    const now = await $.clock.now()
-    const snapshot: BoardSnapshot = {
-      version: 1,
-      writtenAt: now,
-      checkedAt: now,
+    const { writer } = await pluginData($)
+    ownSnapshot = {
+      version: 2,
+      requestedAt,
+      writtenAt,
+      checkedAt: writtenAt,
       error: null,
       rows: rows.map(row => ({ ...row, starred: starred.includes(row.id) })),
     }
-    await writeJson($, SNAPSHOT_NAME, snapshot)
+    loadedOwnSnapshot = true
+    await writeJson($, `${SNAPSHOTS_DIR}/${writer}`, ownSnapshot)
   } catch (error) {
     if (!hasWarnedSnapshot) {
       hasWarnedSnapshot = true
@@ -365,24 +406,26 @@ async function writeSnapshot(
 }
 
 /**
- * 读会话列表失败时也告诉独立窗口：保留上次读到的会话和时间，只写上这次去读的时间和失败原因，
- * 窗口就能说清楚数据为什么停了。别的会话还在正常写（writtenAt 在两轮轮询以内）时不动它。
+ * 读取失败时保留本写者上次成功的 rows、requestedAt 和 writtenAt，只更新 checkedAt/error。
+ * 窗口统一选择最新成功列表，再合并失败诊断；本函数不读改写其他写者的快照。
  */
 async function noteFailure($: EngineInterface, error: string): Promise<void> {
   try {
-    const now = await $.clock.now()
-    const { dir } = await pluginData($)
-    const file = `${dir}/${SNAPSHOT_NAME}.json`
-    let last: BoardSnapshot = { version: 1, writtenAt: 0, checkedAt: 0, error: null, rows: [] }
-    if (await $.fs.exists(file)) {
-      try {
-        last = { ...last, ...(JSON.parse(await $.fs.read(file)) as Partial<BoardSnapshot>) }
-      } catch {
-        // 读不懂就当没有上次的数据。
+    const { dir, writer } = await pluginData($)
+    if (!loadedOwnSnapshot) {
+      const file = `${dir}/${SNAPSHOTS_DIR}/${writer}.json`
+      if (await $.fs.exists(file)) {
+        const saved: unknown = JSON.parse(await $.fs.read(file))
+        if (saved === null || typeof saved !== 'object') return
+        const value = saved as Partial<WriterSnapshot>
+        if (value.version !== 2 || typeof value.requestedAt !== 'number' || !Number.isFinite(value.requestedAt) ||
+            typeof value.writtenAt !== 'number' || !Number.isFinite(value.writtenAt) || !Array.isArray(value.rows)) return
+        ownSnapshot = { version: 2, requestedAt: value.requestedAt, writtenAt: value.writtenAt, checkedAt: 0, error: null, rows: value.rows }
       }
+      loadedOwnSnapshot = true
     }
-    if (now - last.writtenAt < 2 * POLL_MS) return
-    await writeJson($, SNAPSHOT_NAME, { ...last, checkedAt: now, error })
+    ownSnapshot = { ...ownSnapshot, checkedAt: await $.clock.now(), error }
+    await writeJson($, `${SNAPSHOTS_DIR}/${writer}`, ownSnapshot)
   } catch {
     // 下一轮再试。
   }
@@ -436,6 +479,11 @@ let isTakingStop = false
 /** 会话 id 用作文件名时的写法；独立窗口用同样的规则找文件。 */
 export function fileKey(id: string): string {
   return id.replace(/[^A-Za-z0-9_-]/g, '_')
+}
+
+/** 仅原样保留小写 ASCII、数字和短横线；其余（含下划线）编码，兼容 Windows plain-name 检查。 */
+export function identityKey(id: string): string {
+  return `id-${id.replace(/[^a-z0-9-]/g, char => `_${char.charCodeAt(0).toString(16).padStart(4, '0')}`)}`
 }
 
 /** 取第一行非空文字，去掉行首的 Markdown 记号和粗体、代码标记，过长时截断。 */
@@ -516,10 +564,11 @@ export function describeTool(e: { readonly tool: string }, done: boolean): strin
 async function publishLive($: EngineInterface): Promise<void> {
   if (selfId === undefined) return
   const peer: PeerSnapshot = {
-    version: 1,
+    version: 2,
     id: selfId,
     at: await $.clock.now(),
     running: live.turnId !== null,
+    turnId: live.turnId,
     activity: live.activity,
     answer: live.answer,
   }
@@ -548,16 +597,20 @@ async function takeStopRequest($: EngineInterface): Promise<void> {
   isTakingStop = true
   try {
     const { dir } = await pluginData($)
-    const file = `${dir}/${REQUESTS_DIR}/${fileKey(selfId)}.stop`
+    const file = `${dir}/${REQUESTS_DIR}/${identityKey(selfId)}/${identityKey(turnId)}.stop`
     if (!(await $.fs.exists(file).catch(() => false))) return
-    let at = Number.NaN
+    let request: unknown
     try {
-      at = Number((JSON.parse(await $.fs.read(file)) as { at?: unknown }).at)
+      request = JSON.parse(await $.fs.read(file))
     } catch {
       // 读不懂的请求当作过期，照样删掉。
     }
-    await $.fs.remove(file).catch(() => undefined)
-    if (!Number.isFinite(at) || (await $.clock.now()) - at > STOP_FRESH_MS) return
+    await $.fs.remove(file).catch(error => $.ui.toast(`停止请求清理失败：${messageOf(error)}`))
+    if (request === null || typeof request !== 'object') return
+    const { version, at, turnId: requestedTurn } = request as Record<string, unknown>
+    if (version !== 2 || requestedTurn !== turnId || typeof at !== 'number' || !Number.isFinite(at)) return
+    const age = (await $.clock.now()) - at
+    if (age < 0 || age > STOP_FRESH_MS) return
     if (live.turnId === turnId) await $.turn.abort({ turnId }).catch(() => undefined)
   } finally {
     isTakingStop = false
@@ -576,14 +629,23 @@ export function changeOf(before: BoardGroup | undefined, row: BoardRow): string 
 }
 
 /** 读一次会话列表并更新看板和快照；成功返回 true。 */
-async function refresh($: EngineInterface): Promise<boolean> {
+let refreshQueue: Promise<boolean> = Promise.resolve(true)
+
+function refresh($: EngineInterface): Promise<boolean> {
+  const next = refreshQueue.then(() => refreshOnce($))
+  refreshQueue = next.catch(() => false)
+  return next
+}
+
+async function refreshOnce($: EngineInterface): Promise<boolean> {
   const now = await $.clock.now()
   let rows: BoardRow[]
   try {
     rows = await listSessions($)
   } catch (error) {
     const message = messageOf(error)
-    await update($, data, board => ({ ...board, fetchedAt: now, error: message }))
+    await update($, data, board => ({ ...board, error: message }))
+    if (ownSnapshot.writtenAt > 0 || (await isOnDesktop($))) await noteFailure($, message)
     return false
   }
   // list_sessions 不含当前会话，单独取一次；旧版应用不认 "self" 时就不列它。
@@ -600,11 +662,12 @@ async function refresh($: EngineInterface): Promise<boolean> {
   }
 
   const before = await read($, data)
+  const completedAt = await $.clock.now()
   const groupBefore = new Map(before.rows.map(row => [row.id, groupOf(row)] as const))
   const starred = await loadStars($)
   await update($, stars, () => starred)
-  await update($, data, () => ({ rows, fetchedAt: now, error: null }))
-  await writeSnapshot($, rows, starred)
+  await update($, data, () => ({ rows, fetchedAt: completedAt, error: null }))
+  await writeSnapshot($, rows, starred, now, completedAt)
 
   if (before.fetchedAt !== 0) {
     for (const row of rows) {
@@ -911,10 +974,7 @@ export const register: Register = on => {
         if (ok) {
           hasSucceeded = true
           failures = 0
-        } else if (hasSucceeded || (await isOnDesktop($))) {
-          // 在桌面应用里读失败（读成功过，或者一开始就失败）：接着轮询，并把原因告诉独立窗口。
-          await noteFailure($, (await read($, data)).error ?? '读不到会话列表')
-        } else if (++failures >= GIVE_UP_AFTER) {
+        } else if (!hasSucceeded && !(await isOnDesktop($)) && ++failures >= GIVE_UP_AFTER) {
           // 终端会话没有会话工具：不再轮询。
           poller?.cancel()
         }

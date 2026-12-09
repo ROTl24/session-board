@@ -7,12 +7,12 @@
 # 用模拟数据（data.js）把完整窗口和浮窗的各个状态离屏渲染成 PNG，再拼成 README 用的图。
 # 渲染走窗口程序自己的 --render：画的是真实界面，背后的壁纸和模糊层是模拟的。需要 Node.js。
 $ErrorActionPreference = 'Stop'
-$work = Join-Path ([IO.Path]::GetTempPath()) 'session-board-demo'
+. (Join-Path $PSScriptRoot 'common.ps1')
+$work = New-DemoWork
 $raw = Join-Path $work 'raw'
 $exe = Join-Path $work 'SessionBoard-demo.exe'
 $data = Join-Path $PSScriptRoot 'data.js'
 New-Item -ItemType Directory -Force $raw, $Out | Out-Null
-& (Join-Path $PSScriptRoot '..\build-window.ps1') -Out $exe | Out-Null
 
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;

@@ -30,7 +30,7 @@ export type BoardData = {
 
 export type BoardFilter = 'all' | 'starred'
 
-/** 写给独立窗口读的快照文件 board.json 的内容。 */
+/** 旧版 board.json 的兼容格式；新版写者复用其时间和行语义。 */
 export type BoardSnapshot = {
   version: 1
   /** 最后一次读到会话列表的时间，毫秒时间戳；窗口据此判断数据是否过期。 */
@@ -42,18 +42,27 @@ export type BoardSnapshot = {
   rows: Array<BoardRow & { starred: boolean }>
 }
 
+/** 每个会话独占一个 snapshots 文件；失败只能修改自己上次成功的数据。 */
+export type WriterSnapshot = Omit<BoardSnapshot, 'version'> & {
+  version: 2
+  /** 上次成功请求的开始时间，用于跨写者排除迟到的旧请求；writtenAt 仍是成功完成时间。 */
+  requestedAt: number
+}
+
 /**
  * 每个会话自己写的实时动态 peers/<会话 id>.json。独立窗口拿它写卡片的第二行，
  * 并据此判断能不能从窗口停止这个会话（只有跑着本插件、正在干活的会话才能停）。
  */
 export type PeerSnapshot = {
-  version: 1
+  version: 2
   /** 会话 id，和 BoardRow.id 一致。 */
   id: string
   /** 写入时间，毫秒时间戳；每次刷新都会重写，窗口据此判断这个会话的插件还在不在。 */
   at: number
   /** 主循环的这一轮是否还在跑。 */
   running: boolean
+  /** 停止请求必须明确指定这一轮；旧版 peer 没有它时只展示动态，不开放停止。 */
+  turnId: string | null
   /** 这一轮正在做什么：“正在思考”“正在运行命令：…”“已搜索“…””，或模型刚说的一句话；没在跑时为空。 */
   activity: string
   /** 最近一轮回复的第一行；还没有时为空。 */
@@ -65,7 +74,7 @@ declare module 'claude-code' {
     'session-board': {
       data: Shaped<BoardData>
       filter: BoardFilter
-      /** 关注的会话 id。各会话和独立窗口共用插件数据目录里的 stars.json，这里是本会话最近一次读到的。 */
+      /** 最近成功合并的关注 ID；stars/<ID>.json 覆盖旧 stars.json 或迁移种子的基线。 */
       stars: Shaped<string[]>
     }
   }

@@ -458,7 +458,11 @@ namespace SessionBoard
 
             open = Ui.Bare(glass);
             Ui.Pressable(open);
-            open.Click += delegate { view.CardClicked(this); };
+            open.Click += (sender, e) =>
+            {
+                // 关注、回复和停止各自处理点击，不再顺带打开或展开整张卡片。
+                if (e.OriginalSource == open) view.CardClicked(this);
+            };
             open.ContextMenu = Ui.Menu(p);
             open.ContextMenuOpening += delegate { FillMenu(); };
             Children.Add(open);

@@ -20,7 +20,7 @@ namespace SessionBoard
         public bool IsRunning;
         /// <summary>插件写快照时记下的关注状态，只在 stars.json 还不存在时使用。</summary>
         public bool SnapshotStarred;
-        /// <summary>当前生效的关注状态：以 stars.json 为准。</summary>
+        /// <summary>当前生效的关注状态：单 ID 覆盖文件优先于旧基线。</summary>
         public bool Starred;
         public long LastActivityAt;
         public Group Group;
@@ -31,6 +31,8 @@ namespace SessionBoard
         public bool PeerAlive;
         /// <summary>插件说主循环的这一轮还在跑。</summary>
         public bool TurnRunning;
+        /// <summary>新版插件公布的当前轮次；旧 peer 没有轮次身份，不能安全停止。</summary>
+        public string TurnId;
         /// <summary>这一轮正在做什么：“正在思考”“已搜索“…””，或模型刚说的一句话。</summary>
         public string Activity = "";
         /// <summary>最近一轮回复的第一行。</summary>
@@ -40,7 +42,7 @@ namespace SessionBoard
 
         public bool CanStop
         {
-            get { return PeerAlive && TurnRunning && !Stopping; }
+            get { return PeerAlive && TurnRunning && !string.IsNullOrEmpty(TurnId) && !Stopping; }
         }
     }
 
@@ -49,6 +51,7 @@ namespace SessionBoard
     {
         public long At;
         public bool Running;
+        public string TurnId;
         public string Activity;
         public string Answer;
     }
@@ -58,6 +61,8 @@ namespace SessionBoard
         public bool Exists;
         /// <summary>最后一次读到会话列表的时间。</summary>
         public long WrittenAt;
+        /// <summary>成功请求的开始时间；用于排序，和 writtenAt 的成功完成时间不同。</summary>
+        public long RequestedAt;
         /// <summary>最后一次有会话去读的时间（读失败也算）。</summary>
         public long CheckedAt;
         /// <summary>最后一次读失败的原因。</summary>
@@ -368,7 +373,7 @@ namespace SessionBoard
         {
             string dir = Path.GetDirectoryName(path);
             Directory.CreateDirectory(dir);
-            string temp = Path.Combine(dir, Path.GetFileNameWithoutExtension(path) + "." + System.Diagnostics.Process.GetCurrentProcess().Id + "." + DateTime.UtcNow.Ticks + ".tmp");
+            string temp = Path.Combine(dir, Path.GetFileNameWithoutExtension(path) + "." + Guid.NewGuid().ToString("N") + ".tmp");
             File.WriteAllText(temp, text, new UTF8Encoding(false));
             for (int attempt = 0; ; attempt++)
             {
@@ -393,8 +398,8 @@ namespace SessionBoard
     }
 
     /// <summary>
-    /// 读插件写的 board.json、两边共用的 stars.json 和各会话写的 peers/*.json，文件变了就通知界面；
-    /// 停止请求写到 requests/<id>.stop，由那个会话自己的插件取走。
+    /// 合并 snapshots/、stars/、peers/，并兼容旧 board.json 与 stars.json；变了才通知界面。
+    /// 停止请求写到 requests-v2/<会话键>/<轮次键>.stop，只由指定轮次消费。
     /// 每个文件记着上次读到时的修改时间和大小，只重读变了的文件；合并后界面要显示的内容没变就不通知。
     /// </summary>
     sealed class BoardStore : IDisposable
@@ -417,18 +422,31 @@ namespace SessionBoard
         public readonly string Dir;
         readonly string boardPath;
         readonly string starsPath;
+        readonly string starsDir;
+        readonly string starSeedsDir;
+        readonly string snapshotsDir;
         readonly string peersDir;
         readonly string requestsDir;
         readonly Dispatcher dispatcher;
         FileSystemWatcher watcher;
         DispatcherTimer poll;
         DispatcherTimer debounce;
-        string boardStamp = "";
         string starsStamp = "";
         HashSet<string> stars;
+        sealed class SnapshotFile
+        {
+            public string Stamp;
+            public Snapshot Snapshot;
+        }
+        readonly Dictionary<string, SnapshotFile> snapshots = new Dictionary<string, SnapshotFile>(StringComparer.Ordinal);
         readonly Dictionary<string, PeerFile> peerFiles = new Dictionary<string, PeerFile>(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, Peer> peers = new Dictionary<string, Peer>();
-        readonly Dictionary<string, long> stopping = new Dictionary<string, long>();
+        sealed class PendingStop
+        {
+            public long At;
+            public string TurnId;
+        }
+        readonly Dictionary<string, PendingStop> stopping = new Dictionary<string, PendingStop>();
         /// <summary>上次通知界面时，界面要显示的内容的摘要。</summary>
         string shown = "";
 
@@ -441,8 +459,11 @@ namespace SessionBoard
             this.dispatcher = dispatcher;
             boardPath = Path.Combine(dir, "board.json");
             starsPath = Path.Combine(dir, "stars.json");
+            starsDir = Path.Combine(dir, "stars");
+            starSeedsDir = Path.Combine(dir, "star-seeds");
+            snapshotsDir = Path.Combine(dir, "snapshots");
             peersDir = Path.Combine(dir, "peers");
-            requestsDir = Path.Combine(dir, "requests");
+            requestsDir = Path.Combine(dir, "requests-v2");
             Snapshot = new Snapshot();
             Load(Clock.Now());
             shown = Summary(Clock.Now());
@@ -495,13 +516,16 @@ namespace SessionBoard
             HashSet<string> current = ReadStars();
             if (current == null)
             {
-                current = new HashSet<string>(Snapshot.Rows.Where(r => r.SnapshotStarred).Select(r => r.Id));
+                current = stars != null ? new HashSet<string>(stars) : new HashSet<string>(Snapshot.Rows.Where(r => r.SnapshotStarred).Select(r => r.Id));
             }
             if (!current.Remove(id)) current.Add(id);
-            List<string> sorted = current.OrderBy(s => s, StringComparer.Ordinal).ToList();
-            Json.WriteAtomic(starsPath, Json.Write(sorted));
+            Dictionary<string, object> value = new Dictionary<string, object>();
+            value["version"] = 1;
+            value["id"] = id;
+            value["starred"] = current.Contains(id);
+            Json.WriteAtomic(Path.Combine(starsDir, IdentityKey(id) + ".json"), Json.Write(value));
             stars = current;
-            starsStamp = Stamp(starsPath);
+            starsStamp = "";
             ApplyStars();
             Publish(Clock.Now());
         }
@@ -514,8 +538,12 @@ namespace SessionBoard
         {
             if (row == null || !row.CanStop) return false;
             long now = Clock.Now();
-            Json.WriteAtomic(Path.Combine(requestsDir, FileKey(row.Id) + ".stop"), "{\"at\":" + now + "}");
-            stopping[row.Id] = now;
+            Dictionary<string, object> request = new Dictionary<string, object>();
+            request["version"] = 2;
+            request["at"] = now;
+            request["turnId"] = row.TurnId;
+            Json.WriteAtomic(Path.Combine(requestsDir, IdentityKey(row.Id), IdentityKey(row.TurnId) + ".stop"), Json.Write(request));
+            stopping[row.Id] = new PendingStop { At = now, TurnId = row.TurnId };
             ApplyPeers(now);
             Publish(now);
             return true;
@@ -529,6 +557,18 @@ namespace SessionBoard
             {
                 bool plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
                 sb.Append(plain ? c : '_');
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>和插件 identityKey 相同；转义大写和特殊字符，避免 Windows 文件名碰撞。</summary>
+        public static string IdentityKey(string id)
+        {
+            StringBuilder sb = new StringBuilder("id-");
+            foreach (char c in id)
+            {
+                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') sb.Append(c);
+                else sb.Append('_').Append(((int)c).ToString("x4"));
             }
             return sb.ToString();
         }
@@ -561,26 +601,77 @@ namespace SessionBoard
 
         void Load(long now)
         {
-            string board = Stamp(boardPath);
-            if (board != boardStamp)
-            {
-                Snapshot next = board == "missing" ? new Snapshot() : ReadBoard();
-                // 插件正在替换文件的瞬间可能读不到或读到坏数据：保留上一份，下次再读。
-                if (next != null)
-                {
-                    Snapshot = next;
-                    boardStamp = board;
-                }
-            }
-            string star = Stamp(starsPath);
+            LoadBoards();
+            string star = StarsStamp();
             if (star != starsStamp)
             {
-                stars = ReadStars();
-                starsStamp = star;
+                HashSet<string> next = ReadStars();
+                if (next != null)
+                {
+                    stars = next;
+                    starsStamp = star;
+                }
             }
             ApplyStars();
             LoadPeers();
             ApplyPeers(now);
+        }
+
+        /// <summary>写者各占一个文件；只在这里选择最新成功列表，失败绝不能覆盖别人的列表。</summary>
+        void LoadBoards()
+        {
+            List<string> files = new List<string>();
+            try
+            {
+                if (File.Exists(boardPath)) files.Add(boardPath);
+                if (Directory.Exists(snapshotsDir)) files.AddRange(Directory.GetFiles(snapshotsDir, "*.json"));
+            }
+            catch (IOException) { return; }
+            catch (UnauthorizedAccessException) { return; }
+            bool changed = false;
+            foreach (string file in files)
+            {
+                string stamp = Stamp(file);
+                SnapshotFile previous;
+                if (snapshots.TryGetValue(file, out previous) && previous.Stamp == stamp) continue;
+                Snapshot next = ReadBoard(file);
+                if (next == null) continue;
+                snapshots[file] = new SnapshotFile { Stamp = stamp, Snapshot = next };
+                changed = true;
+            }
+            foreach (string file in snapshots.Keys.Where(file => !files.Contains(file)).ToList())
+            {
+                snapshots.Remove(file);
+                changed = true;
+            }
+            if (!changed) return;
+            // 同请求开始时间按写者文件名 ordinal 排序，避免目录枚举顺序改变结果。
+            KeyValuePair<string, SnapshotFile>[] ordered = snapshots.OrderByDescending(pair => pair.Value.Snapshot.RequestedAt)
+                .ThenBy(pair => Path.GetFileName(pair.Key), StringComparer.Ordinal).ToArray();
+            if (ordered.Length == 0) Snapshot = new Snapshot();
+            else
+            {
+                Snapshot best = ordered[0].Value.Snapshot;
+                Snapshot = new Snapshot { Exists = true, RequestedAt = best.RequestedAt, WrittenAt = best.WrittenAt, CheckedAt = best.WrittenAt, Rows = best.Rows };
+                Snapshot failure = snapshots.Values.Select(file => file.Snapshot)
+                    .Where(value => !string.IsNullOrEmpty(value.Error) && value.CheckedAt >= best.WrittenAt + 20000)
+                    .OrderByDescending(value => value.CheckedAt).FirstOrDefault();
+                if (failure != null) { Snapshot.CheckedAt = failure.CheckedAt; Snapshot.Error = failure.Error; }
+            }
+            starsStamp = "";
+        }
+
+        string StarsStamp()
+        {
+            try
+            {
+                IEnumerable<string> files = new[] { starsPath };
+                if (Directory.Exists(starsDir)) files = files.Concat(Directory.GetFiles(starsDir, "*.json"));
+                if (Directory.Exists(starSeedsDir)) files = files.Concat(Directory.GetFiles(starSeedsDir, "*.json"));
+                return string.Join("|", files.OrderBy(path => path, StringComparer.Ordinal).Select(path => path + ":" + Stamp(path)));
+            }
+            catch (IOException) { return "error"; }
+            catch (UnauthorizedAccessException) { return "error"; }
         }
 
         /// <summary>只读新出现或变了的 peers 文件，删掉的文件就忘掉。</summary>
@@ -640,6 +731,7 @@ namespace SessionBoard
             pf.Peer = new Peer();
             pf.Peer.At = Json.Long(d, "at");
             pf.Peer.Running = Json.Bool(d, "running");
+            pf.Peer.TurnId = Json.Long(d, "version") == 2 ? Json.Str(d, "turnId") : null;
             pf.Peer.Activity = Json.Str(d, "activity") ?? "";
             pf.Peer.Answer = Json.Str(d, "answer") ?? "";
             return pf;
@@ -657,7 +749,7 @@ namespace SessionBoard
                 {
                     Peer peer;
                     bool running = peers.TryGetValue(id, out peer) && peer.Running && now - peer.At <= PeerAliveMs;
-                    if (!running || now - stopping[id] > StopPendingMs) stopping.Remove(id);
+                    if (!running || peer.TurnId != stopping[id].TurnId || now - stopping[id].At > StopPendingMs) stopping.Remove(id);
                 }
             }
             foreach (Row row in Snapshot.Rows)
@@ -666,6 +758,7 @@ namespace SessionBoard
                 bool known = peers.TryGetValue(row.Id, out peer);
                 row.PeerAlive = known && now - peer.At <= PeerAliveMs;
                 row.TurnRunning = row.PeerAlive && peer.Running;
+                row.TurnId = row.TurnRunning ? peer.TurnId : null;
                 row.Activity = row.TurnRunning ? peer.Activity ?? "" : "";
                 row.Answer = known ? peer.Answer ?? "" : "";
                 row.Stopping = row.TurnRunning && stopping.ContainsKey(row.Id);
@@ -677,7 +770,7 @@ namespace SessionBoard
 
         /// <summary>
         /// 界面要显示的内容的摘要。数据没过期时，写入、检查的时间和报错都不显示，
-        /// 所以不算进来：各会话每 10 秒重写一次 board.json，只要内容没变就不用重画。
+        /// 所以不算进来：各会话每 10 秒更新自己的快照，只要内容没变就不用重画。
         /// </summary>
         string Summary(long now)
         {
@@ -691,7 +784,7 @@ namespace SessionBoard
             {
                 sb.Append(row.Id).Append('|').Append(row.Title).Append('|').Append(row.Project).Append('|')
                   .Append(row.Mark).Append('|').Append(row.Link).Append('|').Append(row.IsRunning).Append(row.Starred)
-                  .Append(row.PeerAlive).Append(row.TurnRunning).Append(row.Stopping).Append((int)row.Group).Append('|')
+                  .Append(row.PeerAlive).Append(row.TurnRunning).Append(row.Stopping).Append((int)row.Group).Append('|').Append(row.TurnId).Append('|')
                   .Append(row.LastActivityAt).Append('|').Append(row.Activity).Append('|').Append(row.Answer).Append('\n');
             }
             return sb.ToString();
@@ -719,9 +812,9 @@ namespace SessionBoard
             }
         }
 
-        Snapshot ReadBoard()
+        Snapshot ReadBoard(string path)
         {
-            string text = Json.ReadShared(boardPath);
+            string text = Json.ReadShared(path);
             if (text == null) return null;
             IDictionary<string, object> root;
             try
@@ -737,6 +830,7 @@ namespace SessionBoard
             Snapshot snap = new Snapshot();
             snap.Exists = true;
             snap.WrittenAt = Json.Long(root, "writtenAt");
+            snap.RequestedAt = root.ContainsKey("requestedAt") ? Json.Long(root, "requestedAt") : snap.WrittenAt;
             snap.CheckedAt = root.ContainsKey("checkedAt") ? Json.Long(root, "checkedAt") : snap.WrittenAt;
             snap.Error = Json.Str(root, "error");
             object rowsValue;
@@ -764,13 +858,48 @@ namespace SessionBoard
 
         HashSet<string> ReadStars()
         {
-            string text = Json.ReadShared(starsPath);
-            if (text == null) return null;
             try
             {
-                List<object> list = Json.Parse(text) as List<object>;
-                if (list == null) return null;
-                return new HashSet<string>(list.OfType<string>());
+                HashSet<string> current;
+                if (File.Exists(starsPath))
+                {
+                    string text = Json.ReadShared(starsPath);
+                    if (text == null) return null;
+                    List<object> list = Json.Parse(text) as List<object>;
+                    if (list == null) return null;
+                    current = new HashSet<string>(list.OfType<string>());
+                }
+                else
+                {
+                    current = new HashSet<string>(Snapshot.Rows.Where(row => row.SnapshotStarred).Select(row => row.Id));
+                    if (Directory.Exists(starSeedsDir))
+                    {
+                        foreach (string file in Directory.GetFiles(starSeedsDir, "*.json"))
+                        {
+                            string text = Json.ReadShared(file);
+                            if (text == null) return null;
+                            List<object> list = Json.Parse(text) as List<object>;
+                            if (list == null) return null;
+                            current.UnionWith(list.OfType<string>());
+                        }
+                    }
+                }
+                if (Directory.Exists(starsDir))
+                {
+                    foreach (string file in Directory.GetFiles(starsDir, "*.json"))
+                    {
+                        string text = Json.ReadShared(file);
+                        if (text == null) return null;
+                        IDictionary<string, object> value = Json.ParseObject(text);
+                        if (value == null || Json.Long(value, "version") != 1) return null;
+                        string id = Json.Str(value, "id");
+                        object desired;
+                        if (id == null || Path.GetFileName(file) != IdentityKey(id) + ".json" || !value.TryGetValue("starred", out desired) || !(desired is bool)) return null;
+                        if ((bool)desired) current.Add(id);
+                        else current.Remove(id);
+                    }
+                }
+                return current;
             }
             catch (Exception)
             {

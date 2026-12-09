@@ -2,7 +2,8 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import type { BoardSnapshot, PeerSnapshot, SessionMark } from '../types'
+import type { WriterSnapshot as BoardSnapshot, PeerSnapshot, SessionMark } from '../types'
+import IPC_CONTRACT from './ipc-contract'
 
 const NOW = Date.parse('2026-11-20T10:00:00Z')
 const MINUTE = 60_000
@@ -95,15 +96,22 @@ function fakeFiles(on: On, present: Record<string, string> = {}) {
   const renames: Array<[string, string]> = []
   /** 目标路径 → 还要拒绝几次改名覆盖（像 Windows 上独立窗口正开着它读）。 */
   const busy = new Map<string, number>()
+  const removals: string[] = []
+  const controls: {
+    sessionId: string
+    beforeRename?: (from: string, to: string) => void | Promise<void>
+    beforeRead?: (path: string, text: string) => void | Promise<void>
+  } = { sessionId: 's1' }
   on('process.hookEnv', () => ({
-    value: { CLAUDE_PLUGIN_DATA: '/data', CLAUDE_CODE_SESSION_ID: 's1' },
+    value: { CLAUDE_PLUGIN_DATA: '/data', CLAUDE_CODE_SESSION_ID: controls.sessionId },
   }))
   on('fs.write', (_, e) => {
     disk.set(plain(e.path), e.text)
     return { value: undefined }
   })
-  on('fs.rename', (_, e) => {
+  on('fs.rename', async (_, e) => {
     const [from, to] = [plain(e.from), plain(e.to)]
+    await controls.beforeRename?.(from, to)
     renames.push([from, to])
     const refusals = busy.get(to) ?? 0
     if (refusals > 0) {
@@ -111,16 +119,16 @@ function fakeFiles(on: On, present: Record<string, string> = {}) {
       return { deny: `$.fs.rename(${to}) failed: EPERM` }
     }
     const text = disk.get(from)
-    if (text !== undefined) {
-      disk.delete(from)
-      disk.set(to, text)
-    }
+    if (text === undefined) throw new Error(`ENOENT: no such file ${from}`)
+    disk.delete(from)
+    disk.set(to, text)
     return { value: undefined }
   })
-  on('fs.read', (_, e) => {
+  on('fs.read', async (_, e) => {
     const path = plain(e.path)
     const text = disk.get(path) ?? sourceOf(path)
     if (text === undefined) throw new Error(`ENOENT: no such file ${path}`)
+    await controls.beforeRead?.(path, text)
     return { value: text }
   })
   on('fs.exists', (_, e) => ({ value: disk.has(plain(e.path)) }))
@@ -132,10 +140,11 @@ function fakeFiles(on: On, present: Record<string, string> = {}) {
     return { value: names.map(name => ({ name, kind: 'file' as const, size: 0, mtimeMs: 0, isLink: false })) }
   })
   on('fs.remove', (_, e) => {
+    removals.push(plain(e.path))
     disk.delete(plain(e.path))
     return { value: undefined }
   })
-  return { disk, renames, busy }
+  return { disk, renames, busy, removals, controls }
 }
 
 function setup(
@@ -313,13 +322,13 @@ test('列表加上当前会话，并写快照给独立窗口：先写临时文�
   await ui.press({ key: 'refresh' })
 
   expect(await ui.find({ key: 'open-local_me' })).toBeDefined()
-  // 先是关注列表从 $.store 迁移到 stars.json，再是快照（peers 文件另有测试）
+  // 旧 store 写入本会话种子，快照也只写本会话的 slot（peers 另有测试）。
   expect(files.renames.filter(([, to]) => !to.startsWith('/data/peers/'))).toEqual([
-    ['/data/stars.s1.tmp', '/data/stars.json'],
-    ['/data/board.s1.tmp', '/data/board.json'],
+    [expect.stringMatching(/^\/data\/star-seeds\/id-s1\.id-s1\.\d+\.tmp$/), '/data/star-seeds/id-s1.json'],
+    [expect.stringMatching(/^\/data\/snapshots\/id-s1\.id-s1\.\d+\.tmp$/), '/data/snapshots/id-s1.json'],
   ])
-  const snapshot = JSON.parse(files.disk.get('/data/board.json') ?? '{}') as BoardSnapshot
-  expect(snapshot.version).toBe(1)
+  const snapshot = JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}') as BoardSnapshot
+  expect(snapshot.version).toBe(2)
   expect(snapshot.writtenAt).toBe(NOW)
   expect(snapshot.rows.map(row => [row.id, row.mark, row.starred])).toEqual([
     ['local_me', 'working', false],
@@ -328,7 +337,7 @@ test('列表加上当前会话，并写快照给独立窗口：先写临时文�
   await ui.unmount()
 })
 
-test('stars.json 是关注列表的来源：只认里面的字符串，窗口改了它看板跟着变', async ($, on) => {
+test('没有单 ID 覆盖时，继续读取旧 stars.json 的字符串基线', async ($, on) => {
   const { files } = setup(on, () => [RUNNING, WORKTREE], {
     stars: ['local_a'],
     present: { '/data/stars.json': '["local_b", 3, null]' },
@@ -341,12 +350,12 @@ test('stars.json 是关注列表的来源：只认里面的字符串，窗口改
   expect((await ui.find({ key: 'star-local_b' }))?.props.label).toBe('★')
   expect(files.renames.filter(([, to]) => to === '/data/stars.json')).toHaveLength(0)
 
-  // 独立窗口改了 stars.json，下一次刷新看板和快照都跟上
+  // 旧客户端改了基线，未被新版覆盖的 ID 仍跟着变。
   files.disk.set('/data/stars.json', '["local_a"]')
   await ui.press({ key: 'refresh' })
   expect((await ui.find({ key: 'star-local_a' }))?.props.label).toBe('★')
   expect((await ui.find({ key: 'star-local_b' }))?.props.label).toBe('☆')
-  const snapshot = JSON.parse(files.disk.get('/data/board.json') ?? '{}') as BoardSnapshot
+  const snapshot = JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}') as BoardSnapshot
   expect(snapshot.rows.map(row => [row.id, row.starred])).toEqual([
     ['local_a', true],
     ['local_b', false],
@@ -354,22 +363,22 @@ test('stars.json 是关注列表的来源：只认里面的字符串，窗口改
   await ui.unmount()
 })
 
-test('没有 stars.json 时把 $.store 里的关注迁移过去，只写一次', async ($, on) => {
+test('没有 stars.json 时把旧 store 写入本会话种子，只写一次且不覆盖新关注', async ($, on) => {
   const { files } = setup(on, () => [RUNNING, WORKTREE], { stars: ['local_b', 'local_x'] })
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'refresh' })
   await ui.press({ key: 'refresh' })
 
-  expect(files.disk.get('/data/stars.json')).toBe('["local_b","local_x"]')
-  expect(files.renames.filter(([, to]) => to === '/data/stars.json')).toEqual([
-    ['/data/stars.s1.tmp', '/data/stars.json'],
+  expect(files.disk.get('/data/star-seeds/id-s1.json')).toBe('["local_b","local_x"]')
+  expect(files.renames.filter(([, to]) => to === '/data/star-seeds/id-s1.json')).toEqual([
+    [expect.stringMatching(/^\/data\/star-seeds\/id-s1\.id-s1\.\d+\.tmp$/), '/data/star-seeds/id-s1.json'],
   ])
   expect((await ui.find({ key: 'star-local_b' }))?.props.label).toBe('★')
   await ui.unmount()
 })
 
-test('点星标写 stars.json：先写本会话的临时文件再改名，快照跟着更新', async ($, on) => {
+test('点星标只写单个 ID 的 desired 状态，旧列表和快照都不改', async ($, on) => {
   const { files } = setup(on, () => [RUNNING, WORKTREE], {
     present: { '/data/stars.json': '["local_b"]' },
   })
@@ -379,19 +388,19 @@ test('点星标写 stars.json：先写本会话的临时文件再改名，快照
   files.renames.length = 0
 
   await ui.press({ key: 'star-local_a' })
-  expect(files.disk.get('/data/stars.json')).toBe('["local_b","local_a"]')
+  expect(files.disk.get('/data/stars.json')).toBe('["local_b"]')
+  expect(JSON.parse(files.disk.get('/data/stars/id-local_005fa.json') ?? '{}')).toEqual({ version: 1, id: 'local_a', starred: true })
   expect(files.renames).toEqual([
-    ['/data/stars.s1.tmp', '/data/stars.json'],
-    ['/data/board.s1.tmp', '/data/board.json'],
+    [expect.stringMatching(/^\/data\/stars\/id-local_005fa\.id-s1\.\d+\.tmp$/), '/data/stars/id-local_005fa.json'],
   ])
-  const snapshot = JSON.parse(files.disk.get('/data/board.json') ?? '{}') as BoardSnapshot
+  const snapshot = JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}') as BoardSnapshot
   expect(snapshot.rows.map(row => [row.id, row.starred])).toEqual([
-    ['local_a', true],
+    ['local_a', false],
     ['local_b', true],
   ])
 
   await ui.press({ key: 'star-local_b' })
-  expect(files.disk.get('/data/stars.json')).toBe('["local_a"]')
+  expect(JSON.parse(files.disk.get('/data/stars/id-local_005fb.json') ?? '{}')).toEqual({ version: 1, id: 'local_b', starred: false })
   expect((await ui.find({ key: 'star-local_b' }))?.props.label).toBe('☆')
   await ui.unmount()
 })
@@ -729,7 +738,7 @@ test('本会话状态变化后很快刷新一次，不等下一轮轮询', async
   expect(calls.filter(tool => tool === 'list_sessions').length).toBe(listsBefore + 1)
 })
 
-test('读成功过后又读不到会话列表：board.json 保留上次的会话，写上去读的时间和原因', async ($, on) => {
+test('读成功后又失败：本写者快照保留上次会话，更新检查时间和原因', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.store(on)
   const files = fakeFiles(on)
@@ -742,16 +751,16 @@ test('读成功过后又读不到会话列表：board.json 保留上次的会话
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  const board = () => JSON.parse(files.disk.get('/data/board.json') ?? '{}') as BoardSnapshot
+  const board = () => JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}') as BoardSnapshot
 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.advance(1_500)
   expect(board()).toMatchObject({ writtenAt: NOW + 1_500, checkedAt: NOW + 1_500, error: null })
 
   failing = true
-  // 轮询在 10s、20s、30s……上一次的数据还在两轮以内（别的会话可能还在写）时不动，之后才写原因。
+  // 错误只写自己的 slot；窗口再决定是否给最新成功列表显示该错误。
   await clock.advance(20_000)
-  expect(board().error).toBeNull()
+  expect(board().error).toBe('ccd_session_mgmt is not connected')
   await clock.advance(10_000)
   expect(board()).toMatchObject({
     writtenAt: NOW + 1_500,
@@ -778,28 +787,28 @@ async function startSession($: Engine, on: On) {
   return toasts
 }
 
-test('独立窗口正开着 board.json、改名覆盖被拒时：稍等重试，照样写进去，不弹提示', async ($, on) => {
+test('本写者快照改名被占用拒绝时：稍等重试，照样写入，不弹提示', async ($, on) => {
   const { clock, files } = setup(on, () => [RUNNING])
-  files.busy.set('/data/board.json', 2)
+  files.busy.set('/data/snapshots/id-s1.json', 2)
 
   const toasts = await startSession($, on)
   await clock.advance(1_500 + 1_000)
 
-  const board = JSON.parse(files.disk.get('/data/board.json') ?? '{}') as BoardSnapshot
+  const board = JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}') as BoardSnapshot
   expect(board.rows.map(row => row.id)).toEqual(['local_a'])
-  expect(files.renames.filter(([, to]) => to === '/data/board.json')).toHaveLength(3)
+  expect(files.renames.filter(([, to]) => to === '/data/snapshots/id-s1.json')).toHaveLength(3)
   expect(toasts).toEqual([])
 })
 
-test('board.json 一直被占用：重试完删掉临时文件，只提示一次', async ($, on) => {
+test('本写者快照一直被占用：重试完删除临时文件，只提示一次', async ($, on) => {
   const { clock, files } = setup(on, () => [RUNNING])
-  files.busy.set('/data/board.json', Infinity)
+  files.busy.set('/data/snapshots/id-s1.json', Infinity)
 
   const toasts = await startSession($, on)
   await clock.advance(1_500 + 1_000)
 
-  expect(files.renames.filter(([, to]) => to === '/data/board.json')).toHaveLength(6)
-  expect(files.disk.has('/data/board.s1.tmp')).toBe(false)
+  expect(files.renames.filter(([, to]) => to === '/data/snapshots/id-s1.json')).toHaveLength(6)
+  expect([...files.disk.keys()].some(path => path.endsWith('.tmp'))).toBe(false)
   expect(toasts).toEqual([expect.stringMatching(/^会话看板写不了给独立窗口的数据：.*EPERM$/)])
 
   await clock.advance(20_000)
@@ -866,7 +875,7 @@ test('桌面会话一开始就读不到会话列表：不停止轮询，并把�
 
   // 1.5s 一次，之后每 10s 一次，超过放弃的 3 次也接着读
   expect(calls).toBeGreaterThanOrEqual(6)
-  const board = JSON.parse(files.disk.get('/data/board.json') ?? '{}') as BoardSnapshot
+  const board = JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}') as BoardSnapshot
   expect(board.error).toBe('ccd_session_mgmt is not connected')
 })
 
@@ -894,7 +903,8 @@ test('终端会话没有会话工具：读 3 次就不再轮询', async ($, on) 
 const SELF: Fake = { ...RUNNING, id: 'local:me', title: '本会话' }
 /** fileKey('local:me')：冒号换成下划线。 */
 const PEER_FILE = '/data/peers/local_me.json'
-const STOP_FILE = '/data/requests/local_me.stop'
+const stopFile = (turnId: string) => `/data/requests-v2/id-local_003ame/id-${turnId}.stop`
+const STOP_FILE = stopFile('t1')
 
 /** 读到本会话 id（刷新一次），并把一轮的各个事件接到假的引擎上。 */
 async function liveSession($: Engine, on: On) {
@@ -934,8 +944,8 @@ function complete($: Engine, turnId: string, answer: string) {
 test('刷新时写本会话的 peers 文件，先写临时文件再改名', async ($, on) => {
   const { files, peer } = await liveSession($, on)
 
-  expect(peer()).toEqual({ version: 1, id: 'local:me', at: NOW, running: false, activity: '', answer: '' })
-  expect(files.renames).toContainEqual(['/data/peers/local_me.s1.tmp', PEER_FILE])
+  expect(peer()).toEqual({ version: 2, id: 'local:me', at: NOW, running: false, turnId: null, activity: '', answer: '' })
+  expect(files.renames).toContainEqual([expect.stringMatching(/^\/data\/peers\/local_me\.id-s1\.\d+\.tmp$/), PEER_FILE])
 })
 
 test('一轮里写“正在思考”、工具动态和模型说的话，结束时记下回复的第一行', async ($, on) => {
@@ -980,7 +990,7 @@ test('窗口写的停止请求由本会话取走，停下正在跑的这一轮',
   const { clock, files, aborts } = await liveSession($, on)
 
   await $.turn.start({ text: '跑测试', turnId: 't1' })
-  files.disk.set(STOP_FILE, JSON.stringify({ at: NOW }))
+  files.disk.set(STOP_FILE, JSON.stringify({ version: 2, turnId: 't1', at: NOW }))
   await clock.advance(700)
 
   expect(aborts).toEqual(['t1'])
@@ -991,7 +1001,7 @@ test('过期或读不懂的停止请求只删掉，不停任何一轮', async ($
   const { clock, files, aborts } = await liveSession($, on)
 
   await $.turn.start({ text: '跑测试', turnId: 't1' })
-  files.disk.set(STOP_FILE, JSON.stringify({ at: NOW - 60_000 }))
+  files.disk.set(STOP_FILE, JSON.stringify({ version: 2, turnId: 't1', at: NOW - 60_000 }))
   await clock.advance(700)
   expect(files.disk.has(STOP_FILE)).toBe(false)
 
@@ -1006,9 +1016,189 @@ test('这一轮结束后不再看停止请求', async ($, on) => {
 
   await $.turn.start({ text: '跑测试', turnId: 't1' })
   await complete($, 't1', '好了')
-  files.disk.set(STOP_FILE, JSON.stringify({ at: NOW + 1_000 }))
+  files.disk.set(STOP_FILE, JSON.stringify({ version: 2, turnId: 't1', at: NOW + 1_000 }))
   await clock.advance(2_000)
 
   expect(aborts).toEqual([])
   expect(files.disk.has(STOP_FILE)).toBe(true)
+})
+
+test('上一轮的停止请求不能中止下一轮，旧版和未来时间请求也不能执行', async ($, on) => {
+  const { clock, files, aborts } = await liveSession($, on)
+  await $.turn.start({ text: '第一轮', turnId: 't1' })
+  files.disk.set(STOP_FILE, JSON.stringify({ version: 2, turnId: 't1', at: NOW }))
+  await complete($, 't1', '好了')
+  await $.turn.start({ text: '下一轮', turnId: 't2' })
+  await clock.advance(700)
+  files.disk.set(stopFile('t2'), JSON.stringify({ at: NOW }))
+  await clock.advance(700)
+  files.disk.set(stopFile('t2'), JSON.stringify({ version: 2, turnId: 't2', at: NOW + 60_000 }))
+  await clock.advance(700)
+  expect(aborts).toEqual([])
+})
+
+test('关注只改关注列表，不重写已有快照或把旧数据刷新成现在', async ($, on) => {
+  const { clock, files } = setup(on, () => [RUNNING])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  const before = files.disk.get('/data/snapshots/id-s1.json')
+  await clock.advance(120_000)
+  await ui.press({ key: 'star-local_a' })
+  expect(files.disk.get('/data/snapshots/id-s1.json')).toBe(before)
+  await ui.unmount()
+})
+
+test('停止协议与 C# 共用编码夹具', async ($, on) => {
+  const fixture = IPC_CONTRACT
+  const { clock, files } = setup(on, () => [], { self: () => ({ ...SELF, id: fixture.sessionId }) })
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  const aborts: string[] = []
+  const warnings: string[] = []
+  on('ui.toast', (_, e) => { warnings.push(e.text); return { value: undefined } })
+  on('turn.abort', (_, e) => { aborts.push(e.turnId); return { value: undefined } })
+  await loadRows($)
+  await $.turn.start({ text: '', turnId: fixture.turnId })
+  const oldPath = `/data/${fixture.requestPath}`
+  files.disk.set(oldPath, JSON.stringify({ version: 2, turnId: fixture.turnId, at: NOW }))
+  await clock.advance(700)
+  expect(aborts).toEqual([fixture.turnId])
+  expect(warnings).toEqual([])
+  expect(files.removals).toEqual([oldPath])
+  expect(files.disk.has(oldPath)).toBe(false)
+})
+
+test('手动刷新与后台刷新共用队列，旧响应不会抢在新结果之后写入', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  const files = fakeFiles(on)
+  const snapshots: BoardSnapshot[] = []
+  files.controls.beforeRename = (from, to) => {
+    if (to === '/data/snapshots/id-s1.json') snapshots.push(JSON.parse(files.disk.get(from) ?? '{}') as BoardSnapshot)
+  }
+  let release: (() => void) | undefined
+  const held = new Promise<void>(resolve => { release = resolve })
+  let entered: (() => void) | undefined
+  const started = new Promise<void>(resolve => { entered = resolve })
+  let count = 0
+  on('mcp.call', async (_, e) => {
+    if (e.tool === 'get_session') return result('unknown self', true)
+    count++
+    if (count === 1) { entered?.(); await held }
+    return result(JSON.stringify([rawOf({ ...RUNNING, title: count === 1 ? '旧请求' : '新请求' })]))
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const first = ui.press({ key: 'refresh' })
+  await started
+  const second = ui.press({ key: 'refresh' })
+  await clock.advance(3_000)
+  expect(count).toBe(1)
+  release?.()
+  await Promise.all([first, second])
+  expect(count).toBe(2)
+  const snapshot = JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}') as BoardSnapshot
+  expect(snapshot.rows[0]?.title).toBe('新请求')
+  expect(snapshot.writtenAt).toBe(NOW + 3_000)
+  expect(snapshot.requestedAt).toBe(NOW + 3_000)
+  expect(snapshots[0]?.requestedAt).toBe(NOW)
+  expect(snapshots[0]?.writtenAt).toBe(NOW + 3_000)
+  const temporary = files.renames.map(([from]) => from)
+  expect(new Set(temporary).size).toBe(temporary.length)
+  await ui.unmount()
+})
+
+test('其他写者在本次关注读写之间修改另一 ID，两个操作都保留', async ($, on) => {
+  const { files } = setup(on, () => [RUNNING, WORKTREE], { present: { '/data/stars.json': '[]' } })
+  let injected = false
+  files.controls.beforeRename = (_, to) => {
+    if (!injected && to === '/data/stars/id-local_005fa.json') {
+      injected = true
+      files.disk.set('/data/stars/id-local_005fb.json', JSON.stringify({ version: 1, id: 'local_b', starred: true }))
+    }
+  }
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'star-local_a' })
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ key: 'star-local_a' }))?.props.label).toBe('★')
+  expect((await ui.find({ key: 'star-local_b' }))?.props.label).toBe('★')
+  expect(files.disk.get('/data/stars.json')).toBe('[]')
+  await ui.unmount()
+})
+
+test('旧 store 种子和迟到的旧 stars.json 都不能恢复已取消的关注', async ($, on) => {
+  const { files } = setup(on, () => [RUNNING], {
+    stars: ['local_a'],
+    present: { '/data/stars/id-local_005fa.json': JSON.stringify({ version: 1, id: 'local_a', starred: false }) },
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ key: 'star-local_a' }))?.props.label).toBe('☆')
+  files.disk.set('/data/stars.json', '["local_a"]')
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ key: 'star-local_a' }))?.props.label).toBe('☆')
+  await ui.unmount()
+})
+
+test('读不到会话时只写自己的失败 slot，不碰其他写者的新快照', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  const newest = JSON.stringify({ version: 2, requestedAt: NOW, writtenAt: NOW, checkedAt: NOW, error: null, rows: [] })
+  const files = fakeFiles(on, { '/data/snapshots/id-other.json': newest, '/data/board.json': 'legacy' })
+  on('mcp.call', () => result('暂时失败', true))
+  on('session.surfaces', () => ({ value: ['desktop'] as const }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(30_000)
+  await ui.press({ key: 'refresh' })
+  expect(files.disk.get('/data/snapshots/id-other.json')).toBe(newest)
+  expect(files.disk.get('/data/board.json')).toBe('legacy')
+  expect(JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}').error).toBe('暂时失败')
+  await ui.unmount()
+})
+
+test('读取旧停止请求期间切到下一轮，新轮请求不会被旧消费者删除', async ($, on) => {
+  const { clock, files } = setup(on, () => [], { self: () => SELF })
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  const aborts: string[] = []
+  on('turn.abort', (_, e) => { aborts.push(e.turnId); return { value: undefined } })
+  let switched = false
+  files.controls.beforeRead = async path => {
+    if (path !== STOP_FILE || switched) return
+    switched = true
+    await complete($, 't1', '完成')
+    await $.turn.start({ text: '', turnId: 't2' })
+    files.disk.set(stopFile('t2'), JSON.stringify({ version: 2, turnId: 't2', at: NOW }))
+  }
+  await loadRows($)
+  await $.turn.start({ text: '', turnId: 't1' })
+  files.disk.set(STOP_FILE, JSON.stringify({ version: 2, turnId: 't1', at: NOW }))
+  await clock.advance(700)
+  expect(aborts).toEqual([])
+  expect(files.disk.has(STOP_FILE)).toBe(false)
+  expect(files.disk.has(stopFile('t2'))).toBe(true)
+  await clock.advance(700)
+  expect(aborts).toEqual(['t2'])
+  expect(files.disk.has(stopFile('t2'))).toBe(false)
+})
+
+test('临时名使用无碰撞的写者 ID，而不是剥除字符后的 token', async ($, on) => {
+  const { files } = setup(on, () => [RUNNING])
+  files.controls.sessionId = 's:1'
+  await loadRows($)
+  expect(files.renames).toContainEqual([
+    expect.stringMatching(/^\/data\/snapshots\/id-s_003a1\.id-s_003a1\.\d+\.tmp$/),
+    '/data/snapshots/id-s_003a1.json',
+  ])
+})
+
+test('重载后第一次请求失败，也保留该会话磁盘里的最后成功快照', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  const saved = { version: 2, requestedAt: NOW - 2000, writtenAt: NOW - 1000, checkedAt: NOW - 1000, error: null, rows: [{ id: 'kept' }] }
+  const files = fakeFiles(on, { '/data/snapshots/id-s1.json': JSON.stringify(saved) })
+  on('session.surfaces', () => ({ value: ['desktop'] as const }))
+  on('mcp.call', () => result('暂时失败', true))
+  await loadRows($)
+  expect(JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}')).toEqual({ ...saved, checkedAt: NOW, error: '暂时失败' })
 })

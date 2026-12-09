@@ -527,7 +527,11 @@ namespace SessionBoard
         Button Clickable(Grid root, Border surface, Row row, TextBlock time, Button star)
         {
             Button b = Ui.Bare(root);
-            b.Click += delegate { host.OpenSession(row); };
+            b.Click += (sender, e) =>
+            {
+                // 关注按钮也在这一行里；它冒泡过来的 Click 不代表点击了整行。
+                if (e.OriginalSource == b) host.OpenSession(row);
+            };
             Ui.Hover(b, surface, p.RowHover, p.RowPress, p.RowHoverHi);
             // 指针在行上时，右端的时间换成关注按钮。点了关注整个列表会重建，新的这一行建好时指针已经在上面，直接显示按钮。
             star.Opacity = 0;

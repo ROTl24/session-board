@@ -1,0 +1,217 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Threading;
+
+namespace SessionBoard
+{
+    /// <summary>直接运行实际 BoardStore；所有文件和子进程都只使用调用方的测试目录。</summary>
+    static class BoardStoreTests
+    {
+        static int assertions;
+
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            try
+            {
+                if (args.Length > 0 && args[0] == "--star") return StarWriter(args);
+                if (args.Length != 2) throw new ArgumentException("需要 data-root 和 ipc-contract.ts 路径");
+                string root = Path.GetFullPath(args[0]);
+                Directory.CreateDirectory(root);
+                LegacyAndReadLock(Path.Combine(root, "legacy"));
+                LatestSnapshot(Path.Combine(root, "snapshots"));
+                StopContract(Path.Combine(root, "stop"), args[1]);
+                ParallelStars(Path.Combine(root, "parallel"));
+                Console.WriteLine("BoardStore: " + assertions + " assertions passed");
+                return 0;
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                return 1;
+            }
+        }
+
+        static void Check(bool ok, string message)
+        {
+            if (!ok) throw new Exception(message);
+            assertions++;
+        }
+
+        static void Write(string root, string path, string text)
+        {
+            Json.WriteAtomic(Path.Combine(root, path), text);
+        }
+
+        static string Board(long requested, long written, string title, long checkedAt = 0, string error = null)
+        {
+            Dictionary<string, object> value = new Dictionary<string, object>();
+            value["version"] = 2;
+            value["requestedAt"] = requested;
+            value["writtenAt"] = written;
+            value["checkedAt"] = checkedAt == 0 ? written : checkedAt;
+            value["error"] = error;
+            value["rows"] = new[] {
+                new Dictionary<string, object> { { "id", "a" }, { "title", title }, { "mark", "working" }, { "starred", false } },
+                new Dictionary<string, object> { { "id", "b" }, { "title", "B" }, { "mark", "idle" }, { "starred", false } }
+            };
+            return Json.Write(value);
+        }
+
+        static void Reload(BoardStore store)
+        {
+            typeof(BoardStore).GetMethod("CheckForChanges", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(store, null);
+        }
+
+        static bool Starred(BoardStore store, string id)
+        {
+            return store.Snapshot.Rows.Single(row => row.Id == id).Starred;
+        }
+
+        static void LegacyAndReadLock(string root)
+        {
+            Write(root, "board.json", "{\"version\":1,\"writtenAt\":100,\"rows\":[{\"id\":\"a\",\"title\":\"legacy\"},{\"id\":\"b\"}]}");
+            Write(root, "stars.json", "[\"a\"]");
+            using (BoardStore store = new BoardStore(root, Dispatcher.CurrentDispatcher))
+            {
+                Check(store.Snapshot.Rows.Count == 2 && store.Snapshot.WrittenAt == 100, "旧 board 必须继续可读");
+                Check(Starred(store, "a") && !Starred(store, "b"), "旧 stars 必须继续可读");
+                Write(root, "stars.json", "[\"b\",\"unknown\"]");
+                using (FileStream locked = new FileStream(Path.Combine(root, "stars.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    Reload(store);
+                    Check(Starred(store, "a") && !Starred(store, "b"), "读取锁定文件时必须保留最后成功的关注");
+                }
+                // 不改文件时间或内容，解锁本身必须足以恢复。
+                Reload(store);
+                Check(!Starred(store, "a") && Starred(store, "b"), "读失败不能推进 stamp，解锁后应再次读取");
+                Write(root, "stars/id-b.json", "{\"version\":1,\"id\":\"b\",\"starred\":false}");
+                Reload(store);
+                Check(!Starred(store, "b"), "单 ID 取消状态必须覆盖旧基线");
+                string before = File.ReadAllText(Path.Combine(root, "stars.json"));
+                store.ToggleStar("a");
+                Check(File.ReadAllText(Path.Combine(root, "stars.json")) == before, "新星标操作不能改旧 stars.json");
+                Check(File.Exists(Path.Combine(root, "stars", "id-a.json")), "新星标必须使用独立 ID 文件");
+            }
+        }
+
+        static void LatestSnapshot(string root)
+        {
+            Write(root, "board.json", Board(100, 100, "legacy"));
+            Write(root, "snapshots/id-old.json", Board(200, 2000, "迟到旧请求"));
+            Write(root, "snapshots/id-new.json", Board(300, 350, "新请求"));
+            using (BoardStore store = new BoardStore(root, Dispatcher.CurrentDispatcher))
+            {
+                Check(store.Snapshot.Rows[0].Title == "新请求", "完成得晚的旧请求不能覆盖开始较新的请求");
+                Check(store.Snapshot.WrittenAt == 350, "writtenAt 必须保留成功完成时间");
+                Write(root, "snapshots/id-old.json", Board(200, 2000, "迟到旧请求", 50000, "旧写者失败"));
+                Reload(store);
+                Check(store.Snapshot.Rows[0].Title == "新请求" && store.Snapshot.WrittenAt == 350, "失败不得覆盖别人的最新成功列表");
+                Check(store.Snapshot.Error == "旧写者失败" && store.Snapshot.CheckedAt == 50000, "失败诊断应独立合并");
+                Write(root, "snapshots/id-new.json", Board(60000, 60020, "恢复"));
+                Reload(store);
+                Check(store.Snapshot.Error == null && store.Snapshot.Rows[0].Title == "恢复", "新成功必须清除较旧失败的展示");
+                Write(root, "snapshots/id-z.json", Board(70000, 70010, "Z"));
+                Write(root, "snapshots/id-a.json", Board(70000, 70020, "A"));
+                Reload(store);
+                Check(store.Snapshot.Rows[0].Title == "A", "相同请求时间必须按写者 key 稳定选择");
+            }
+            using (BoardStore restarted = new BoardStore(root, Dispatcher.CurrentDispatcher))
+            {
+                Check(restarted.Snapshot.Rows[0].Title == "A", "结束并重新读取不能丢最后成功快照");
+            }
+        }
+
+        static void StopContract(string root, string fixturePath)
+        {
+            string source = File.ReadAllText(fixturePath);
+            // 夹具是 TS 导出的一个 JSON 对象，插件测试导入同一个文件。
+            IDictionary<string, object> fixture = Json.ParseObject(source.Substring(source.IndexOf('{')));
+            string id = Json.Str(fixture, "sessionId"), turn = Json.Str(fixture, "turnId");
+            Check(BoardStore.IdentityKey(id) == Json.Str(fixture, "sessionKey"), "跨语言会话编码不一致");
+            Check(BoardStore.IdentityKey(turn) == Json.Str(fixture, "turnKey"), "跨语言轮次编码不一致");
+            Check(BoardStore.IdentityKey("A") != BoardStore.IdentityKey("a"), "Windows 大小写不能导致文件键碰撞");
+            Write(root, "board.json", "{\"version\":1,\"writtenAt\":" + Clock.Now() + ",\"rows\":[{\"id\":" + Json.Write(id) + ",\"mark\":\"working\"}]}");
+            Dictionary<string, object> peer = new Dictionary<string, object> {
+                { "version", 1 }, { "id", id }, { "at", Clock.Now() }, { "running", true }, { "activity", "正在工作" }
+            };
+            string peerPath = Path.Combine("peers", BoardStore.FileKey(id) + ".json");
+            Write(root, peerPath, Json.Write(peer));
+            using (BoardStore store = new BoardStore(root, Dispatcher.CurrentDispatcher))
+            {
+                Row row = store.Snapshot.Rows.Single();
+                Check(row.TurnRunning && row.Activity == "正在工作" && !row.CanStop, "旧 peer 保留动态，但不能停止");
+                Check(!store.RequestStop(row), "不能为旧 peer 写停止请求");
+                peer["version"] = 2;
+                peer["turnId"] = turn;
+                Write(root, peerPath, Json.Write(peer));
+                Reload(store);
+                row = store.Snapshot.Rows.Single();
+                Check(row.CanStop && store.RequestStop(row), "新 peer 应能按轮次请求停止");
+                string path = Path.Combine(root, Json.Str(fixture, "requestPath").Replace('/', Path.DirectorySeparatorChar));
+                Check(File.Exists(path), "C# 请求路径必须与 TS 共用夹具一致");
+                IDictionary<string, object> request = Json.ParseObject(File.ReadAllText(path));
+                Check(Json.Long(request, "version") == 2 && Json.Str(request, "turnId") == turn, "请求必须带正确版本和轮次身份");
+                Check(Clock.Now() - Json.Long(request, "at") < 10000, "请求时间必须是当前写入时间");
+                peer["turnId"] = "next-turn";
+                Write(root, peerPath, Json.Write(peer));
+                Reload(store);
+                Check(store.Snapshot.Rows.Single().CanStop, "上一轮 pending 不能禁用下一轮停止按钮");
+            }
+        }
+
+        static void ParallelStars(string root)
+        {
+            Write(root, "board.json", Board(100, 100, "parallel"));
+            Write(root, "stars.json", "[]");
+            Process[] writers = new[] { StartWriter(root, "a"), StartWriter(root, "b") };
+            Stopwatch wait = Stopwatch.StartNew();
+            while ((!File.Exists(Path.Combine(root, "a.ready")) || !File.Exists(Path.Combine(root, "b.ready"))) && wait.ElapsedMilliseconds < 10000) Thread.Sleep(10);
+            Check(File.Exists(Path.Combine(root, "a.ready")) && File.Exists(Path.Combine(root, "b.ready")), "两个实际写者应完成初始化");
+            using (FileStream locked = new FileStream(Path.Combine(root, "stars.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                File.WriteAllText(Path.Combine(root, "go"), "go");
+                foreach (Process writer in writers)
+                {
+                    bool done = writer.WaitForExit(10000);
+                    if (!done) writer.Kill();
+                    Check(done && writer.ExitCode == 0, "独立进程星标写入失败");
+                    writer.Dispose();
+                }
+            }
+            using (BoardStore store = new BoardStore(root, Dispatcher.CurrentDispatcher))
+            {
+                Check(Starred(store, "a") && Starred(store, "b"), "两个独立进程的不同 ID 关注都必须保留");
+                Check(File.ReadAllText(Path.Combine(root, "stars.json")) == "[]", "并发写者不能再改共享数组");
+            }
+        }
+
+        static Process StartWriter(string root, string id)
+        {
+            return Process.Start(new ProcessStartInfo {
+                FileName = Assembly.GetExecutingAssembly().Location,
+                Arguments = "--star \"" + root + "\" " + id,
+                UseShellExecute = false, CreateNoWindow = true
+            });
+        }
+
+        static int StarWriter(string[] args)
+        {
+            string root = Path.GetFullPath(args[1]), id = args[2];
+            using (BoardStore store = new BoardStore(root, Dispatcher.CurrentDispatcher))
+            {
+                File.WriteAllText(Path.Combine(root, id + ".ready"), "ready");
+                Stopwatch wait = Stopwatch.StartNew();
+                while (!File.Exists(Path.Combine(root, "go")) && wait.ElapsedMilliseconds < 10000) Thread.Sleep(10);
+                if (!File.Exists(Path.Combine(root, "go"))) return 2;
+                store.ToggleStar(id);
+                return 0;
+            }
+        }
+    }
+}

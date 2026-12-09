@@ -3,10 +3,16 @@
   [string]$Out,
   [string]$Src = (Join-Path $PSScriptRoot '..\window'),
   # 编译完后启动它（--launch：让已在运行的旧窗口退出）。
-  [switch]$Launch
+  [switch]$Launch,
+  # 回归测试与产品使用同一套源文件和引用；平时不传这两个参数。
+  [string]$EntryPoint,
+  [string[]]$ExtraSources = @()
 )
 # 用和插件 cscArgs 一致的参数编译窗口程序。
 $ErrorActionPreference = 'Stop'
+if (($EntryPoint -or $ExtraSources.Count -gt 0) -and (-not $Out -or $Launch)) {
+  throw '回归构建必须明确指定 -Out，且不能使用 -Launch'
+}
 $Src = (Resolve-Path $Src).Path
 $data = Join-Path $env:USERPROFILE '.claude\plugins\data\session-board-session-board'
 if (-not $Out) {
@@ -18,7 +24,9 @@ New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null
 $fw = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
 $winmd = 'C:\Windows\System32\WinMetadata'
 $files = 'App.cs','Board.cs','Theme.cs','Native.cs','Ui.cs','Glass.cs','Composition.cs','MainWindow.cs','IslandWindow.cs' | ForEach-Object { Join-Path $Src $_ }
-& "$fw\csc.exe" /nologo /target:winexe /optimize+ /utf8output /codepage:65001 "/out:$Out" "/win32manifest:$(Join-Path $Src 'app.manifest')" `
+$files += $ExtraSources
+[string[]]$target = if ($EntryPoint) { @('/target:exe', "/main:$EntryPoint") } else { @('/target:winexe') }
+& "$fw\csc.exe" /nologo @target /optimize+ /utf8output /codepage:65001 "/out:$Out" "/win32manifest:$(Join-Path $Src 'app.manifest')" `
   "/r:$fw\WPF\PresentationFramework.dll" "/r:$fw\WPF\PresentationCore.dll" "/r:$fw\WPF\WindowsBase.dll" `
   "/r:$fw\System.Xaml.dll" `
   "/r:$fw\System.Runtime.dll" "/r:$fw\System.Runtime.WindowsRuntime.dll" "/r:$fw\System.Numerics.Vectors.dll" `

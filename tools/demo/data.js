@@ -3,6 +3,7 @@
 // 用法：node data.js <数据目录> <场景>
 const fs = require('fs')
 const path = require('path')
+const os = require('os')
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -133,14 +134,58 @@ function writeJson(file, value) {
 }
 
 function write(dir, name) {
-  const make = SCENARIOS[name]
-  if (!make) throw new Error(`没有这个场景：${name}。可选：${Object.keys(SCENARIOS).join('、')}`)
-  const scenario = make()
+  if (!Object.prototype.hasOwnProperty.call(SCENARIOS, name)) throw new Error(`没有这个场景：${name}。可选：${Object.keys(SCENARIOS).join('、')}`)
+  const scenario = SCENARIOS[name]()
   const now = Date.now()
+  // 新目录必须为空；已有数据只允许改写本工具标记过的目录。先校验完整写入范围，再改任何数据。
+  dir = path.resolve(dir)
+  if (fs.existsSync(dir) && fs.lstatSync(dir).isSymbolicLink()) throw new Error('模拟数据目录不能是链接')
+  let parent = dir
+  while (!fs.existsSync(parent)) {
+    const next = path.dirname(parent)
+    if (next === parent) throw new Error('模拟数据目录所在的磁盘不存在或不可访问')
+    parent = next
+  }
+  dir = path.resolve(fs.realpathSync(parent), path.relative(parent, dir))
+  const homeData = path.join(os.homedir(), '.claude')
+  const claude = fs.existsSync(homeData) ? fs.realpathSync(homeData) : path.join(fs.realpathSync(os.homedir()), '.claude')
+  const relative = path.relative(claude, dir)
+  if (relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))) {
+    throw new Error('模拟数据不能写入真实 Claude 配置或数据目录')
+  }
   fs.mkdirSync(dir, { recursive: true })
-  for (const f of ['board.json', 'stars.json']) fs.rmSync(path.join(dir, f), { force: true })
-  fs.rmSync(path.join(dir, 'peers'), { recursive: true, force: true })
-  if (!scenario) return
+  const marker = path.join(dir, '.session-board-demo')
+  const owned = fs.existsSync(marker)
+  if (owned) {
+    if (!fs.lstatSync(marker).isFile() || fs.readFileSync(marker, 'utf8') !== 'session-board-demo-v1\n') {
+      throw new Error('模拟数据目录标记无效')
+    }
+  } else if (fs.readdirSync(dir).length !== 0) {
+    throw new Error('拒绝覆盖非空目录：请指定新的模拟数据目录')
+  }
+  for (const name of ['snapshots', 'stars', 'star-seeds', 'requests-v2']) {
+    if (fs.existsSync(path.join(dir, name))) throw new Error(`目录含窗口或插件写入的 ${name}：请使用新的模拟数据目录`)
+  }
+  for (const file of ['board.json', 'stars.json']) {
+    const target = path.join(dir, file)
+    if (fs.existsSync(target) && !fs.lstatSync(target).isFile()) throw new Error(`模拟数据文件不是普通文件：${file}`)
+  }
+  const peers = path.join(dir, 'peers')
+  const oldPeers = []
+  if (fs.existsSync(peers)) {
+    if (!fs.lstatSync(peers).isDirectory() || fs.lstatSync(peers).isSymbolicLink()) throw new Error('peers 不是普通目录')
+    const names = new Set(SESSIONS.map(s => `${s.id}.json`))
+    for (const entry of fs.readdirSync(peers, { withFileTypes: true })) {
+      if (!entry.isFile() || !names.has(entry.name)) throw new Error(`peers 中存在非模拟数据：${entry.name}`)
+      oldPeers.push(path.join(peers, entry.name))
+    }
+  }
+  if (!owned) fs.writeFileSync(marker, 'session-board-demo-v1\n', { flag: 'wx' })
+  if (!scenario) {
+    for (const file of ['board.json', 'stars.json']) fs.rmSync(path.join(dir, file), { force: true })
+    for (const file of oldPeers) fs.unlinkSync(file)
+    return
+  }
 
   const writtenAt = now - (scenario.writtenAgo ?? 0)
   writeJson(path.join(dir, 'board.json'), {
@@ -166,15 +211,18 @@ function write(dir, name) {
   for (const s of scenario.sessions) {
     if (!s.peer) continue
     writeJson(path.join(dir, 'peers', `${s.id}.json`), {
-      version: 1,
+      version: 2,
       id: s.id,
       // 过期的场景里各会话的插件也不在了。
       at: writtenAt,
       running: Boolean(s.peer.running),
+      turnId: s.peer.running ? `demo-turn-${s.id}` : null,
       activity: s.peer.activity ?? '',
       answer: s.peer.answer ?? '',
     })
   }
+  const activePeers = new Set(scenario.sessions.filter(s => s.peer).map(s => path.join(peers, `${s.id}.json`)))
+  for (const file of oldPeers) if (!activePeers.has(file)) fs.unlinkSync(file)
 }
 
 module.exports = { write, SCENARIOS }

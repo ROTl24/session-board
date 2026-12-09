@@ -11,6 +11,9 @@
 # 按下面的时间线改数据、移动和点击鼠标，ffmpeg 录下顶边正中这块区域再转成 GIF。
 # 录制时会接管鼠标约 20 秒，期间不要动鼠标。需要 Node.js 和 ffmpeg。
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'common.ps1')
+# 编译失败时在加载桌面 API、启动录屏和接管鼠标之前停止。
+$work = New-DemoWork
 
 Add-Type -TypeDefinition @'
 using System;
@@ -47,7 +50,6 @@ public static class DemoInput
 # 之后的坐标都是物理像素。
 [DemoInput]::SetProcessDPIAware() | Out-Null
 
-$work = Join-Path ([IO.Path]::GetTempPath()) 'session-board-demo'
 $exe = Join-Path $work 'SessionBoard-demo.exe'
 $data = Join-Path $PSScriptRoot 'data.js'
 $dir = Join-Path $work "live-$Theme"
@@ -57,7 +59,6 @@ $ffmpeg = Get-Command ffmpeg -All -CommandType Application | ForEach-Object Sour
   Where-Object { (& $_ -hide_banner -devices 2>$null | Out-String) -match 'gdigrab' } | Select-Object -First 1
 if (-not $ffmpeg) { throw '找不到带 gdigrab 的 ffmpeg' }
 New-Item -ItemType Directory -Force $work, (Split-Path $Out) | Out-Null
-& (Join-Path $PSScriptRoot '..\build-window.ps1') -Out $exe | Out-Null
 
 # 录屏区域：主显示器顶边正中 640×460（DIP）。浮窗起初停在区域里偏上，后面拖到顶边吸住。
 $s = [DemoInput]::Scale()
@@ -116,7 +117,7 @@ $blobs = @(
   @($palette[4], ($ox - 110), 300, 300)
 ) | ForEach-Object { "@('{0}', {1}, {2}, {3})" -f $_[0], $_[1], $_[2], $_[3] }
 # 假壁纸画出来后置位这个事件。它不在任务栏上，进程的 MainWindowHandle 一直是 0，没法拿来判断。
-$readyName = 'Local\SessionBoardDemo.backdrop'
+$readyName = 'Local\SessionBoardDemo.backdrop.' + [Guid]::NewGuid().ToString('N')
 $ready = New-Object Threading.EventWaitHandle($false, 'ManualReset', $readyName)
 $ready.Reset() | Out-Null
 $backdropScript = @"
@@ -144,8 +145,6 @@ $home0 = New-Object DemoInput+POINT
 $backdrop = $null; $app = $null; $rec = $null
 [DemoInput]::timeBeginPeriod(1) | Out-Null
 try {
-  Get-Process -Name 'SessionBoard-demo' -ErrorAction SilentlyContinue | Stop-Process -Force
-  Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
   Write-Scene 'live-0'
   Set-Content -Encoding ascii (Join-Path $dir 'window.json') "{`"mode`":`"island`",`"islandX`":$islandX,`"islandY`":$islandY}"
 
@@ -198,10 +197,12 @@ finally {
     $rec.StandardInput.Close()
     if (-not $rec.WaitForExit(20000)) { $rec.Kill() }
   }
-  if ($app -ne $null) { Get-Process -Name 'SessionBoard-demo' -ErrorAction SilentlyContinue | Stop-Process -Force }
-  if ($backdrop -ne $null -and -not $backdrop.HasExited) { $backdrop.Kill() }
+  Stop-DemoProcess $app
+  Stop-DemoProcess $backdrop
+  [DemoInput]::Up()
   [DemoInput]::SetCursorPos($home0.X, $home0.Y) | Out-Null
   [DemoInput]::timeEndPeriod(1) | Out-Null
+  $ready.Dispose()
 }
 
 # 调色板按整段视频统计，只重画变了的矩形区域，GIF 小一些。
