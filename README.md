@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/images/logo.svg" width="88" height="88" alt="session-board logo" />
+<img src="docs/images/claude-mascot.png" width="104" height="104" alt="克劳德之窗的 Claude Q 版人物头像" />
 
-<h1>session-board</h1>
+<h1>克劳德之窗</h1>
 
 <p>
   <strong>跨项目的 Claude 桌面端会话看板与 Windows 液态玻璃浮窗</strong><br />
@@ -45,7 +45,7 @@
 
 ## 核心特性
 
-当你同时推进多个项目的 Claude 会话时，最耗神的不是等待模型输出，而是不断切回桌面端、在侧边栏各个分组里翻找「哪个在等我确认、哪个刚跑完、哪个报错卡住了」。**session-board** 通过 **内置面板** 与 **Windows 独立浮窗** 两种形态彻底解决这个问题：
+当你同时推进多个项目的 Claude 会话时，最耗神的不是等待模型输出，而是不断切回桌面端、在侧边栏各个分组里翻找「哪个在等我确认、哪个刚跑完、哪个报错卡住了」。**克劳德之窗（session-board）** 通过 **内置面板** 与 **Windows 独立浮窗** 两种形态彻底解决这个问题：
 
 | 维度 | 亮点说明 |
 | :--- | :--- |
