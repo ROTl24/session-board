@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/platform-Windows_10_%2F_11-2A78D6?style=flat-square" alt="Windows 10 / 11" />
   <img src="https://img.shields.io/badge/UI-WPF_%2B_Composition-2E9E4F?style=flat-square" alt="WPF + Windows.UI.Composition" />
   <img src="https://img.shields.io/badge/runtime-Zero_Dependencies-6E6D67?style=flat-square" alt="Zero Dependencies" />
+  <a href="https://linux.do/"><img src="https://img.shields.io/badge/community-LINUX_DO-9A5B14?style=flat-square" alt="LINUX DO 社区" /></a>
 </p>
 
 <p>
