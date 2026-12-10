@@ -95,7 +95,7 @@ const stars = atom(
 )
 
 type RawSession = {
-  sessionId?: unknown
+  sessionId: string
   title?: unknown
   cwd?: unknown
   isRunning?: unknown
@@ -120,9 +120,7 @@ export function projectOf(cwd: string): string {
 }
 
 function rowOf(item: RawSession): BoardRow | null {
-  if (typeof item?.sessionId !== 'string' || item.isArchived === true) {
-    return null
-  }
+  if (item.isArchived === true) return null
   const at = typeof item.lastActivityAt === 'string' ? Date.parse(item.lastActivityAt) : Number.NaN
   const mark = MARKS.find(one => one === item.state) ?? null
   return {
@@ -132,7 +130,8 @@ function rowOf(item: RawSession): BoardRow | null {
     isRunning: item.isRunning === true,
     mark,
     lastActivityAt: Number.isFinite(at) ? at : 0,
-    link: typeof item.link === 'string' && item.link !== '' ? item.link : null,
+    // 链接会交给系统打开，只认应用自己的。
+    link: typeof item.link === 'string' && /^claude:\/\//i.test(item.link) ? item.link : null,
   }
 }
 
@@ -149,11 +148,15 @@ export function parseSessions(text: string): BoardRow[] {
     throw new Error(first === '' ? '会话工具没有返回内容' : first.slice(0, 160))
   }
   const raw: unknown = JSON.parse(text)
-  if (raw === null || typeof raw !== 'object') {
-    throw new Error('会话列表格式不对')
-  }
   const items: unknown[] = Array.isArray(raw) ? raw : [raw]
-  return items.map(item => rowOf(item as RawSession)).filter((row): row is BoardRow => row !== null)
+  const sessions = items.filter(
+    (item): item is RawSession => typeof (item as Partial<RawSession> | null)?.sessionId === 'string',
+  )
+  // 有内容却一条会话都认不出：是错误对象或格式变了，不是“没有会话”，不能拿它清空列表。
+  if (items.length > 0 && sessions.length === 0) {
+    throw new Error(`会话工具返回的不是会话：${text.trim().slice(0, 120)}`)
+  }
+  return sessions.map(rowOf).filter((row): row is BoardRow => row !== null)
 }
 
 /** 按侧边栏标记分组；应用没给标记时只分运行中和已停下。 */
@@ -505,7 +508,7 @@ function hostOf(url: string): string {
 }
 
 /**
- * 工具调用对应的一句动态：调用前是“正在…”，返回后是“已…”。
+ * 工具调用对应的一句动态：调用前是“正在…”，成功后是“已…”。
  * 记账类的工具（待办、任务列表）不改动态，返回 null。
  */
 export function describeTool(e: { readonly tool: string }, done: boolean): string | null {
@@ -675,7 +678,8 @@ async function refreshOnce($: EngineInterface): Promise<boolean> {
   return true
 }
 
-export type ShownGroup = { group: BoardGroup; rows: BoardRow[] }
+/** rows 是要列出的会话，total 是这一组实际有多少个。 */
+export type ShownGroup = { group: BoardGroup; rows: BoardRow[]; total: number }
 
 /**
  * 按当前筛选分组，只留有会话的组，按 GROUP_ORDER 排。
@@ -692,28 +696,27 @@ export function selectGroups(
       ? groupOf(row) !== 'stopped' || now - row.lastActivityAt < RECENT_MS
       : starred.has(row.id),
   )
-  return GROUP_ORDER.map(group => ({
-    group,
-    rows: shown
-      .filter(row => groupOf(row) === group)
-      .sort(byRecent)
-      .slice(0, MAX_PER_GROUP),
-  })).filter(one => one.rows.length > 0)
+  return GROUP_ORDER.map(group => {
+    const rows = shown.filter(row => groupOf(row) === group).sort(byRecent)
+    return { group, rows: rows.slice(0, MAX_PER_GROUP), total: rows.length }
+  }).filter(one => one.total > 0)
 }
 
 /**
- * 小组件的行数有限：扣掉每组一行标题，剩下的行按组的顺序轮流分，
- * 排在前面的组（等你处理、出错）先拿到；放不下时留一行显示还有几个没列出。
+ * 小组件的行数有限，画出来的总行数不超过 bodyRows。全放得下就全列；
+ * 放不下时留一行显示还有几个没列出，再按组的顺序取放得下“标题 + 一个会话”的前几组，
+ * 剩下的行在这几组里轮流分，所以排在前面的组（等你处理、出错）先拿到。
  */
 export function fitWidget(
-  groups: readonly ShownGroup[],
+  all: readonly ShownGroup[],
   bodyRows: number,
 ): { groups: ShownGroup[]; hidden: number } {
-  const total = groups.reduce((sum, one) => sum + one.rows.length, 0)
-  let room = Math.max(1, bodyRows - groups.length)
-  if (total > room) room = Math.max(1, room - 1)
+  const total = all.reduce((sum, one) => sum + one.total, 0)
+  const fits = all.length + total <= bodyRows && all.every(one => one.rows.length === one.total)
+  const room = fits ? bodyRows : Math.max(0, bodyRows - 1)
+  const groups = all.slice(0, Math.floor(room / 2))
   const counts = groups.map(() => 0)
-  let left = room
+  let left = room - groups.length
   let progressed = true
   while (left > 0 && progressed) {
     progressed = false
@@ -1026,10 +1029,18 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     if (e.agentId !== undefined || live.turnId === null) return next(e)
     const doing = describeTool(e, false)
-    if (doing !== null) setActivity($, doing)
-    const result = await next(e)
-    const did = describeTool(e, true)
-    if (did !== null && live.turnId !== null) setActivity($, did)
+    if (doing === null) return next(e)
+    setActivity($, doing)
+    const settle = (text: string | null) => {
+      if (text !== null && live.turnId !== null) setActivity($, text)
+    }
+    const what = doing.replace(/^正在/, '')
+    const result = await next(e).catch((error: unknown) => {
+      settle(`失败 · ${what}`)
+      throw error
+    })
+    if (result.deny !== undefined) settle(`被拒绝 · ${what}`)
+    else settle(result.isError === true ? `失败 · ${what}` : describeTool(e, true))
     return result
   })
 
@@ -1117,24 +1128,27 @@ export const register: Register = on => {
         </Box>
       )
     }
-    const heading = (one: ShownGroup, count: number) => (
+    const heading = (one: ShownGroup) => (
       <Text key={`heading-${one.group}`} weight="semibold">
-        {`${headingOf(one.group, mode)}（${count}）`}
+        {`${headingOf(one.group, mode)}（${one.total}）`}
       </Text>
     )
 
     if (isWidget) {
-      const fitted = fitWidget(groups, e.props.scroll.bodyRows)
+      const room = e.props.scroll.bodyRows - (notice === null ? 0 : 1)
+      const fitted = fitWidget(groups, room)
       return (
         <Box flexDirection="column">
           {notice}
-          {fitted.groups.map((one, i) => (
+          {fitted.groups.map(one => (
             <Box key={`group-${one.group}`} flexDirection="column">
-              {heading(one, groups[i]?.rows.length ?? one.rows.length)}
+              {heading(one)}
               {one.rows.map(listRow)}
             </Box>
           ))}
-          {fitted.hidden > 0 ? <Text dimColor>{`还有 ${fitted.hidden} 个`}</Text> : null}
+          {fitted.hidden > 0 && room > 0 ? (
+            <Text dimColor>{fitted.groups.length > 0 ? `还有 ${fitted.hidden} 个` : `共 ${fitted.hidden} 个会话`}</Text>
+          ) : null}
         </Box>
       )
     }
@@ -1172,8 +1186,9 @@ export const register: Register = on => {
         {notice}
         {groups.map(one => (
           <Box key={`group-${one.group}`} flexDirection="column" marginTop={1}>
-            {heading(one, one.rows.length)}
+            {heading(one)}
             {one.rows.map(listRow)}
+            {one.total > one.rows.length ? <Text dimColor>{`还有 ${one.total - one.rows.length} 个`}</Text> : null}
           </Box>
         ))}
       </Box>

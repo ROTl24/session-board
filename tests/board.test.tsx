@@ -1,8 +1,10 @@
-import type { On } from 'claude-code'
+import type { On, ToolCallResult } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 import type { WriterSnapshot as BoardSnapshot, PeerSnapshot, SessionMark } from '../types'
+import { fitWidget, parseSessions } from '../hooks/register'
+import type { ShownGroup } from '../hooks/register'
 import IPC_CONTRACT from './ipc-contract'
 
 const NOW = Date.parse('2026-11-20T10:00:00Z')
@@ -688,6 +690,91 @@ test('小组件行数不够时各组轮流分行，并显示还有几个没列�
   await widget.unmount()
 })
 
+test('小组件在任何行数下都不超高，列出的加没列出的等于总数', () => {
+  const group = (name: ShownGroup['group'], listed: number, total = listed): ShownGroup => ({
+    group: name,
+    total,
+    rows: Array.from({ length: listed }, (_, i) => ({
+      id: `${name}-${i}`, title: '', project: '', isRunning: false, mark: null, lastActivityAt: 0, link: null,
+    })),
+  })
+  const boards = [
+    [],
+    [group('waiting', 1)],
+    [group('waiting', 1), group('failed', 1), group('running', 1), group('done', 1), group('stopped', 1)],
+    [group('waiting', 3), group('stopped', 12)],
+    [group('running', 40, 60)],
+  ]
+  for (const board of boards) {
+    const total = board.reduce((sum, one) => sum + one.total, 0)
+    for (let bodyRows = 0; bodyRows <= 70; bodyRows++) {
+      const fitted = fitWidget(board, bodyRows)
+      const listed = fitted.groups.reduce((sum, one) => sum + one.rows.length, 0)
+      expect(listed + fitted.hidden).toBe(total)
+      expect(fitted.groups.every(one => one.rows.length > 0)).toBe(true)
+      const more = fitted.hidden > 0 && bodyRows > 0 ? 1 : 0
+      expect(fitted.groups.length + listed + more).toBeLessThanOrEqual(bodyRows)
+      // 放得下就不能藏。
+      if (board.length + total <= bodyRows && board.every(one => one.rows.length === one.total)) expect(fitted.hidden).toBe(0)
+    }
+  }
+})
+
+test('一组超过 40 个时，标题和“还有几个”都按实际数量算', async ($, on) => {
+  setup(on, () => Array.from({ length: 60 }, (_, i) => ({ ...RUNNING, id: `local_r${i}`, title: `在跑 ${i}` })))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /^运行中（60）$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^还有 20 个$/ })).toBeDefined()
+  await ui.unmount()
+
+  // 12 行：1 行标题 + 10 个会话 + 1 行“还有”
+  const widget = await $.ui.mount(widgetProps(12))
+  expect(await widget.findAll({ type: 'Text', text: /^在跑 \d/ })).toHaveLength(10)
+  expect(await widget.find({ type: 'Text', text: /^运行中（60）$/ })).toBeDefined()
+  expect(await widget.find({ type: 'Text', text: /^还有 50 个$/ })).toBeDefined()
+  await widget.unmount()
+
+  const tiny = await $.ui.mount(widgetProps(2))
+  expect(await tiny.find({ type: 'Text', text: /^共 60 个会话$/ })).toBeDefined()
+  expect(await tiny.find({ type: 'Text', text: /^运行中/ })).toBeUndefined()
+  await tiny.unmount()
+})
+
+test('会话工具返回错误对象时算读取失败，保留上次的列表和成功时间', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const files = fakeFiles(on)
+  on('session.surfaces', () => ({ value: ['desktop'] as const }))
+  let reply = JSON.stringify([rawOf(RUNNING)])
+  on('mcp.call', (_, e) => (e.tool === 'get_session' ? result('unknown session self', true) : result(reply)))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  reply = '{"error":"boom"}'
+  await clock.advance(MINUTE)
+  await ui.press({ key: 'refresh' })
+
+  expect(await ui.find({ type: 'Text', text: /^读取会话失败：会话工具返回的不是会话：.*boom/ })).toBeDefined()
+  expect(await ui.find({ key: 'open-local_a' })).toBeDefined()
+  const board = JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}') as BoardSnapshot
+  expect(board).toMatchObject({ writtenAt: NOW, checkedAt: NOW + MINUTE })
+  expect(board.rows.map(row => row.id)).toEqual(['local_a'])
+  await ui.unmount()
+})
+
+test('空列表和全部归档是正常结果；认不出的单条跳过', () => {
+  expect(parseSessions('[]')).toEqual([])
+  expect(parseSessions(JSON.stringify([{ ...rawOf(RUNNING), isArchived: true }]))).toEqual([])
+  expect(parseSessions(JSON.stringify([null, { title: '没有 id' }, rawOf(RUNNING)])).map(row => row.id)).toEqual(['local_a'])
+  for (const bad of ['{}', '[null]', '[{"title":"没有 id"}]']) expect(() => parseSessions(bad)).toThrow('会话工具返回的不是会话')
+})
+
+test('只打开 claude:// 链接，其他地址当作没有链接', () => {
+  const links = ['claude://claude.ai/epitaxy/a', 'CLAUDE://claude.ai/b', 'https://example.com', 'file:///C:/Windows/System32/calc.exe', '']
+  const rows = parseSessions(JSON.stringify(links.map((link, i) => ({ ...rawOf(RUNNING), sessionId: `l${i}`, link }))))
+  expect(rows.map(row => row.link)).toEqual([links[0], links[1], null, null, null])
+})
+
 test('会话启动后不自动打开看板，/session-board 才打开', async ($, on) => {
   const { clock, calls } = setup(on, () => [RUNNING])
   on('command.register', (_, e) => ({ value: { command: e.name } }))
@@ -905,7 +992,8 @@ async function liveSession($: Engine, on: On) {
   const ctx = setup(on, () => [WORKTREE], { self: () => SELF })
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
-  on('tool.call', () => ({ deny: '测试里不运行工具' }))
+  const tool: { run: () => ToolCallResult } = { run: () => ({ result: {}, text: '' }) }
+  on('tool.call', () => tool.run())
   const said = { answer: '' }
   on('turn.step', async function* (_, e) {
     return { turnId: e.turnId, index: e.index, answer: said.answer, toolUses: [], stopReason: 'end_turn' as const, usage: null }
@@ -928,7 +1016,7 @@ async function liveSession($: Engine, on: On) {
     }
     return stream.result
   }
-  return { ...ctx, aborts, peer, step }
+  return { ...ctx, aborts, peer, step, tool }
 }
 
 function complete($: Engine, turnId: string, answer: string) {
@@ -949,7 +1037,7 @@ test('一轮里写“正在思考”、工具动态和模型说的话，结束�
   await clock.advance(400)
   expect(peer()).toMatchObject({ running: true, activity: '正在思考' })
 
-  await $.tool.call({ tool: 'WebSearch', query: '如何安装插件\n并打开面板' })
+  await $.tool.call({ tool: 'WebSearch', query: '如何安装插件\n并打开面板', mode: 'standard' })
   await clock.advance(400)
   expect(peer()?.activity).toBe('已搜索“如何安装插件”')
 
@@ -970,6 +1058,23 @@ test('一轮里写“正在思考”、工具动态和模型说的话，结束�
   await complete($, 't1', '改好了，`npm test` 全部通过。\n细节如下')
   await clock.advance(400)
   expect(peer()).toMatchObject({ running: false, activity: '', answer: '改好了，npm test 全部通过。' })
+})
+
+test('工具被拒绝、报错或抛异常时不说“已完成”，写明失败', async ($, on) => {
+  const { clock, peer, tool } = await liveSession($, on)
+  await $.turn.start({ text: '改文件', turnId: 't1' })
+  const after = async (run: () => ToolCallResult) => {
+    tool.run = run
+    await $.tool.call({ tool: 'Read', file_path: 'D:\\code\\example-app\\README.md' }).catch(() => undefined)
+    await clock.advance(400)
+    return peer()?.activity
+  }
+
+  expect(await after(() => ({ deny: '不允许读' }))).toBe('被拒绝 · 读 README.md')
+  expect(await after(() => ({ result: {}, text: '已读' }))).toBe('已读 README.md')
+  expect(await after(() => ({ result: '文件不存在', text: '文件不存在', isError: true }))).toBe('失败 · 读 README.md')
+  expect(await after(() => ({ result: {}, text: '' }))).toBe('已读 README.md')
+  expect(await after(() => { throw new Error('工具崩了') })).toBe('失败 · 读 README.md')
 })
 
 test('子代理的一轮不算本会话的一轮', async ($, on) => {

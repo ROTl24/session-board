@@ -27,6 +27,7 @@ namespace SessionBoard
             FullViewActions(Group.Stopped);
             IslandActions();
             StackedCardActions();
+            StaleReasonRefresh();
 
             Console.WriteLine("Window interaction tests: " + (checks - failures) + " passed, " + failures + " failed");
             return failures == 0 ? 0 : 1;
@@ -112,6 +113,27 @@ namespace SessionBoard
             Check(tray.Spread, "首次点击叠卡仍展开列表");
             click.Invoke(card, null);
             Expect(host, "展开后点击整卡打开会话", "open:" + first.Id);
+        }
+
+        static void StaleReasonRefresh()
+        {
+            FakeHost host = new FakeHost(Session("stale", Group.Stopped));
+            Snapshot snap = host.Store.Snapshot;
+            snap.WrittenAt = Clock.Now() - 10 * 60000;
+            snap.CheckedAt = Clock.Now();
+            snap.Error = "原因甲";
+            FullView view = new FullView(host, null, Theme.Current);
+            view.Refresh();
+            Check(HasText(view, "原因甲"), "完整窗口停更时显示读取失败的原因");
+            // 只有原因变了，停更时间和会话都没变。
+            snap.Error = "原因乙";
+            view.Refresh();
+            Check(HasText(view, "原因乙") && !HasText(view, "原因甲"), "失败原因变了，完整窗口马上换成新原因");
+        }
+
+        static bool HasText(DependencyObject root, string text)
+        {
+            return Descendants(root).OfType<TextBlock>().Any(block => block.Text.Contains(text));
         }
 
         static Button FindButton(DependencyObject root, string tip)

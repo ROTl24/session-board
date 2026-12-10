@@ -303,7 +303,7 @@ namespace SessionBoard
         {
             StringBuilder sb = new StringBuilder();
             sb.Append(snap.Exists).Append('|').Append(snap.Rows.Count).Append('|').Append(starred).Append('|');
-            sb.Append(stale ? TimeText.Ago(snap.WrittenAt, now) : "fresh").Append('\n');
+            sb.Append(stale ? snap.StaleReason(now) : "fresh").Append('\n');
             foreach (List<Row> rows in new[] { view.Waiting, view.Failed, view.Done, view.Running, view.Stopped })
             {
                 foreach (Row r in rows)
