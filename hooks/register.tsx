@@ -34,12 +34,11 @@ const STATE_SETTLE_MS = 1_500
 const GIVE_UP_AFTER = 3
 const RECENT_MS = 24 * 60 * 60 * 1000
 const MAX_PER_GROUP = 40
-/** 旧版 store 的键；stars.json 不存在时迁移为每写者一份的只读基线种子。 */
-const STARS_KEY = 'stars'
 /** stars/<ID>.json 是单 ID 覆盖状态；旧 stars.json 保留为兼容基线。 */
 const STARS_NAME = 'stars'
-const STAR_SEEDS_DIR = 'star-seeds'
 const SNAPSHOTS_DIR = 'snapshots'
+/** 活着的会话每次刷新都重写自己的快照；这么久没动的来自早已关掉的会话，可以删。 */
+const SNAPSHOT_KEEP_MS = 24 * 60 * 60 * 1000
 /** 每个会话把自己的实时动态写到 peers/<会话 id>.json（PeerSnapshot）。 */
 const PEERS_DIR = 'peers'
 /** 请求按会话与轮次分文件，旧轮次消费者只能删除自己的请求。 */
@@ -221,34 +220,25 @@ function idsOf(value: unknown): string[] {
 }
 
 /**
- * 旧 stars.json 或迁移种子提供基线，stars/<ID>.json 的 desired 状态始终优先。
+ * 旧 stars.json 提供基线，stars/<ID>.json 的 desired 状态始终优先。
  * 任一文件暂时读不了时保留本会话上次成功结果，不写回聚合数组。
  */
-let seededStars = false
-
 async function loadStars($: EngineInterface): Promise<string[]> {
   try {
-    const { dir, writer } = await pluginData($)
+    const { dir } = await pluginData($)
     const file = `${dir}/${STARS_NAME}.json`
-    let base: string[]
-    if (await $.fs.exists(file)) {
-      base = idsOf(JSON.parse(await $.fs.read(file)))
-    } else {
-      const ids = idsOf(await $.store.get(STARS_KEY))
-      // 各会话只迁移自己的旧 store；种子是基线，永远不能覆盖用户的新关注操作。
-      if (!seededStars && ids.length > 0) await writeJson($, `${STAR_SEEDS_DIR}/${writer}`, ids)
-      seededStars = true
-      base = [...ids]
-      for (const entry of await listJson($, `${dir}/${STAR_SEEDS_DIR}`)) {
-        base.push(...idsOf(JSON.parse(await $.fs.read(`${dir}/${STAR_SEEDS_DIR}/${entry}`))))
-      }
-    }
-    const current = new Set(base)
-    for (const entry of await listJson($, `${dir}/${STARS_NAME}`)) {
-      const value: unknown = JSON.parse(await $.fs.read(`${dir}/${STARS_NAME}/${entry}`))
+    const current = new Set((await $.fs.exists(file)) ? idsOf(JSON.parse(await $.fs.read(file))) : [])
+    const entries = await $.fs.list(`${dir}/${STARS_NAME}`).catch((error: unknown) => {
+      // 还没点过关注时没有这个目录。
+      if (/\bENOENT\b/.test(messageOf(error))) return []
+      throw error
+    })
+    for (const entry of entries) {
+      if (entry.kind !== 'file' || !entry.name.endsWith('.json')) continue
+      const value: unknown = JSON.parse(await $.fs.read(`${dir}/${STARS_NAME}/${entry.name}`))
       if (value === null || typeof value !== 'object') throw new Error('关注文件格式不对')
       const { version, id, starred } = value as Record<string, unknown>
-      if (version !== 1 || typeof id !== 'string' || typeof starred !== 'boolean' || entry !== `${identityKey(id)}.json`) {
+      if (version !== 1 || typeof id !== 'string' || typeof starred !== 'boolean' || entry.name !== `${identityKey(id)}.json`) {
         throw new Error('关注文件格式不对')
       }
       if (starred) current.add(id)
@@ -258,14 +248,6 @@ async function loadStars($: EngineInterface): Promise<string[]> {
   } catch {
     return [...(await read($, stars))]
   }
-}
-
-async function listJson($: EngineInterface, dir: string): Promise<string[]> {
-  const entries = await $.fs.list(dir).catch((error: unknown) => {
-    if (/\bENOENT\b/.test(messageOf(error))) return []
-    throw error
-  })
-  return entries.filter(entry => entry.kind === 'file' && entry.name.endsWith('.json')).map(entry => entry.name)
 }
 
 let starQueue: Promise<void> = Promise.resolve()
@@ -376,8 +358,13 @@ async function writeJson($: EngineInterface, name: string, value: unknown): Prom
 let hasWarnedSnapshot = false
 let ownSnapshot: WriterSnapshot = { version: 2, requestedAt: 0, writtenAt: 0, checkedAt: 0, error: null, rows: [] }
 let loadedOwnSnapshot = false
+let hasPrunedSnapshots = false
 
-/** 每个会话只替换自己的 snapshots/<writer>.json，不碰其他写者的结果。 */
+/**
+ * 每个会话只替换自己的 snapshots/<writer>.json，不碰其他写者的结果。
+ * 本次加载第一次写成后，顺手删掉早已关掉的会话留下的快照和没写完的临时文件：
+ * 这时自己刚写好一份成功列表，窗口不会因此没有数据可用。新文件只随新会话出现，所以每次加载清一次就够。
+ */
 async function writeSnapshot(
   $: EngineInterface,
   rows: readonly BoardRow[],
@@ -386,7 +373,7 @@ async function writeSnapshot(
   writtenAt: number,
 ): Promise<void> {
   try {
-    const { writer } = await pluginData($)
+    const { dir, writer } = await pluginData($)
     ownSnapshot = {
       version: 2,
       requestedAt,
@@ -397,6 +384,13 @@ async function writeSnapshot(
     }
     loadedOwnSnapshot = true
     await writeJson($, `${SNAPSHOTS_DIR}/${writer}`, ownSnapshot)
+    if (hasPrunedSnapshots) return
+    hasPrunedSnapshots = true
+    for (const entry of await $.fs.list(`${dir}/${SNAPSHOTS_DIR}`).catch(() => [])) {
+      if (entry.kind !== 'file' || writtenAt - entry.mtimeMs <= SNAPSHOT_KEEP_MS) continue
+      // 几个会话可能同时在清，别人已经删掉的不用管。
+      await $.fs.remove(`${dir}/${SNAPSHOTS_DIR}/${entry.name}`).catch(() => undefined)
+    }
   } catch (error) {
     if (!hasWarnedSnapshot) {
       hasWarnedSnapshot = true

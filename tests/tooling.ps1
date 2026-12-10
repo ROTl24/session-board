@@ -1,4 +1,4 @@
-param([string]$OutDir)
+﻿param([string]$OutDir)
 $ErrorActionPreference = 'Stop'
 if (-not $OutDir) { $OutDir = Join-Path ([IO.Path]::GetTempPath()) ('session-board-script-tests-' + [Guid]::NewGuid().ToString('N')) }
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
@@ -6,6 +6,12 @@ $repo = Split-Path $PSScriptRoot
 $passed = 0
 function Assert([bool]$Condition, [string]$Message) {
   if (-not $Condition) { throw $Message }
+}
+# 另起一个同版本的 PowerShell 跑脚本，输出写进日志，退出码留在 $LASTEXITCODE。
+# 这些脚本本来就该失败；5.1 在 Stop 下会把它们写到 stderr 的报错当成本脚本的异常，所以只在这里放宽。
+function Invoke-Script([string]$Log, [string[]]$Arguments) {
+  $ErrorActionPreference = 'Continue'
+  & $shell -NoProfile -ExecutionPolicy Bypass -File @Arguments *> $Log
 }
 
 # 在复制出的真实调用者旁放失败编译器：它留下旧产物再退出 7，不能因此启动/渲染。
@@ -38,7 +44,7 @@ function Add-Type { Set-Content -LiteralPath '$fixture\desktop-api.txt' 'unexpec
 & '$demo\$name.ps1' -Out '$fixture\output'
 "@ | Set-Content -LiteralPath $wrapper -Encoding utf8
   $failureLog = Join-Path $fixture "$name.log"
-  & $shell -NoProfile -File $wrapper *> $failureLog
+  Invoke-Script $failureLog $wrapper
   Assert ($LASTEXITCODE -ne 0) "$name 应在编译失败时返回非零"
   Assert ((Get-Content -LiteralPath $failureLog -Raw) -match '7') "$name 必须保留编译退出码"
   Assert (-not (Test-Path -LiteralPath (Join-Path $fixture 'started.txt'))) "$name 启动了旧产物"
@@ -55,7 +61,7 @@ foreach ($output in $outputs) {
 Write-Output 'PASS independent demo directories'
 $passed++
 
-# 真正调用 check 入口的失败分支：假的引擎通过版本检查，但 validate 返回 7。
+# 真正调用 check 入口的失败分支：假的引擎报得出版本，但 validate 返回 7。
 # 检查必须在这里停下，不得继续跑 test/build，更不得输出 PASS all。
 $checkTools = Join-Path $fixture 'tools'
 $checkTests = Join-Path $fixture 'tests'
@@ -67,14 +73,14 @@ Set-Content -LiteralPath (Join-Path $checkTests 'tooling.ps1') -Value 'exit 0' -
 @"
 @echo off
 if "%~1"=="--version" (
-  echo 2.1.337
+  echo 0.0.0
   exit /b 0
 )
 echo %*>>"$fixture\engine-calls.txt"
 exit /b 7
 "@ | Set-Content -LiteralPath (Join-Path $fixture 'claude-fixture.cmd') -Encoding ascii
 $checkLog = Join-Path $fixture 'check-failure.log'
-& $shell -NoProfile -File (Join-Path $checkTools 'check.ps1') -ClaudeExe (Join-Path $fixture 'claude-fixture.cmd') *> $checkLog
+Invoke-Script $checkLog (Join-Path $checkTools 'check.ps1'), '-ClaudeExe', (Join-Path $fixture 'claude-fixture.cmd')
 Assert ($LASTEXITCODE -ne 0) 'check 吞掉了 validate 的失败退出码'
 Assert ((Get-Content -LiteralPath (Join-Path $fixture 'engine-calls.txt') -Raw).Trim() -eq 'plugin validate .') 'validate 失败后还执行了其他引擎命令'
 Assert ((Get-Content -LiteralPath $checkLog -Raw) -notmatch 'PASS all') '失败的检查报告了全通过'
@@ -99,12 +105,16 @@ finally {
   Stop-DemoProcess $other
 }
 
-foreach ($file in Get-ChildItem -LiteralPath (Join-Path $repo 'tools') -Filter '*.ps1' -Recurse) {
+foreach ($file in Get-ChildItem -LiteralPath (Join-Path $repo 'tools'), (Join-Path $repo 'tests') -Filter '*.ps1' -Recurse) {
   $tokens = $null; $errors = $null
   [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors) | Out-Null
   Assert ($errors.Count -eq 0) "PowerShell 语法错误：$($file.FullName)"
+  # 没有 BOM 时 5.1 按系统代码页读中文，脚本直接报语法错误；PowerShell 7 看不出来，所以单独查。
+  $bytes = [IO.File]::ReadAllBytes($file.FullName)
+  $bom = $bytes.Count -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+  Assert ($bom -or -not ($bytes -gt 127)) "含中文的脚本必须存成带 BOM 的 UTF-8：$($file.FullName)"
 }
-Write-Output 'PASS PowerShell syntax'
+Write-Output 'PASS PowerShell syntax and encoding'
 $passed++
 & (Join-Path $PSScriptRoot 'tooling.build.ps1')
 if ($LASTEXITCODE -ne 0) { throw '构建参数回归失败' }

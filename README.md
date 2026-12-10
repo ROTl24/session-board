@@ -10,7 +10,7 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/version-0.2.20-D97757?style=flat-square" alt="Version 0.2.20" />
+  <img src="https://img.shields.io/badge/version-0.2.21-D97757?style=flat-square" alt="Version 0.2.21" />
   <img src="https://img.shields.io/badge/Claude_Desktop-Plugin-1F1E1D?style=flat-square" alt="Claude Desktop Plugin" />
   <img src="https://img.shields.io/badge/platform-Windows_10_%2F_11-2A78D6?style=flat-square" alt="Windows 10 / 11" />
   <img src="https://img.shields.io/badge/UI-WPF_%2B_Composition-2E9E4F?style=flat-square" alt="WPF + Windows.UI.Composition" />
@@ -185,6 +185,8 @@ claude plugin marketplace update session-board
 claude plugin update session-board@session-board
 ```
 
+更新后重新打开正在用的 Claude 会话，再运行一次 `/session-board-window` 换掉旧窗口。没换掉的旧窗口读不到新版写的数据，会一直提示「数据停在 N 分钟前」。
+
 ### 快捷指令
 
 | 指令 | 作用 |
@@ -287,11 +289,10 @@ flowchart LR
 
 <br />
 
-- **原子写入与并发隔离**：每个插件写者只更新自己的 `snapshots/` 文件，关注操作只更新该会话在 `stars/` 中的文件，不再整份覆盖其他会话的关注。写入仍采用「本次操作的临时文件 → 改名替换」，文件被占用时短暂重试；同会话的刷新入口串行执行。同一个会话的关注状态按最后一次成功写入生效。
+- **原子写入与并发隔离**：每个插件写者只更新自己的 `snapshots/` 文件，关注操作只更新该会话在 `stars/` 中的文件，不再整份覆盖其他会话的关注。写入仍采用「本次操作的临时文件 → 改名替换」，文件被占用时短暂重试；同会话的刷新入口串行执行。同一个会话的关注状态按最后一次成功写入生效。会话关掉后快照留在 `snapshots/`，超过一天没更新的由之后新开的会话删掉。
 - **容错与停更诊断**：窗口选取请求开始时间较新的成功列表，避免慢旧请求倒灌；失败记录不能覆盖其他写者的新列表。停更仍按成功取得列表的时间判断，超过 1 分钟无成功更新即提示；点击关注不会推进成功时间或清空读取错误。关注文件暂时读不到时保留上次成功状态，之后重试。
 - **实时动态与远程停止**：每个活跃会话独立写入 `peers/<会话 id>.json`（一轮内动态变化约 0.4 秒合并写入一次，关闭会话自动删除，窗口只认 30 秒内文件）。停止请求写入 `requests-v2/<会话编码>/<轮次编码>.stop`；目标会话每 0.7 秒检查，只有协议、轮次和 10 秒有效期均匹配才中止。下一轮不会消费上一轮的请求。
-- **旧数据与升级**：旧 `board.json` 和 `stars.json` 保留为可读取的兼容数据，新关注记录优先于旧关注列表。启用这一版后需重新打开旧 Claude 会话，让所有写者使用新协议；混用旧会话时不保证关注双向同步。缺少轮次身份的旧 peer 仍可展示动态，但不提供停止按钮。
-
+- **旧数据与升级**：旧 `board.json` 和 `stars.json` 保留为可读取的兼容数据，新关注记录优先于旧关注列表。启用这一版后需重新打开旧 Claude 会话并重新运行 `/session-board-window`，让插件和窗口都使用新协议；混用旧会话时不保证关注双向同步。缺少轮次身份的旧 peer 仍可展示动态，但不提供停止按钮。
 - **按需编译与自动热替换**：独立窗口源码位于 `window/`（C# 5 + WPF）。首次打开时，插件调用 Windows 自带 `csc.exe`，引用 `System32\WinMetadata` 并嵌入 `window/app.manifest`（`PerMonitorV2`），编译生成 `SessionBoard-<源码哈希>.exe` 缓存于数据目录的 `window/` 下。源码未变直接复用；源码更新后自动重新编译，新实例启动时通知旧版本退出并清理旧 exe，单实例互斥唤醒。
 - **双层窗口液态玻璃**：Windows 分层透明窗口无法将系统模糊裁切为任意局部圆角，因此浮窗由**前景内容层**与正下方的 **`Windows.UI.Composition` 宿主背景模糊层**组成——模糊仅精确铺在每块玻璃胶囊与卡片的形状下，形状之外的点击完全穿透至底层窗口，拖动时双层同步位移。
 - **薄玻璃通透度调校**：系统原生模糊强度固定且偏重，窗口仅按 `BackdropMix`（浅色 `55%`、深色 `80%`）混合模糊层，将其余比例让清晰的桌面背景透出，再叠以淡着色与玻璃内折光，实现薄而通透的观感；深色主题适当加重模糊与着色，防止背后的白字干扰白色图标。
@@ -320,7 +321,7 @@ flowchart LR
 - **会话条数上限**：数据来源于 Claude 桌面端内置工具 `ccd_session_mgmt` 的 `list_sessions`，默认最多获取最近活动的 100 个未归档会话；若会话过多触发引擎工具结果长度上限，插件会自动将请求条数减半重试（最少 12 条）并按可读条数继续工作。
 - **仅限桌面应用**：终端版 Claude Code 不提供该会话管理工具，插件在连续 3 次读取不到后会自动停止轮询；桌面端偶发读取失败时会持续重试并在面板标明原因。
 - **相对时间口径**：「等了多久」「多久以前」依据会话最后活动时间计算，而非进入当前状态的精确时刻。
-- **升级后的会话范围**：更新插件后需重新打开旧 Claude 会话，才能使用新的关注同步和轮次停止协议。旧数据仍可读取；旧 peer 没有目标轮次时不显示 `■` 停止按钮。
+- **升级后的会话和窗口**：从 0.2.20 及更早版本更新后，需重新打开旧 Claude 会话，并重新运行 `/session-board-window`，才能使用新的关注同步和轮次停止协议。旧数据仍可读取；旧 peer 没有目标轮次时不显示 `■` 停止按钮。
 
 ---
 
@@ -356,11 +357,11 @@ session-board/
 # 校验插件、运行回归测试并实际编译 Windows 窗口
 .\tools\check.ps1
 
-# PATH 中的 Claude 版本不匹配时，明确指定与桌面端匹配的引擎
+# 用另一个版本的 Claude 检查，例如桌面端内置的那个
 .\tools\check.ps1 -ClaudeExe 'C:\path\to\claude.exe'
 ```
 
-各阶段会显示结果和耗时；失败时给出日志位置并以非零退出。日志与编译产物位于 `artifacts/check/` 下的本次运行目录。检查默认要求已验证的 Claude `2.1.337`；有意验证其他版本时，用 `-ExpectedClaudeVersion <版本>` 明确指定，检查不会自动选择、安装或更新引擎。桌面端内置版本通常位于 `%LOCALAPPDATA%\Claude-Data\<账号目录>\claude-code\<版本>\`。
+各阶段会显示结果和耗时；失败时给出日志位置并以非零退出。日志与编译产物位于 `artifacts/check/` 下的本次运行目录。检查开头会列出所用的 Claude、Node.js 和 PowerShell 版本，Windows 自带的 PowerShell 5.1 就能运行。含中文的 `.ps1` 必须存成带 BOM 的 UTF-8，否则 5.1 会报语法错误。桌面端内置版本通常位于 `%LOCALAPPDATA%\Claude-Data\<账号目录>\claude-code\<版本>\`。
 
 也可以单独运行已有命令：
 

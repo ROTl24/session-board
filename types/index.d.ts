@@ -74,7 +74,7 @@ declare module 'claude-code' {
     'session-board': {
       data: Shaped<BoardData>
       filter: BoardFilter
-      /** 最近成功合并的关注 ID；stars/<ID>.json 覆盖旧 stars.json 或迁移种子的基线。 */
+      /** 最近成功合并的关注 ID；stars/<ID>.json 覆盖旧 stars.json 的基线。 */
       stars: Shaped<string[]>
     }
   }

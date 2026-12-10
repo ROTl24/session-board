@@ -89,7 +89,8 @@ function sourceOf(path: string): string | undefined {
 
 /**
  * 插件数据目录和文件读写都替换掉，测试不碰真实的文件。
- * disk 是假的磁盘（键是 plain 过的路径），present 是一开始就在的文件。
+ * disk 是假的磁盘（键是 plain 过的路径），present 是一开始就在的文件；
+ * mtimes 记文件的修改时间，没记的算 NOW。
  */
 function fakeFiles(on: On, present: Record<string, string> = {}) {
   const disk = new Map<string, string>(Object.entries(present))
@@ -97,6 +98,7 @@ function fakeFiles(on: On, present: Record<string, string> = {}) {
   /** 目标路径 → 还要拒绝几次改名覆盖（像 Windows 上独立窗口正开着它读）。 */
   const busy = new Map<string, number>()
   const removals: string[] = []
+  const mtimes = new Map<string, number>()
   const controls: {
     sessionId: string
     beforeRename?: (from: string, to: string) => void | Promise<void>
@@ -134,17 +136,21 @@ function fakeFiles(on: On, present: Record<string, string> = {}) {
   on('fs.exists', (_, e) => ({ value: disk.has(plain(e.path)) }))
   on('fs.list', (_, e) => {
     const dir = `${plain(e.path).replace(/\/+$/, '')}/`
-    const names = [...disk.keys()]
-      .filter(path => path.startsWith(dir) && !path.slice(dir.length).includes('/'))
-      .map(path => path.slice(dir.length))
-    return { value: names.map(name => ({ name, kind: 'file' as const, size: 0, mtimeMs: 0, isLink: false })) }
+    const paths = [...disk.keys()].filter(path => path.startsWith(dir))
+    // 和引擎一样：目录不存在是错误，不是空列表。
+    if (paths.length === 0) return { deny: `$.fs.list(${e.path}) failed: ENOENT` }
+    return {
+      value: paths
+        .filter(path => !path.slice(dir.length).includes('/'))
+        .map(path => ({ name: path.slice(dir.length), kind: 'file' as const, size: 0, mtimeMs: mtimes.get(path) ?? NOW, isLink: false })),
+    }
   })
   on('fs.remove', (_, e) => {
     removals.push(plain(e.path))
     disk.delete(plain(e.path))
     return { value: undefined }
   })
-  return { disk, renames, busy, removals, controls }
+  return { disk, renames, busy, removals, mtimes, controls }
 }
 
 function setup(
@@ -157,8 +163,7 @@ function setup(
   }: { self?: () => Fake; stars?: string[]; present?: Record<string, string> } = {},
 ) {
   const clock = mock.clock(on, { now: NOW })
-  mock.store(on, stars === undefined ? undefined : { stars })
-  const files = fakeFiles(on, present)
+  const files = fakeFiles(on, stars === undefined ? present : { ...present, '/data/stars.json': JSON.stringify(stars) })
   const calls = sessionTool(on, sessions, self)
   return { clock, files, calls }
 }
@@ -303,7 +308,6 @@ test('「只看关注」只列关注的会话，含 24 小时以前停下的', a
 
 test('读取失败时显示原因', async ($, on) => {
   mock.clock(on, { now: NOW })
-  mock.store(on)
   fakeFiles(on)
   on('mcp.call', () => result('no server named ccd_session_mgmt', true))
 
@@ -322,9 +326,8 @@ test('列表加上当前会话，并写快照给独立窗口：先写临时文�
   await ui.press({ key: 'refresh' })
 
   expect(await ui.find({ key: 'open-local_me' })).toBeDefined()
-  // 旧 store 写入本会话种子，快照也只写本会话的 slot（peers 另有测试）。
+  // 快照只写本会话的 slot（peers 另有测试）。
   expect(files.renames.filter(([, to]) => !to.startsWith('/data/peers/'))).toEqual([
-    [expect.stringMatching(/^\/data\/star-seeds\/id-s1\.id-s1\.\d+\.tmp$/), '/data/star-seeds/id-s1.json'],
     [expect.stringMatching(/^\/data\/snapshots\/id-s1\.id-s1\.\d+\.tmp$/), '/data/snapshots/id-s1.json'],
   ])
   const snapshot = JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}') as BoardSnapshot
@@ -339,13 +342,11 @@ test('列表加上当前会话，并写快照给独立窗口：先写临时文�
 
 test('没有单 ID 覆盖时，继续读取旧 stars.json 的字符串基线', async ($, on) => {
   const { files } = setup(on, () => [RUNNING, WORKTREE], {
-    stars: ['local_a'],
     present: { '/data/stars.json': '["local_b", 3, null]' },
   })
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'refresh' })
-  // 文件已经在，$.store 里的旧值不用
   expect((await ui.find({ key: 'star-local_a' }))?.props.label).toBe('☆')
   expect((await ui.find({ key: 'star-local_b' }))?.props.label).toBe('★')
   expect(files.renames.filter(([, to]) => to === '/data/stars.json')).toHaveLength(0)
@@ -363,18 +364,17 @@ test('没有单 ID 覆盖时，继续读取旧 stars.json 的字符串基线', a
   await ui.unmount()
 })
 
-test('没有 stars.json 时把旧 store 写入本会话种子，只写一次且不覆盖新关注', async ($, on) => {
-  const { files } = setup(on, () => [RUNNING, WORKTREE], { stars: ['local_b', 'local_x'] })
+test('从没点过关注时没有 stars.json 和 stars/，第一次关注后刷新仍在', async ($, on) => {
+  const { files } = setup(on, () => [RUNNING, WORKTREE])
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'refresh' })
-  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ key: 'star-local_a' }))?.props.label).toBe('☆')
 
-  expect(files.disk.get('/data/star-seeds/id-s1.json')).toBe('["local_b","local_x"]')
-  expect(files.renames.filter(([, to]) => to === '/data/star-seeds/id-s1.json')).toEqual([
-    [expect.stringMatching(/^\/data\/star-seeds\/id-s1\.id-s1\.\d+\.tmp$/), '/data/star-seeds/id-s1.json'],
-  ])
-  expect((await ui.find({ key: 'star-local_b' }))?.props.label).toBe('★')
+  await ui.press({ key: 'star-local_a' })
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ key: 'star-local_a' }))?.props.label).toBe('★')
+  expect(files.disk.has('/data/stars.json')).toBe(false)
   await ui.unmount()
 })
 
@@ -435,7 +435,6 @@ function windowsHost(
   }: { platform?: 'windows' | 'macos'; csc?: string[]; windir?: string } = {},
 ) {
   mock.clock(on, { now: NOW })
-  mock.store(on)
   mock.env(on, { WINDIR: windir })
   on('session.info', () => ({ value: { transcriptPath: '', platform } }))
   const files = fakeFiles(on, Object.fromEntries(csc.map(path => [plain(path), ''])))
@@ -740,7 +739,6 @@ test('本会话状态变化后很快刷新一次，不等下一轮轮询', async
 
 test('读成功后又失败：本写者快照保留上次会话，更新检查时间和原因', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  mock.store(on)
   const files = fakeFiles(on)
   let failing = false
   on('mcp.call', (_, e) => {
@@ -821,7 +819,6 @@ const TOO_LONG =
 
 test('会话列表太长、引擎换成一句说明时：减半重读，之后都按读得出的条数读', async ($, on) => {
   mock.clock(on, { now: NOW })
-  mock.store(on)
   fakeFiles(on)
   const limits: unknown[] = []
   on('mcp.call', (_, e) => {
@@ -844,7 +841,6 @@ test('会话列表太长、引擎换成一句说明时：减半重读，之后�
 
 test('减到最少还是太长：报出那句说明，不报 JSON 解析错误', async ($, on) => {
   mock.clock(on, { now: NOW })
-  mock.store(on)
   fakeFiles(on)
   on('mcp.call', () => result(TOO_LONG))
 
@@ -858,7 +854,6 @@ test('减到最少还是太长：报出那句说明，不报 JSON 解析错误',
 
 test('桌面会话一开始就读不到会话列表：不停止轮询，并把原因写给独立窗口', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  mock.store(on)
   const files = fakeFiles(on)
   let calls = 0
   on('mcp.call', () => {
@@ -881,7 +876,6 @@ test('桌面会话一开始就读不到会话列表：不停止轮询，并把�
 
 test('终端会话没有会话工具：读 3 次就不再轮询', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  mock.store(on)
   fakeFiles(on)
   let calls = 0
   on('mcp.call', () => {
@@ -1070,7 +1064,6 @@ test('停止协议与 C# 共用编码夹具', async ($, on) => {
 
 test('手动刷新与后台刷新共用队列，旧响应不会抢在新结果之后写入', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  mock.store(on)
   const files = fakeFiles(on)
   const snapshots: BoardSnapshot[] = []
   files.controls.beforeRename = (from, to) => {
@@ -1126,9 +1119,8 @@ test('其他写者在本次关注读写之间修改另一 ID，两个操作都�
   await ui.unmount()
 })
 
-test('旧 store 种子和迟到的旧 stars.json 都不能恢复已取消的关注', async ($, on) => {
+test('迟到的旧 stars.json 不能恢复已取消的关注', async ($, on) => {
   const { files } = setup(on, () => [RUNNING], {
-    stars: ['local_a'],
     present: { '/data/stars/id-local_005fa.json': JSON.stringify({ version: 1, id: 'local_a', starred: false }) },
   })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -1142,7 +1134,6 @@ test('旧 store 种子和迟到的旧 stars.json 都不能恢复已取消的关�
 
 test('读不到会话时只写自己的失败 slot，不碰其他写者的新快照', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  mock.store(on)
   const newest = JSON.stringify({ version: 2, requestedAt: NOW, writtenAt: NOW, checkedAt: NOW, error: null, rows: [] })
   const files = fakeFiles(on, { '/data/snapshots/id-other.json': newest, '/data/board.json': 'legacy' })
   on('mcp.call', () => result('暂时失败', true))
@@ -1194,11 +1185,43 @@ test('临时名使用无碰撞的写者 ID，而不是剥除字符后的 token',
 
 test('重载后第一次请求失败，也保留该会话磁盘里的最后成功快照', async ($, on) => {
   mock.clock(on, { now: NOW })
-  mock.store(on)
   const saved = { version: 2, requestedAt: NOW - 2000, writtenAt: NOW - 1000, checkedAt: NOW - 1000, error: null, rows: [{ id: 'kept' }] }
   const files = fakeFiles(on, { '/data/snapshots/id-s1.json': JSON.stringify(saved) })
   on('session.surfaces', () => ({ value: ['desktop'] as const }))
   on('mcp.call', () => result('暂时失败', true))
   await loadRows($)
   expect(JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}')).toEqual({ ...saved, checkedAt: NOW, error: '暂时失败' })
+})
+
+const DAY = 24 * 60 * MINUTE
+
+test('第一次刷新成功后删掉一天没更新的快照和残留临时文件，其余保留', async ($, on) => {
+  const { files } = setup(on, () => [RUNNING], {
+    present: {
+      '/data/board.json': 'legacy',
+      '/data/snapshots/id-dead.json': 'dead',
+      '/data/snapshots/id-dead.id-dead.7.tmp': 'half',
+      '/data/snapshots/id-recent.json': 'recent',
+    },
+  })
+  files.mtimes.set('/data/board.json', NOW - 2 * DAY)
+  files.mtimes.set('/data/snapshots/id-dead.json', NOW - DAY - 1)
+  files.mtimes.set('/data/snapshots/id-dead.id-dead.7.tmp', NOW - 2 * DAY)
+  files.mtimes.set('/data/snapshots/id-recent.json', NOW - DAY)
+
+  await loadRows($)
+  expect([...files.removals].sort()).toEqual(['/data/snapshots/id-dead.id-dead.7.tmp', '/data/snapshots/id-dead.json'])
+  expect([...files.disk.keys()].sort()).toEqual(['/data/board.json', '/data/snapshots/id-recent.json', '/data/snapshots/id-s1.json'])
+})
+
+test('读不到会话列表时不清理：旧快照可能是窗口唯一能用的数据', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  const files = fakeFiles(on, { '/data/snapshots/id-dead.json': 'dead' })
+  files.mtimes.set('/data/snapshots/id-dead.json', NOW - 2 * DAY)
+  on('session.surfaces', () => ({ value: ['desktop'] as const }))
+  on('mcp.call', () => result('暂时失败', true))
+
+  await loadRows($)
+  expect(files.disk.get('/data/snapshots/id-dead.json')).toBe('dead')
+  expect(files.removals).toEqual([])
 })

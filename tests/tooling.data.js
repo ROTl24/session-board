@@ -32,7 +32,7 @@ test('演示目录只能改写自身数据；切换场景清理旧 peer', () => 
 })
 
 test('窗口写入新版覆盖记录后拒绝重写场景，旧基线保持原样', () => {
-  for (const name of ['snapshots', 'stars', 'star-seeds', 'requests-v2']) {
+  for (const name of ['snapshots', 'stars', 'requests-v2']) {
     const dir = path.join(root, `protocol-${name}`)
     write(dir, 'main')
     const before = fs.readFileSync(path.join(dir, 'board.json'), 'utf8')

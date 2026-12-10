@@ -1,4 +1,4 @@
-# 截图和录屏共用的副作用边界：每次独立构建，只有本次构建成功才能使用产物。
+﻿# 截图和录屏共用的副作用边界：每次独立构建，只有本次构建成功才能使用产物。
 function New-DemoWork {
   $work = Join-Path ([IO.Path]::GetTempPath()) ('session-board-demo-' + [Guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $work | Out-Null

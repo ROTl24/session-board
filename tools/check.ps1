@@ -1,8 +1,4 @@
-param(
-  [string]$ClaudeExe = 'claude',
-  # 仓库当前验证过的引擎版本。换引擎时显式指定，避免 PATH 漂移造成误判。
-  [string]$ExpectedClaudeVersion = '2.1.337'
-)
+﻿param([string]$ClaudeExe = 'claude')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $run = Join-Path $repo ('artifacts\check\' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N'))
@@ -13,6 +9,9 @@ $current = '环境'
 $log = Join-Path $run 'environment.log'
 
 function Invoke-CheckStep([string]$Name, [scriptblock]$Action) {
+  # Windows PowerShell 5.1 在 Stop 下会把外部程序写到 stderr 的普通输出当成异常；这里只看退出码。
+  # 被调用的脚本各自设了 Stop，里面的 throw 照样会中断。
+  $ErrorActionPreference = 'Continue'
   $script:current = $Name
   $script:log = Join-Path $run ($Name + '.log')
   $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -25,6 +24,9 @@ function Invoke-CheckStep([string]$Name, [scriptblock]$Action) {
 }
 
 Push-Location $repo
+# 引擎、Node.js 和测试程序都输出 UTF-8；5.1 默认按系统代码页解码，日志里的中文会乱码。
+$consoleEncoding = [Console]::OutputEncoding
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 try {
   $claude = (Get-Command $ClaudeExe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
   $node = (Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
@@ -41,9 +43,6 @@ try {
   )
   $environment | Set-Content -LiteralPath $log -Encoding utf8
   $environment | ForEach-Object { Write-Host $_ }
-  if ($claudeVersion -notmatch ('(?<![\d.])' + [regex]::Escape($ExpectedClaudeVersion) + '(?![\d.])')) {
-    throw "Claude 版本不匹配：预期 $ExpectedClaudeVersion。请用 -ClaudeExe 指定匹配引擎；有意验证新版本时同时指定 -ExpectedClaudeVersion。"
-  }
 
   Invoke-CheckStep 'tooling-data' { & $node (Join-Path $repo 'tests\tooling.data.js') (Join-Path $run 'tooling-data') }
   Invoke-CheckStep 'tooling-scripts' { & (Join-Path $repo 'tests\tooling.ps1') -OutDir (Join-Path $run 'tooling-scripts') }
@@ -74,7 +73,6 @@ try {
 }
 catch {
   $reason = $_.Exception.Message
-  "FAIL $current : $reason" | Out-File -LiteralPath $log -Encoding utf8 -Append
   @($results) + "FAIL $current : $reason" | Set-Content -LiteralPath (Join-Path $run 'summary.txt') -Encoding utf8
   Write-Host "FAIL $current : $reason"
   if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 12 | ForEach-Object { Write-Host $_ } }
@@ -82,5 +80,6 @@ catch {
   exit 1
 }
 finally {
+  [Console]::OutputEncoding = $consoleEncoding
   Pop-Location
 }

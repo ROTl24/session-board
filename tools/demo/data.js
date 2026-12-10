@@ -163,7 +163,7 @@ function write(dir, name) {
   } else if (fs.readdirSync(dir).length !== 0) {
     throw new Error('拒绝覆盖非空目录：请指定新的模拟数据目录')
   }
-  for (const name of ['snapshots', 'stars', 'star-seeds', 'requests-v2']) {
+  for (const name of ['snapshots', 'stars', 'requests-v2']) {
     if (fs.existsSync(path.join(dir, name))) throw new Error(`目录含窗口或插件写入的 ${name}：请使用新的模拟数据目录`)
   }
   for (const file of ['board.json', 'stars.json']) {

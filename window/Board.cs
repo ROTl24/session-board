@@ -423,7 +423,6 @@ namespace SessionBoard
         readonly string boardPath;
         readonly string starsPath;
         readonly string starsDir;
-        readonly string starSeedsDir;
         readonly string snapshotsDir;
         readonly string peersDir;
         readonly string requestsDir;
@@ -460,7 +459,6 @@ namespace SessionBoard
             boardPath = Path.Combine(dir, "board.json");
             starsPath = Path.Combine(dir, "stars.json");
             starsDir = Path.Combine(dir, "stars");
-            starSeedsDir = Path.Combine(dir, "star-seeds");
             snapshotsDir = Path.Combine(dir, "snapshots");
             peersDir = Path.Combine(dir, "peers");
             requestsDir = Path.Combine(dir, "requests-v2");
@@ -667,7 +665,6 @@ namespace SessionBoard
             {
                 IEnumerable<string> files = new[] { starsPath };
                 if (Directory.Exists(starsDir)) files = files.Concat(Directory.GetFiles(starsDir, "*.json"));
-                if (Directory.Exists(starSeedsDir)) files = files.Concat(Directory.GetFiles(starSeedsDir, "*.json"));
                 return string.Join("|", files.OrderBy(path => path, StringComparer.Ordinal).Select(path => path + ":" + Stamp(path)));
             }
             catch (IOException) { return "error"; }
@@ -869,21 +866,7 @@ namespace SessionBoard
                     if (list == null) return null;
                     current = new HashSet<string>(list.OfType<string>());
                 }
-                else
-                {
-                    current = new HashSet<string>(Snapshot.Rows.Where(row => row.SnapshotStarred).Select(row => row.Id));
-                    if (Directory.Exists(starSeedsDir))
-                    {
-                        foreach (string file in Directory.GetFiles(starSeedsDir, "*.json"))
-                        {
-                            string text = Json.ReadShared(file);
-                            if (text == null) return null;
-                            List<object> list = Json.Parse(text) as List<object>;
-                            if (list == null) return null;
-                            current.UnionWith(list.OfType<string>());
-                        }
-                    }
-                }
+                else current = new HashSet<string>(Snapshot.Rows.Where(row => row.SnapshotStarred).Select(row => row.Id));
                 if (Directory.Exists(starsDir))
                 {
                     foreach (string file in Directory.GetFiles(starsDir, "*.json"))
