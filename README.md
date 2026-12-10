@@ -435,6 +435,12 @@ claude plugin install session-board@session-board
 
 ---
 
+## 友情链接
+
+- [LINUX DO](https://linux.do/)
+
+---
+
 ## 声明
 
 本项目是个人开发的第三方插件，不是 Anthropic 官方产品，与 Anthropic 没有关联，也未经其认可。Claude 是 Anthropic 的商标。
