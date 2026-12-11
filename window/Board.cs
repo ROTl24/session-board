@@ -1000,6 +1000,11 @@ namespace SessionBoard
         public bool Pinned;
         public bool IdleOpen;
         public bool IslandStarred;
+        /// <summary>
+        /// 点 × 从浮窗移除的会话：不再出卡片，也不再提醒，直到在完整窗口里放回。
+        /// 会话列表只取最近的一批，暂时不在列表里的 ID 也留着，再出现时仍然不打扰。
+        /// </summary>
+        public readonly HashSet<string> IslandHidden = new HashSet<string>();
         /// <summary>浮窗吸在哪条屏幕边上：平时缩成边上的一小块，指针移上去再展开。</summary>
         public DockEdge IslandDock;
         /// <summary>
@@ -1030,6 +1035,8 @@ namespace SessionBoard
                 s.Pinned = Json.Bool(d, "pinned");
                 s.IdleOpen = Json.Bool(d, "idleOpen");
                 s.IslandStarred = Json.Bool(d, "islandStarred");
+                object hidden;
+                if (d.TryGetValue("islandHidden", out hidden) && hidden is List<object>) s.IslandHidden.UnionWith(((List<object>)hidden).OfType<string>());
                 switch (Json.Str(d, "islandDock"))
                 {
                     case "top": s.IslandDock = DockEdge.Top; break;
@@ -1061,6 +1068,7 @@ namespace SessionBoard
             d["pinned"] = Pinned;
             d["idleOpen"] = IdleOpen;
             d["islandStarred"] = IslandStarred;
+            d["islandHidden"] = IslandHidden;
             if (IslandDock != DockEdge.None) d["islandDock"] = IslandDock.ToString().ToLowerInvariant();
             if (!double.IsNaN(FullX)) d["fullX"] = Math.Round(FullX);
             if (!double.IsNaN(FullY)) d["fullY"] = Math.Round(FullY);

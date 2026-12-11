@@ -27,6 +27,7 @@ namespace SessionBoard
             FullViewActions(Group.Stopped);
             IslandActions();
             StackedCardActions();
+            HiddenSessionStaysQuiet();
             StaleReasonRefresh();
 
             Console.WriteLine("Window interaction tests: " + (checks - failures) + " passed, " + failures + " failed");
@@ -113,6 +114,91 @@ namespace SessionBoard
             Check(tray.Spread, "首次点击叠卡仍展开列表");
             click.Invoke(card, null);
             Expect(host, "展开后点击整卡打开会话", "open:" + first.Id);
+        }
+
+        static void HiddenSessionStaysQuiet()
+        {
+            const string tip = "从浮窗移除，不再提醒；可在完整窗口右键放回";
+            Row row = Session("hidden", Group.Running);
+            Row other = Session("other", Group.Running);
+            FakeHost host = new FakeHost(row, other);
+            List<Row> rows = host.Store.Snapshot.Rows;
+            IslandView view = new IslandView(host, null, Theme.Current, false, null);
+
+            row.Group = Group.Done;
+            view.Refresh();
+            SessionCard alert = AlertCard(view);
+            Check(alert != null && alert.Id == row.Id, "会话做完时弹出提醒卡片");
+            click.Invoke(FindButton(alert, tip), null);
+            Check(AlertCard(view) == null && !InTray(view, row), "点提醒卡片的 ×，提醒和卡片区里的卡片一起移除");
+
+            foreach (Group group in new[] { Group.Running, Group.Waiting, Group.Running, Group.Failed, Group.Stopped, Group.Done })
+            {
+                row.Group = group;
+                view.Refresh();
+                Check(AlertCard(view) == null && !InTray(view, row), "移除后状态变成 " + group + " 不再出现");
+            }
+
+            rows.Remove(row);
+            view.Refresh();
+            row.Group = Group.Waiting;
+            rows.Add(row);
+            view.Refresh();
+            Check(AlertCard(view) == null && !InTray(view, row), "移除的会话掉出列表再回来，仍然不出现");
+
+            host.Settings.IslandStarred = true;
+            view.Refresh();
+            host.Settings.IslandStarred = false;
+            view.Refresh();
+            Check(AlertCard(view) == null && !InTray(view, row), "切换只看关注再切回来，仍然不出现");
+
+            view = new IslandView(host, null, Theme.Current, false, null);
+            Check(!InTray(view, row), "重建浮窗后仍然不出现");
+
+            other.Group = Group.Done;
+            view.Refresh();
+            alert = AlertCard(view);
+            Check(alert != null && alert.Id == other.Id, "没移除的会话照常提醒");
+
+            view.Open();
+            click.Invoke(FindButton(Descendants(view).OfType<Tray>().Single().Cards.Single(), tip), null);
+            other.Group = Group.Waiting;
+            view.Refresh();
+            view.Close();
+            other.Group = Group.Failed;
+            view.Refresh();
+            Check(AlertCard(view) == null && !InTray(view, other), "点卡片区里的 × 同样不再出现");
+
+            FullView full = new FullView(host, null, Theme.Current);
+            full.Refresh();
+            MenuItem[] restore = RestoreItems(full);
+            Check(restore.Length == 2, "完整窗口里被移除的会话有「放回浮窗」");
+            // “出错”排在“等你处理”后面，第一项是 row。
+            restore[0].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check(RestoreItems(full).Length == 1, "放回后菜单项消失");
+            view.Refresh();
+            Check(InTray(view, row) && !InTray(view, other) && AlertCard(view) == null, "放回后卡片出现，不补发旧提醒");
+            row.Group = Group.Done;
+            view.Refresh();
+            alert = AlertCard(view);
+            Check(alert != null && alert.Id == row.Id, "放回后状态变化恢复提醒");
+        }
+
+        static SessionCard AlertCard(IslandView view)
+        {
+            Tray tray = Descendants(view).OfType<Tray>().Single();
+            return Descendants(view).OfType<SessionCard>().SingleOrDefault(card => !Ancestors(card).Contains(tray));
+        }
+
+        static bool InTray(IslandView view, Row row)
+        {
+            return Descendants(view).OfType<Tray>().Single().Cards.Any(card => card.Id == row.Id);
+        }
+
+        static MenuItem[] RestoreItems(FullView view)
+        {
+            return Descendants(view).OfType<Button>().Where(button => button.ContextMenu != null)
+                .SelectMany(button => button.ContextMenu.Items.OfType<MenuItem>()).Where(item => Equals(item.Header, "放回浮窗")).ToArray();
         }
 
         static void StaleReasonRefresh()

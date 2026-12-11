@@ -467,7 +467,7 @@ namespace SessionBoard
             open.ContextMenuOpening += delegate { FillMenu(); };
             Children.Add(open);
 
-            dismiss = view.DismissBadge("从浮窗移除，状态变化时再出现");
+            dismiss = view.DismissBadge("从浮窗移除，不再提醒；可在完整窗口右键放回");
             dismiss.Click += delegate { view.Dismiss(this); };
             Children.Add(dismiss);
             ScaleTransform badgeScale = new ScaleTransform(0.6, 0.6);
@@ -1044,7 +1044,6 @@ namespace SessionBoard
         readonly DispatcherTimer retract;
         readonly Border edgeBridge;
         readonly Dictionary<string, SessionCard> cards = new Dictionary<string, SessionCard>();
-        readonly Dictionary<string, Group> dismissed;
         Dictionary<string, Group> lastGroups = new Dictionary<string, Group>();
         bool primed;
         bool open;
@@ -1067,7 +1066,6 @@ namespace SessionBoard
             this.window = window;
             this.blurred = blurred;
             p = palette;
-            dismissed = previous != null ? previous.dismissed : new Dictionary<string, Group>();
             Width = ViewWidth;
             // 排版对齐到整像素：居中的图标、角标、胶囊不会落在半个像素上发虚。
             UseLayoutRounding = true;
@@ -1785,14 +1783,12 @@ namespace SessionBoard
             host.ToggleStar(card.Row);
         }
 
+        /// <summary>点 ×：提醒卡片和卡片区里的卡片一样，都是把这个会话从浮窗移除。</summary>
         public void Dismiss(SessionCard card)
         {
-            if (card == alertCard)
-            {
-                HideAlert(true);
-                return;
-            }
-            dismissed[card.Id] = card.Row.Group;
+            if (card == alertCard) HideAlert(true);
+            host.Settings.IslandHidden.Add(card.Id);
+            host.SaveSettings();
             Refresh();
         }
 
@@ -1858,8 +1854,7 @@ namespace SessionBoard
             {
                 foreach (Row r in list)
                 {
-                    Group hidden;
-                    if (dismissed.TryGetValue(r.Id, out hidden) && hidden == r.Group) continue;
+                    if (host.Settings.IslandHidden.Contains(r.Id)) continue;
                     rows.Add(r);
                     if (r.Group != Group.Running) attention++;
                 }
@@ -2001,7 +1996,7 @@ namespace SessionBoard
         /// <summary>
         /// 找出刚进入“等你处理”“出错”“完成未读”的会话（第一次读数据时不算）：铃铛摇一摇，
         /// 最要紧的那一个弹出提醒卡片。刚出现在列表里就是已完成的会话不算（列表只取最近的会话，可能是挤进来的旧会话）。
-        /// 被 × 移走的卡片，状态一变就重新出现。
+        /// 被 × 移除的会话只记状态，不提醒。
         /// </summary>
         void TrackTransitions(Snapshot snap, long now)
         {
@@ -2014,7 +2009,7 @@ namespace SessionBoard
                 groups[row.Id] = row.Group;
                 if (!primed) continue;
                 int rank = AlertRank(row.Group);
-                if (rank < 0) continue;
+                if (rank < 0 || host.Settings.IslandHidden.Contains(row.Id)) continue;
                 Group before;
                 bool known = lastGroups.TryGetValue(row.Id, out before);
                 if (known && before == row.Group) continue;
@@ -2024,11 +2019,6 @@ namespace SessionBoard
                     alert = row;
                     alertRank = rank;
                 }
-            }
-            foreach (string id in dismissed.Keys.ToList())
-            {
-                Group current;
-                if (!groups.TryGetValue(id, out current) || current != dismissed[id]) dismissed.Remove(id);
             }
             lastGroups = groups;
             bool wasPrimed = primed;

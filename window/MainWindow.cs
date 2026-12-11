@@ -299,7 +299,7 @@ namespace SessionBoard
             Rebuild(snap, view, starred, stale, now);
         }
 
-        static string Signature(Snapshot snap, BoardView view, bool starred, bool stale, long now)
+        string Signature(Snapshot snap, BoardView view, bool starred, bool stale, long now)
         {
             StringBuilder sb = new StringBuilder();
             sb.Append(snap.Exists).Append('|').Append(snap.Rows.Count).Append('|').Append(starred).Append('|');
@@ -309,7 +309,7 @@ namespace SessionBoard
                 foreach (Row r in rows)
                 {
                     sb.Append(r.Id).Append('|').Append((int)r.Group).Append('|').Append(r.Title).Append('|')
-                      .Append(r.Project).Append('|').Append(r.Starred).Append('|').Append(TimeText.Ago(r.LastActivityAt, now)).Append('\n');
+                      .Append(r.Project).Append('|').Append(r.Starred).Append(host.Settings.IslandHidden.Contains(r.Id)).Append('|').Append(TimeText.Ago(r.LastActivityAt, now)).Append('\n');
                 }
                 sb.Append("--\n");
             }
@@ -548,6 +548,15 @@ namespace SessionBoard
             ContextMenu menu = Ui.Menu(p);
             menu.Items.Add(Ui.MenuEntry(row.Starred ? "取消关注" : "关注", delegate { host.ToggleStar(row); }));
             menu.Items.Add(Ui.MenuEntry("打开会话", delegate { host.OpenSession(row); }));
+            if (host.Settings.IslandHidden.Contains(row.Id))
+            {
+                menu.Items.Add(Ui.MenuEntry("放回浮窗", delegate
+                {
+                    host.Settings.IslandHidden.Remove(row.Id);
+                    host.SaveSettings();
+                    Refresh();
+                }));
+            }
             b.ContextMenu = menu;
             return b;
         }

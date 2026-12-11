@@ -10,7 +10,7 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/version-0.2.21-D97757?style=flat-square" alt="Version 0.2.21" />
+  <img src="https://img.shields.io/badge/version-0.2.22-D97757?style=flat-square" alt="Version 0.2.22" />
   <img src="https://img.shields.io/badge/Claude_Desktop-Plugin-1F1E1D?style=flat-square" alt="Claude Desktop Plugin" />
   <img src="https://img.shields.io/badge/platform-Windows_10_%2F_11-2A78D6?style=flat-square" alt="Windows 10 / 11" />
   <img src="https://img.shields.io/badge/UI-WPF_%2B_Composition-2E9E4F?style=flat-square" alt="WPF + Windows.UI.Composition" />
@@ -233,7 +233,7 @@ claude plugin update session-board@session-board
   - **时钟 +「停在 N 分钟前」**：超 1 分钟无新数据（无开着的 Claude 会话在更新，或读取会话列表出错），悬停查看具体原因；文字显隐时工具条自适应宽度
 - **卡片堆叠与展开**：点铃铛展开叠成一摞，再点收起；点卡片栈展开为最多 6 张的列表（超出折叠为「还有 N 个，打开完整窗口」），点击任意卡片直达该会话。
 - **卡片悬停操作**：
-  - 左上角 `×`：暂时移出浮窗，该会话状态再次变化时重新出现
+  - 左上角 `×`（提醒卡片上的也一样）：把该会话从浮窗移除，之后状态再变也不出卡片、不提醒，重启后仍然有效；在完整窗口右键该会话选「放回浮窗」恢复
   - 右侧 `☆ / ★`：关注或取消关注
   - 右侧 `↩`：打开会话去回复
   - 右侧 `■`：停止当前正在运行的一轮（仅运行中的会话可见）
@@ -245,7 +245,7 @@ claude plugin update session-board@session-board
   - 吸边后工具条与屏幕边之间的缝隙仍属于有效命中区，指针顶着屏幕边缘也不会误收；可沿边拖动，向屏幕内拉动超过 30px 或轻甩即可脱吸，拉不够自动弹回。
   - 右键菜单支持手动切换「吸到屏幕顶边 / 左边 / 右边」与「离开屏幕…边」，以及「退出会话看板」；首次打开默认吸在主屏顶边正中。
 - **智能提醒策略**：有会话进入「等你 / 出错 / 完成未读」时铃铛轻摇并滑落单张提醒卡，约 6 秒收回（悬停不收）；多条同时触发只提醒最紧急的一条（等你 > 出错 > 完成）；卡片区已展开时不重复弹窗；正在桌面端查看的会话完成后直接标为已读不打扰。
-- **混合 DPI 多屏与记忆**：形态、位置与筛选持久化至 `window.json`（物理像素位置 + DPI 无关尺寸，小屏高缩放时自动收缩至工作区内）；多块不同缩放比例的显示器之间拖动、甩动或修改系统缩放时，窗口实时按所在屏 DPI 重绘，保持抓点与中心不跳动。
+- **混合 DPI 多屏与记忆**：形态、位置、筛选与移除的会话持久化至 `window.json`（物理像素位置 + DPI 无关尺寸，小屏高缩放时自动收缩至工作区内）；多块不同缩放比例的显示器之间拖动、甩动或修改系统缩放时，窗口实时按所在屏 DPI 重绘，保持抓点与中心不跳动。
 
 ---
 
@@ -266,7 +266,7 @@ flowchart LR
         S["stars/{id}.json<br/>每个会话独立的关注状态"]
         PR["peers/{id}.json<br/>实时动态与回复首行"]
         RQ["requests-v2/{session}/{turn}.stop<br/>绑定轮次的停止指令"]
-        W["window.json<br/>形态 / 位置 / 筛选"]
+        W["window.json<br/>形态 / 位置 / 筛选 / 移除的会话"]
     end
 
     subgraph Win["Windows 独立窗口（单实例）"]

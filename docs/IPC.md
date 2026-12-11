@@ -11,7 +11,7 @@
 | `peers/<旧文件键>.json` | 对应会话的插件 | 最新活动、回复首行与轮次身份；30 秒内的记录才视为存活 |
 | `requests-v2/<session>/<turn>.stop` | 原生窗口 | 只由指定会话的指定轮次消费 |
 | `board.json`、`stars.json` | 旧版兼容输入 | 新版继续读取，但不再用它们发布新列表或新关注操作 |
-| `window.json` | 原生窗口 | 窗口位置、形态和筛选；与列表成功时间无关 |
+| `window.json` | 原生窗口 | 窗口位置、形态、筛选，以及从浮窗移除的会话 ID（`islandHidden`）；与列表成功时间无关 |
 
 `writer` 来自 `CLAUDE_CODE_SESSION_ID`，不是会话管理工具返回的会话 ID。请求目录中的 `session` 则来自 peer 的 `id`，必须与会话管理工具的 ID 一致。
 

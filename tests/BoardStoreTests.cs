@@ -27,6 +27,7 @@ namespace SessionBoard
                 LatestSnapshot(Path.Combine(root, "snapshots"));
                 StopContract(Path.Combine(root, "stop"), args[1]);
                 ParallelStars(Path.Combine(root, "parallel"));
+                HiddenSessionsSurviveRestart(Path.Combine(root, "hidden"));
                 Console.WriteLine("BoardStore: " + assertions + " assertions passed");
                 return 0;
             }
@@ -35,6 +36,19 @@ namespace SessionBoard
                 Console.Error.WriteLine(error);
                 return 1;
             }
+        }
+
+        static void HiddenSessionsSurviveRestart(string root)
+        {
+            Settings settings = Settings.Load(root);
+            Check(settings.IslandHidden.Count == 0, "没有 window.json 时不应有移除的会话");
+            settings.IslandHidden.Add("local_a");
+            settings.IslandHidden.Add("local_b");
+            settings.Save();
+            Check(Settings.Load(root).IslandHidden.SetEquals(new[] { "local_a", "local_b" }), "移除的会话必须保留到下次启动");
+            Write(root, "window.json", "{\"mode\":\"island\",\"pinned\":true}");
+            settings = Settings.Load(root);
+            Check(settings.Mode == "island" && settings.Pinned && settings.IslandHidden.Count == 0, "旧 window.json 没有移除记录时其他偏好照常读取");
         }
 
         static void Check(bool ok, string message)
