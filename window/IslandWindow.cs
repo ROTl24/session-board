@@ -15,147 +15,6 @@ namespace SessionBoard
     /// <summary>浮窗吸在哪条屏幕边上。</summary>
     enum DockEdge { None, Top, Left, Right }
 
-    /// <summary>
-    /// 一块悬浮玻璃：投影只画在形状外面（半透明的玻璃底下不能有阴影），上面依次是着色和描边、
-    /// 上半部的高光、内容。圆角可以随时改，胶囊变形时用。模糊层按这些块的位置、圆角和透明度画背景模糊。
-    /// </summary>
-    sealed class GlassBox : Grid
-    {
-        // 边缘往里一圈圈变淡的白光，像玻璃边缘的厚度把光折进来。每圈 1px，(内缩距离, 不透明度)。
-        static readonly double[] GlowInset = { 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5 };
-        static readonly double[] GlowLevel = { 0.55, 0.34, 0.21, 0.13, 0.07, 0.035, 0.015 };
-
-        readonly Grid shadowHost;
-        readonly Border caster;
-        readonly Border tint;
-        readonly Grid decor;
-        readonly Border sheen;
-        readonly Border line;
-        readonly Border rim;
-        readonly Border shade;
-        readonly Border[] glow = new Border[GlowInset.Length];
-        public readonly Border Content;
-        double radius;
-        bool clipContent;
-
-        public GlassBox(Palette p, double radius, Brush fill, DropShadowEffect shadow)
-        {
-            shadowHost = new Grid();
-            shadowHost.IsHitTestVisible = false;
-            caster = new Border();
-            caster.Background = Brushes.Black;
-            // 往里收 1.5px，裁掉形状后边缘不会留下一圈黑边。
-            caster.Margin = new Thickness(1.5);
-            // 玻璃块自己不对齐整像素时（变形中的胶囊），投影的位置照常对齐，和其他玻璃块的投影一样。
-            caster.UseLayoutRounding = true;
-            caster.Effect = shadow;
-            shadowHost.Children.Add(caster);
-            Children.Add(shadowHost);
-
-            tint = new Border();
-            tint.Background = fill;
-            Children.Add(tint);
-
-            // 玻璃块本身对齐整像素，边上这几层不对齐：亮边和一圈圈白光按小数像素的位置画，叠成平滑的渐变。
-            // 对齐了的话相邻两圈会凑到同一个像素上，中间空一行，看起来是一道道条纹。
-            decor = new Grid();
-            decor.UseLayoutRounding = false;
-            decor.IsHitTestVisible = false;
-            Children.Add(decor);
-
-            sheen = Layer(new Thickness(1));
-            sheen.Background = p.Sheen;
-
-            // 下沿里面一道暗边：玻璃底边把背后的光折走了。
-            shade = Layer(new Thickness(1.5));
-            shade.BorderBrush = p.GlassShade;
-            shade.BorderThickness = new Thickness(1.5);
-
-            for (int i = 0; i < glow.Length; i++)
-            {
-                Border ring = Layer(new Thickness(GlowInset[i]));
-                ring.BorderBrush = p.GlassGlow;
-                ring.BorderThickness = new Thickness(1);
-                ring.Opacity = GlowLevel[i] * p.GlassGlowLevel;
-                glow[i] = ring;
-            }
-
-            // 外面一圈细线勾出形状，里面紧贴一圈亮边：左上最亮，右下回光。
-            line = Layer(new Thickness(0));
-            line.BorderBrush = p.GlassLine;
-            line.BorderThickness = new Thickness(1);
-            rim = Layer(new Thickness(1));
-            rim.BorderBrush = p.IslandRim;
-            rim.BorderThickness = new Thickness(1.2);
-
-            Content = new Border();
-            Children.Add(Content);
-            SizeChanged += delegate { Reshape(); };
-            SetRadius(radius);
-        }
-
-        Border Layer(Thickness inset)
-        {
-            Border b = new Border();
-            b.Margin = inset;
-            b.IsHitTestVisible = false;
-            decor.Children.Add(b);
-            return b;
-        }
-
-        public double Radius
-        {
-            get { return radius; }
-            set { if (value != radius) SetRadius(value); }
-        }
-
-        /// <summary>投影深浅，0 到 1。叠起时前面的卡片投影要淡，不然后面那张露出的边会被压成一道灰条。</summary>
-        public double ShadowLevel
-        {
-            set { shadowHost.Opacity = Math.Max(0, Math.Min(1, value)); }
-        }
-
-        /// <summary>内容按圆角裁剪：胶囊变窄时，里面放不下的部分不露出去。</summary>
-        public bool ClipContent
-        {
-            set
-            {
-                clipContent = value;
-                Reshape();
-            }
-        }
-
-        void SetRadius(double r)
-        {
-            radius = r;
-            caster.CornerRadius = new CornerRadius(r);
-            tint.CornerRadius = new CornerRadius(r);
-            line.CornerRadius = new CornerRadius(r);
-            sheen.CornerRadius = Inset(r, 1);
-            rim.CornerRadius = Inset(r, 1);
-            shade.CornerRadius = Inset(r, 1.5);
-            for (int i = 0; i < glow.Length; i++) glow[i].CornerRadius = Inset(r, GlowInset[i]);
-            Reshape();
-        }
-
-        static CornerRadius Inset(double r, double by)
-        {
-            return new CornerRadius(Math.Max(0, r - by));
-        }
-
-        void Reshape()
-        {
-            double w = ActualWidth;
-            double h = ActualHeight;
-            if (w <= 0 || h <= 0) return;
-            double r = Math.Min(radius, Math.Min(w, h) / 2);
-            shadowHost.Clip = new CombinedGeometry(GeometryCombineMode.Exclude,
-                new RectangleGeometry(new Rect(-80, -80, w + 160, h + 160)),
-                new RectangleGeometry(new Rect(0, 0, w, h), r, r));
-            Content.Clip = clipContent ? new RectangleGeometry(new Rect(0, 0, w, h), r, r) : null;
-        }
-    }
-
     /// <summary>一行文字：内容变了时新的一行从下面淡入，旧的一行往上淡出，只动这一行。</summary>
     sealed class TextSwap : Grid
     {
@@ -252,7 +111,7 @@ namespace SessionBoard
             spinner = Ui.Spinner(p, true);
             spinner.Width = size;
             spinner.Height = size;
-            clock = Ui.StaleClock(p);
+            clock = Ui.StaleClock(p.Text3);
             clock.Width = size;
             clock.Height = size;
             foreach (FrameworkElement e in new[] { spark, spinner, clock })
@@ -291,7 +150,7 @@ namespace SessionBoard
         }
     }
 
-    /// <summary>橙色的数字角标。数字变大时弹一下。</summary>
+    /// <summary>数字角标：深底白字（深色界面里是浅底深字）。数字变大时弹一下。</summary>
     sealed class Badge : Border
     {
         readonly TextBlock number;
@@ -304,9 +163,9 @@ namespace SessionBoard
             Height = size;
             MinWidth = size;
             CornerRadius = new CornerRadius(size / 2);
-            Background = p.Clay;
+            Background = p.Badge;
             Padding = new Thickness(size * 0.28, 0, size * 0.28, 0);
-            number = Ui.Numeric("", size * 0.66, Brushes.White);
+            number = Ui.Numeric("", size * 0.68, p.BadgeText);
             number.FontWeight = FontWeights.Bold;
             number.HorizontalAlignment = HorizontalAlignment.Center;
             Child = number;
@@ -351,7 +210,7 @@ namespace SessionBoard
     /// </summary>
     sealed class SessionCard : Grid
     {
-        public const double Radius = 16;
+        public const double Radius = 14;
 
         public readonly string Id;
         public Row Row;
@@ -368,7 +227,7 @@ namespace SessionBoard
 
         readonly IslandView view;
         readonly Palette p;
-        readonly GlassBox glass;
+        readonly Sheet sheet;
         readonly Grid face;
         readonly Border statusHost;
         readonly TextBlock title;
@@ -387,7 +246,7 @@ namespace SessionBoard
         Group shownGroup = (Group)(-1);
         bool hovered;
 
-        public SessionCard(IslandView view, Palette p, Brush fill, Row row, long now)
+        public SessionCard(IslandView view, Palette p, Row row, long now)
         {
             this.view = view;
             this.p = p;
@@ -401,10 +260,10 @@ namespace SessionBoard
             RenderTransform = motion;
             RenderTransformOrigin = new Point(0.5, 1);
 
-            glass = new GlassBox(p, Radius, fill, view.FloatShadow());
-            glass.Content.Padding = new Thickness(12, 9, 9, 9);
+            sheet = new Sheet(Radius, p.Surface, p.SurfaceRing, view.FloatShadow(), p.FloatShadowInset);
+            sheet.Content.Padding = new Thickness(12, 10, 10, 10);
             face = new Grid();
-            face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+            face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
             face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
             face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             // 右端平时是时间，指针移上去换成按钮，宽度按按钮算：正在跑、能停止的会话多一个按钮。
@@ -454,9 +313,9 @@ namespace SessionBoard
             actions = buttons;
             right.Children.Add(buttons);
             face.Children.Add(right);
-            glass.Content.Child = face;
+            sheet.Content.Child = face;
 
-            open = Ui.Bare(glass);
+            open = Ui.Bare(sheet);
             Ui.Pressable(open);
             open.Click += (sender, e) =>
             {
@@ -508,7 +367,7 @@ namespace SessionBoard
                 Changed();
             });
             Face = new Spring(1, 0.3, 1.0, 0.004, v => face.Opacity = Math.Max(0, Math.Min(1, v)));
-            Lift = new Spring(1, 0.3, 1.0, 0.004, v => glass.ShadowLevel = v);
+            Lift = new Spring(1, 0.3, 1.0, 0.004, v => sheet.ShadowLevel = v);
             Y.Settled += RaiseRested;
             Scale.Settled += RaiseRested;
             Show.Settled += RaiseRested;
@@ -543,14 +402,14 @@ namespace SessionBoard
             disk.Width = 24;
             disk.Height = 24;
             disk.CornerRadius = new CornerRadius(12);
-            disk.Background = p.IslandTrack;
+            disk.Background = p.Chip;
             Border surface = new Border();
             surface.CornerRadius = new CornerRadius(12);
             surface.Child = glyph;
             disk.Child = surface;
             Button b = Ui.Bare(disk);
             b.ToolTip = tip;
-            Ui.Hover(b, surface, p.IslandHover, p.IslandHover, null);
+            Ui.Hover(b, surface, p.ToolHover, p.ToolPress);
             Ui.Pressable(b);
             return b;
         }
@@ -881,26 +740,18 @@ namespace SessionBoard
                 if (c != null && c.Leaving) order.Add(c);
             }
             int n = active.Count;
-            List<Rect> fronts = new List<Rect>();
-            List<double> frontScales = new List<double>();
             for (int k = 0; k < order.Count; k++)
             {
                 SessionCard c = order[k];
                 double h = c.DesiredSize.Height;
-                double top = c.Y.Value;
-                double s = Math.Max(0.01, c.Scale.Value);
                 // 排版位置固定在顶上，纵向位置交给位移变换：排版会对齐到整像素，
                 // 慢慢移的几个像素（指针停到卡片堆上时后面几张往下多露一点、每次移动快停下的那一段）会一格一格地跳。
                 // 停稳时的位置是排版量出来的卡片高度和固定间距相加，本身就对齐整像素。
                 c.Arrange(new Rect(0, 0, w, h));
-                c.Top = top;
+                c.Top = c.Y.Value;
                 int z = c.Leaving ? 0 : n - k + 1;
                 if (GetZIndex(c) != z) SetZIndex(c, z);
-                Rect seen = new Rect(w / 2 - w * s / 2, top + h - h * s, w * s, h * s);
-                c.Clip = c.Leaving ? null : Behind(fronts, frontScales, seen, s, w, h, top);
                 c.IsHitTestVisible = !c.Leaving && (spread || k <= Layers);
-                fronts.Add(seen);
-                frontScales.Add(s);
             }
 
             if (footer != null)
@@ -915,36 +766,10 @@ namespace SessionBoard
             return size;
         }
 
-        /// <summary>
-        /// 后面卡片的裁剪：去掉被前面卡片挡住的部分。玻璃是半透明的，不裁掉的话前面卡片里会透出后面卡片的轮廓。
-        /// 坐标换算到这张卡片自己的坐标系（缩放前，缩放原点在底边中点）。没有重叠时不裁剪。
-        /// </summary>
-        static Geometry Behind(List<Rect> fronts, List<double> frontScales, Rect seen, double s, double w, double h, double top)
-        {
-            GeometryGroup front = null;
-            for (int j = 0; j < fronts.Count; j++)
-            {
-                Rect r = fronts[j];
-                if (!r.IntersectsWith(seen) || r.Width < 1 || r.Height < 1) continue;
-                Rect overlap = Rect.Intersect(r, seen);
-                if (overlap.Width < 0.5 || overlap.Height < 0.5) continue;
-                if (front == null)
-                {
-                    front = new GeometryGroup();
-                    front.FillRule = FillRule.Nonzero;
-                }
-                double x = w / 2 + (r.X - w / 2) / s;
-                double y = h + (r.Y - top - h) / s;
-                double radius = SessionCard.Radius * frontScales[j] / s;
-                front.Children.Add(new RectangleGeometry(new Rect(x, y, r.Width / s, r.Height / s), radius, radius));
-            }
-            if (front == null) return null;
-            return new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(-80, -80, w + 160, h + 160)), front);
-        }
     }
 
     /// <summary>
-    /// 浮窗内容：上面是一条工具条（玻璃胶囊），下面是会话卡片。
+    /// 浮窗内容：上面是一条工具条（白色胶囊），下面是会话卡片。
     /// 平时只有工具条，铃铛上的角标是要你处理的会话数；点铃铛，卡片叠成一摞出现在工具条下面，铃铛变成收起箭头；
     /// 点这摞卡片展开成列表。吸在屏幕顶边或左右边上时，工具条平时缩成边上的一小块，指针移上去再展开；
     /// 吸在左右边上时小块是竖的，状态图标和待处理数上下排，展开的工具条和卡片靠那条边。
@@ -1000,11 +825,10 @@ namespace SessionBoard
         readonly IBoardHost host;
         readonly IslandWindow window;
         readonly Palette p;
-        readonly bool blurred;
         readonly StackPanel column;
         readonly Grid slot;
         readonly Grid body;
-        readonly GlassBox capsule;
+        readonly Sheet capsule;
         readonly TranslateTransform capsuleShift = new TranslateTransform();
         readonly Grid compactLayer;
         readonly Grid fullLayer;
@@ -1060,11 +884,10 @@ namespace SessionBoard
         string footerKey;
         string measuredStatus;
 
-        public IslandView(IBoardHost host, IslandWindow window, Palette palette, bool blurred, IslandView previous)
+        public IslandView(IBoardHost host, IslandWindow window, Palette palette, IslandView previous)
         {
             this.host = host;
             this.window = window;
-            this.blurred = blurred;
             p = palette;
             Width = ViewWidth;
             // 排版对齐到整像素：居中的图标、角标、胶囊不会落在半个像素上发虚。
@@ -1081,7 +904,7 @@ namespace SessionBoard
             column.Margin = new Thickness(SideMargin, TopMargin, SideMargin, BottomMargin);
             Children.Add(column);
 
-            // ── 工具条胶囊：完整的一条和吸边时的小块是同一块玻璃，宽度、圆角、位置连续变化。
+            // ── 工具条胶囊：完整的一条和吸边时的小块是同一块面板，宽度、圆角、位置连续变化。
             slot = new Grid();
             slot.Height = CapsuleHeight;
             column.Children.Add(slot);
@@ -1096,7 +919,7 @@ namespace SessionBoard
             // 胶囊的位置和大小每帧都在变，不让排版把它们取整到整像素：取整后变形慢下来的那一段，
             // 左右两边轮流一格一格地跳，居中的图标跟着左右晃。收起、展开两头的位置由 ShapeAt 对齐到整像素，中间是小数。
             // 里面两层内容各有固定的大小、在胶囊里居中，同样不取整；内容自己（fullRow、compactRow）照常对齐整像素。
-            capsule = new GlassBox(p, FullRadius, GlassFill, FloatShadow());
+            capsule = new Sheet(FullRadius, p.Surface, p.SurfaceRing, FloatShadow(), p.FloatShadowInset);
             capsule.UseLayoutRounding = false;
             capsule.HorizontalAlignment = HorizontalAlignment.Left;
             capsule.VerticalAlignment = VerticalAlignment.Top;
@@ -1112,7 +935,7 @@ namespace SessionBoard
             fullRow = full;
             full.UseLayoutRounding = true;
             full.Orientation = Orientation.Horizontal;
-            full.Margin = new Thickness(11, 0, ToolbarEnd, 0);
+            full.Margin = new Thickness(12, 0, ToolbarEnd, 0);
             full.VerticalAlignment = VerticalAlignment.Center;
             full.HorizontalAlignment = HorizontalAlignment.Center;
             // 左边是状态图标；数据停了时后面写停在什么时候。
@@ -1132,22 +955,21 @@ namespace SessionBoard
             Border divider = new Border();
             divider.Width = 1;
             divider.Height = 16;
-            divider.Opacity = 0.6;
-            divider.Background = p.IslandSep;
+            divider.Background = p.Separator;
             divider.Margin = new Thickness(0, 0, 3, 0);
             divider.VerticalAlignment = VerticalAlignment.Center;
             full.Children.Add(divider);
 
             Button fullButton = ToolButton("打开完整窗口", Ui.Glyph(24, 16,
-                Ui.Line(Ui.RoundRect(3.5, 4.5, 17, 15, 3.5), p.Text, 1.7),
-                Ui.Line("M7.5 9h9M7.5 12.5h9M7.5 16h5", p.Text, 1.7)), null);
+                Ui.Line(Ui.RoundRect(3.5, 4.5, 17, 15, 3.5), p.Text2, 1.7),
+                Ui.Line("M7.5 9h9M7.5 12.5h9M7.5 16h5", p.Text2, 1.7)), null);
             fullButton.Click += delegate { host.ShowFull(); };
             full.Children.Add(fullButton);
 
             starPressed = new Border();
-            starPressed.CornerRadius = new CornerRadius(15);
-            starPressed.Background = p.IslandTrack;
-            starGlyph = Ui.Line(Ui.StarTool, p.Text, 1.3);
+            starPressed.CornerRadius = new CornerRadius(ToolHeight / 2);
+            starPressed.Background = Theme.Solid(p.ToolPress);
+            starGlyph = Ui.Line(Ui.StarTool, p.Text2, 1.3);
             Button starButton = ToolButton("只看关注", Ui.Glyph(16, 16, starGlyph), starPressed);
             starButton.Click += delegate
             {
@@ -1159,14 +981,14 @@ namespace SessionBoard
             full.Children.Add(starButton);
 
             Grid bellGlyphs = new Grid();
-            bell = Ui.Glyph(24, 17, Ui.Line(BellPath, p.Text, 1.8), Ui.Line(BellClapper, p.Text, 1.8));
+            bell = Ui.Glyph(24, 17, Ui.Line(BellPath, p.Text2, 1.8), Ui.Line(BellClapper, p.Text2, 1.8));
             TransformGroup bellTransform = new TransformGroup();
             bellTransform.Children.Add(bellScale);
             bellTransform.Children.Add(bellSwing);
             bell.RenderTransform = bellTransform;
             bell.RenderTransformOrigin = new Point(0.5, 0.12);
             bellGlyphs.Children.Add(bell);
-            chevron = Ui.Glyph(24, 14, Ui.Line(ChevronUp, p.Text, 2.2));
+            chevron = Ui.Glyph(24, 14, Ui.Line(ChevronUp, p.Text2, 2.2));
             chevron.RenderTransform = chevronScale;
             chevron.RenderTransformOrigin = new Point(0.5, 0.5);
             bellGlyphs.Children.Add(chevron);
@@ -1221,6 +1043,8 @@ namespace SessionBoard
             compactIndicator = new Indicator(p, 14);
             compactRow.Children.Add(compactIndicator);
             compactBadge = new Badge(p, 14);
+            // 竖排时不跟着状态图标拉宽，一位数还是圆的。
+            compactBadge.HorizontalAlignment = HorizontalAlignment.Center;
             compactBadge.Margin = new Thickness(CompactGapTop, 0, 0, 0);
             compactRow.Children.Add(compactBadge);
             compactLayer.Children.Add(compactRow);
@@ -1348,16 +1172,6 @@ namespace SessionBoard
         bool StarredOnly
         {
             get { return host.Settings.IslandStarred; }
-        }
-
-        Brush GlassFill
-        {
-            get { return blurred ? p.Glass : p.SolidGlass; }
-        }
-
-        Brush GlassSoftFill
-        {
-            get { return blurred ? p.GlassSoft : p.SolidGlassSoft; }
         }
 
         bool Animating
@@ -1622,7 +1436,7 @@ namespace SessionBoard
             if (alertCard != null && alertCard.Id == row.Id) alertCard.Update(row, now, animate);
             else
             {
-                alertCard = new SessionCard(this, p, GlassFill, row, now);
+                alertCard = new SessionCard(this, p, row, now);
                 alertSlot.Children.Clear();
                 alertSlot.Children.Add(alertCard);
                 // 换成另一张时从头落一次。
@@ -1874,7 +1688,7 @@ namespace SessionBoard
                 FitToolbar(animate);
             }
             if (compactBadge.Set(attention, animate)) FitCompact();
-            starGlyph.Stroke = StarredOnly ? p.Star : p.Text;
+            starGlyph.Stroke = StarredOnly ? p.Star : p.Text2;
             starGlyph.Fill = StarredOnly ? p.Star : null;
             starPressed.Visibility = StarredOnly ? Visibility.Visible : Visibility.Hidden;
 
@@ -1948,7 +1762,7 @@ namespace SessionBoard
                 if (cards.TryGetValue(r.Id, out card)) card.Update(r, now, animate);
                 else
                 {
-                    card = new SessionCard(this, p, GlassFill, r, now);
+                    card = new SessionCard(this, p, r, now);
                     cards[r.Id] = card;
                 }
                 list.Add(card);
@@ -2057,76 +1871,6 @@ namespace SessionBoard
             bellSwing.Angle = RingAngles[i] + (RingAngles[i + 1] - RingAngles[i]) * ease;
         }
 
-        // ───────────────────────── 玻璃 ─────────────────────────
-
-        /// <summary>各块玻璃相对 root 的位置、圆角，和模糊层在那里该画多浓（玻璃本身的不透明度乘配色的 BackdropMix）；看不见的不算。</summary>
-        public List<GlassShape> GlassShapes(Visual root)
-        {
-            List<GlassShape> list = new List<GlassShape>();
-            Collect(this, root, list);
-            for (int i = 0; i < list.Count; i++)
-            {
-                GlassShape s = list[i];
-                s.Opacity *= p.BackdropMix;
-                list[i] = s;
-            }
-            return list;
-        }
-
-        static void Collect(DependencyObject d, Visual root, List<GlassShape> list)
-        {
-            UIElement u = d as UIElement;
-            if (u != null && (u.Visibility != Visibility.Visible || u.Opacity < 0.01)) return;
-            GlassBox glass = d as GlassBox;
-            if (glass != null)
-            {
-                AddShape(glass, root, list);
-                return;
-            }
-            int count = VisualTreeHelper.GetChildrenCount(d);
-            for (int i = 0; i < count; i++) Collect(VisualTreeHelper.GetChild(d, i), root, list);
-        }
-
-        static void AddShape(GlassBox e, Visual root, List<GlassShape> list)
-        {
-            if (e.ActualWidth < 1 || e.ActualHeight < 1) return;
-            double opacity;
-            if (!Shown(e, root, out opacity) || opacity < 0.01) return;
-            Rect r;
-            try
-            {
-                r = e.TransformToAncestor(root).TransformBounds(new Rect(0, 0, e.ActualWidth, e.ActualHeight));
-            }
-            catch (InvalidOperationException)
-            {
-                return;
-            }
-            GlassShape shape = new GlassShape();
-            shape.Bounds = r;
-            shape.Radius = Math.Min(e.Radius, Math.Min(e.ActualWidth, e.ActualHeight) / 2) * r.Width / e.ActualWidth;
-            shape.Opacity = Math.Min(1, opacity);
-            list.Add(shape);
-        }
-
-        /// <summary>从元素一直往上到 root 都可见时为 true，并算出沿途不透明度的乘积。</summary>
-        static bool Shown(DependencyObject element, Visual root, out double opacity)
-        {
-            opacity = 1;
-            DependencyObject d = element;
-            while (d != null)
-            {
-                UIElement u = d as UIElement;
-                if (u != null)
-                {
-                    if (u.Visibility != Visibility.Visible) return false;
-                    opacity *= u.Opacity;
-                }
-                if (d == root) return true;
-                d = VisualTreeHelper.GetParent(d);
-            }
-            return false;
-        }
-
         // ───────────────────────── 小部件 ─────────────────────────
 
         /// <summary>卡片第二行：在等你、出错时写状态；运行中写正在做什么；完成了写回复的第一行。</summary>
@@ -2138,16 +1882,16 @@ namespace SessionBoard
             {
                 case Group.Waiting:
                     brush = Theme.Solid(p.WaitingText);
-                    weight = FontWeights.SemiBold;
+                    weight = FontWeights.Medium;
                     return "等你回复";
                 case Group.Failed:
                     brush = Theme.Solid(p.FailedText);
-                    weight = FontWeights.SemiBold;
+                    weight = FontWeights.Medium;
                     return "出错了";
                 case Group.Done:
                     if (row.Answer.Length > 0) return row.Answer;
                     brush = Theme.Solid(p.DoneText);
-                    weight = FontWeights.SemiBold;
+                    weight = FontWeights.Medium;
                     return "已完成";
                 case Group.Running:
                     if (row.Stopping) return "正在停止…";
@@ -2159,12 +1903,12 @@ namespace SessionBoard
 
         public DropShadowEffect FloatShadow()
         {
-            return Ui.Shadow(p.Shadow, p.ShadowOpacity, 26, 8);
+            return Ui.Shadow(p.Shadow, p.FloatShadowOpacity, p.FloatShadowBlur, p.FloatShadowDepth);
         }
 
         DropShadowEffect SoftShadow()
         {
-            return Ui.Shadow(p.Shadow, p.ShadowOpacity * 0.55, 16, 5);
+            return Ui.Shadow(p.Shadow, p.FloatShadowOpacity * 0.6, p.FloatShadowBlur * 0.7, p.FloatShadowDepth * 0.6);
         }
 
         public Button DismissBadge(string tip)
@@ -2173,9 +1917,11 @@ namespace SessionBoard
             surface.Width = 20;
             surface.Height = 20;
             surface.CornerRadius = new CornerRadius(10);
-            surface.Background = p.Badge;
-            surface.Effect = Ui.Shadow(p.Shadow, p.Dark ? 0.45 : 0.18, 6, 2);
-            surface.Child = Ui.Glyph(24, 7, Ui.Line(Ui.Cross, p.Text2, 3.6));
+            surface.Background = p.Surface;
+            surface.BorderBrush = p.SurfaceRing;
+            surface.BorderThickness = new Thickness(1);
+            surface.Effect = Ui.Shadow(p.Shadow, p.Dark ? 0.5 : 0.12, 6, 2);
+            surface.Child = Ui.Glyph(24, 8, Ui.Line(Ui.Cross, p.Text2, 3.4));
             Button b = Ui.Bare(surface);
             b.ToolTip = tip;
             b.HorizontalAlignment = HorizontalAlignment.Left;
@@ -2198,21 +1944,21 @@ namespace SessionBoard
             Button b = Ui.Bare(surface);
             b.ToolTip = tip;
             b.Margin = new Thickness(0, 0, ToolGap, 0);
-            Ui.Hover(b, surface, p.IslandHover, p.IslandHover, null);
+            Ui.Hover(b, surface, p.ToolHover, p.ToolPress);
             Ui.Pressable(b);
             return b;
         }
 
         UIElement QuietCard(string text, bool stale)
         {
-            GlassBox card = new GlassBox(p, SessionCard.Radius, GlassFill, FloatShadow());
-            card.Content.Padding = new Thickness(12, 11, 12, 11);
+            Sheet card = new Sheet(SessionCard.Radius, p.Surface, p.SurfaceRing, FloatShadow(), p.FloatShadowInset);
+            card.Content.Padding = new Thickness(12, 10, 12, 10);
             Grid row = new Grid();
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            FrameworkElement icon = stale ? Ui.StaleClock(p) : Ui.Status(Group.Done, p, true);
+            FrameworkElement icon = stale ? Ui.StaleClock(Theme.Solid(p.Waiting)) : Ui.Status(Group.Done, p, true);
             icon.VerticalAlignment = VerticalAlignment.Top;
-            icon.Margin = new Thickness(0, 1, 0, 0);
+            icon.Margin = new Thickness(0, 2, 0, 0);
             row.Children.Add(icon);
             // 过期原因可能很长（带着读失败的报错），换行显示。
             TextBlock label = Ui.Text(text, stale ? 12.5 : 13, p.Text, stale ? FontWeights.Normal : FontWeights.SemiBold);
@@ -2227,7 +1973,7 @@ namespace SessionBoard
 
         UIElement MorePill(int count)
         {
-            GlassBox pill = new GlassBox(p, 12, GlassSoftFill, SoftShadow());
+            Sheet pill = new Sheet(12, p.Surface, p.SurfaceRing, SoftShadow(), p.FloatShadowInset * 0.6);
             Border surface = new Border();
             surface.CornerRadius = new CornerRadius(11);
             surface.Height = 24;
@@ -2236,7 +1982,7 @@ namespace SessionBoard
             pill.Content.Child = surface;
             Button b = Ui.Bare(pill);
             b.HorizontalAlignment = HorizontalAlignment.Center;
-            Ui.Hover(b, surface, p.IslandHover, p.IslandHover, null);
+            Ui.Hover(b, surface, p.ToolHover, p.ToolPress);
             Ui.Pressable(b);
             b.Click += delegate { host.ShowFull(); };
             return b;
@@ -2323,7 +2069,6 @@ namespace SessionBoard
 
     /// <summary>
     /// 浮窗：始终置顶的透明分层窗口，宽度固定，高度随内容变化，顶边位置不动。
-    /// 背后有一个模糊层窗口（浮窗归它所有，所以总在它上面），两者一起移动。
     /// 拖动时窗口紧跟指针；松手时按指针的速度往前滑一段再停（甩出去），停的地方收进屏幕。
     /// 工具条停在屏幕顶边或左右边附近（包括甩到那里）就吸在那条边上，吸顶边时靠近中间就吸到正中。
     /// 吸着时沿着边拖动；往屏幕里拉先带着阻力跟一点，拉开一段或往里甩就离开那条边。
@@ -2360,8 +2105,6 @@ namespace SessionBoard
         readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         readonly List<Trace> trace = new List<Trace>();
         IslandView view;
-        IGlassPlate plate;
-        bool plateFailed;
         DockEdge dock;
         /// <summary>
         /// 浮窗本来停的纵坐标（物理像素）。卡片区展开、提醒落下时看得见的内容变高，下面出了工作区就往上挪；
@@ -2422,31 +2165,15 @@ namespace SessionBoard
             {
                 Native.MakeToolWindow(this);
                 SpinLayers.Attach(this, Handle, host.Note);
-                // 模糊层跟着浮窗窗口真实的位置和大小走。WPF 的 SizeChanged 在布局时就触发，
-                // 那时窗口还是旧尺寸，跟着它会落后一步。
-                HwndSource.FromHwnd(Handle).AddHook(FollowWindow);
+                HwndSource.FromHwnd(Handle).AddHook(OnMessage);
                 MoveNow(start.X, start.Y);
                 // 吸边的位置按浮窗所在显示器的工作区算。
                 if (dock != DockEdge.None) Dock(false);
             };
-            // IsVisibleChanged 在 Show() 建窗口的中途就触发，这时窗口还没定下大小；
-            // 此刻去显示模糊层（浮窗的所有者）会让系统把半成品的浮窗压成模糊层的尺寸。显示等这次 Show 做完，隐藏立刻跟上。
-            IsVisibleChanged += delegate
-            {
-                if (IsVisible) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(ShowPlate));
-                else ShowPlate();
-            };
-            SizeChanged += delegate
-            {
-                SyncGlass();
-                // 等这次排版和窗口改完大小再看下面有没有出屏幕。
-                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(FitOnScreen));
-            };
-            // 模糊层只在排版之后同步：动画改了玻璃块的位置或透明度时让这一帧排一次版，
-            // 一帧里不管动了多少个弹簧，模糊层都只按排好的结果同步一次。
+            // 等这次排版和窗口改完大小再看下面有没有出屏幕。
+            SizeChanged += delegate { Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(FitOnScreen)); };
             LayoutUpdated += delegate
             {
-                SyncGlass();
                 // 打开、收起卡片区，落下、收回提醒都不改窗口大小（见 IslandView），看得见的内容变了也要看看下面出没出屏幕。
                 double bottom = view != null ? view.ContentBottom : 0;
                 if (bottom == contentBottom) return;
@@ -2463,11 +2190,6 @@ namespace SessionBoard
             ApplyTheme();
         }
 
-        bool GlassOn
-        {
-            get { return plate != null && Theme.Transparency; }
-        }
-
         IntPtr Handle
         {
             get { return new WindowInteropHelper(this).Handle; }
@@ -2482,36 +2204,13 @@ namespace SessionBoard
             }
         }
 
-        IntPtr Follower
-        {
-            get { return plate != null && plate.Window.IsVisible ? plate.Handle : IntPtr.Zero; }
-        }
-
         public void ApplyTheme()
         {
-            if (Theme.Transparency && plate == null && !plateFailed)
-            {
-                string error;
-                plate = GlassPlates.TryCreate(out error);
-                if (plate == null)
-                {
-                    plateFailed = true;
-                    host.Note("浮窗的背景模糊不可用，改用不透明玻璃：" + error);
-                }
-                else
-                {
-                    // 浮窗归模糊层所有，才能保证一直叠在它上面。设所有者只要求模糊层已有窗口句柄；
-                    // 什么时候显示由 ShowPlate 跟着浮窗决定。
-                    Owner = plate.Window;
-                    HwndSource.FromHwnd(plate.Handle).AddHook(PlateDpi);
-                }
-            }
             IslandView previous = view;
-            view = new IslandView(host, this, Theme.Current, GlassOn, previous);
+            view = new IslandView(host, this, Theme.Current, previous);
             if (previous == null) view.SetDocked(dock, true);
             Content = view;
             view.Refresh();
-            ShowPlate();
         }
 
         public void Refresh()
@@ -2535,33 +2234,9 @@ namespace SessionBoard
             host.SaveSettings();
         }
 
-        void ShowPlate()
+        IntPtr OnMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (plate == null) return;
-            if (IsVisible && Theme.Transparency)
-            {
-                if (!plate.Window.IsVisible) plate.Window.Show();
-                FollowPlate();
-                SyncGlass();
-            }
-            else if (plate.Window.IsVisible)
-            {
-                plate.Window.Hide();
-            }
-        }
-
-        IntPtr FollowWindow(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
-        {
-            const int WmWindowPosChanged = 0x0047;
-            if (msg == WmWindowPosChanged) FollowPlate();
-            else if (msg == WmDpiChanged) Rescale(wParam, lParam);
-            return IntPtr.Zero;
-        }
-
-        /// <summary>模糊层到了缩放比例不同的显示器上：不按系统建议的大小改，和浮窗保持一样的位置和大小。</summary>
-        IntPtr PlateDpi(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
-        {
-            if (msg == WmDpiChanged && Handle != IntPtr.Zero) Native.WriteRect(lParam, Native.WindowRect(Handle));
+            if (msg == WmDpiChanged) Rescale(wParam, lParam);
             return IntPtr.Zero;
         }
 
@@ -2630,25 +2305,11 @@ namespace SessionBoard
             MoveTo(free.X, free.Y, false);
         }
 
-        void FollowPlate()
-        {
-            if (plate == null || !plate.Window.IsVisible || Handle == IntPtr.Zero) return;
-            Native.MatchBounds(plate.Handle, Handle);
-        }
-
-        void SyncGlass()
-        {
-            if (!GlassOn || !IsVisible || view == null) return;
-            PresentationSource source = PresentationSource.FromVisual(this);
-            if (source == null || source.CompositionTarget == null) return;
-            plate.Update(view.GlassShapes(this), source.CompositionTarget.TransformToDevice.M11);
-        }
-
         // ───────────────────────── 移动与吸边 ─────────────────────────
 
         void MoveNow(double x, double y)
         {
-            Native.MoveTogether(Handle, Follower, (int)Math.Round(x), (int)Math.Round(y));
+            Native.MoveWindow(Handle, (int)Math.Round(x), (int)Math.Round(y));
         }
 
         void MoveTo(double x, double y, bool animate)

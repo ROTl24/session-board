@@ -71,7 +71,7 @@ namespace SessionBoard
         {
             Row row = Session("island", Group.Running);
             FakeHost host = new FakeHost(row);
-            IslandView view = new IslandView(host, null, Theme.Current, false, null);
+            IslandView view = new IslandView(host, null, Theme.Current, null);
             view.Open();
             Button card = FindButton(view, row.Project);
             Button star = FindButton(card, "关注");
@@ -95,7 +95,7 @@ namespace SessionBoard
             Row second = Session("stack-second", Group.Running);
             first.LastActivityAt = second.LastActivityAt + 1;
             FakeHost host = new FakeHost(first, second);
-            IslandView view = new IslandView(host, null, Theme.Current, false, null);
+            IslandView view = new IslandView(host, null, Theme.Current, null);
             view.Open();
             Tray tray = Descendants(view).OfType<Tray>().Single();
             Button card = FindButton(view, first.Project);
@@ -123,7 +123,7 @@ namespace SessionBoard
             Row other = Session("other", Group.Running);
             FakeHost host = new FakeHost(row, other);
             List<Row> rows = host.Store.Snapshot.Rows;
-            IslandView view = new IslandView(host, null, Theme.Current, false, null);
+            IslandView view = new IslandView(host, null, Theme.Current, null);
 
             row.Group = Group.Done;
             view.Refresh();
@@ -152,7 +152,7 @@ namespace SessionBoard
             view.Refresh();
             Check(AlertCard(view) == null && !InTray(view, row), "切换只看关注再切回来，仍然不出现");
 
-            view = new IslandView(host, null, Theme.Current, false, null);
+            view = new IslandView(host, null, Theme.Current, null);
             Check(!InTray(view, row), "重建浮窗后仍然不出现");
 
             other.Group = Group.Done;

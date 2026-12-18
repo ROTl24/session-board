@@ -5,7 +5,7 @@
   [double]$Scale = 1.5
 )
 # 用模拟数据（data.js）把完整窗口和浮窗的各个状态离屏渲染成 PNG，再拼成 README 用的图。
-# 渲染走窗口程序自己的 --render：画的是真实界面，背后的壁纸和模糊层是模拟的。需要 Node.js。
+# 渲染走窗口程序自己的 --render：画的是真实界面，背后是一块和设计稿一样的纯色桌面。需要 Node.js。
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 $work = New-DemoWork
@@ -39,7 +39,7 @@ public static class DemoPlate
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.CompositingQuality = CompositingQuality.HighQuality;
             g.Clear(Color.Transparent);
-            Color rim = dark ? Color.FromArgb(46, 255, 255, 255) : Color.FromArgb(30, 31, 30, 29);
+            Color rim = dark ? Color.FromArgb(36, 255, 255, 255) : Color.FromArgb(22, 0, 0, 0);
             for (int i = 0; i < files.Length; i++)
             {
                 RectangleF to = new RectangleF((float)(spots[2 * i] * scale), (float)(spots[2 * i + 1] * scale),

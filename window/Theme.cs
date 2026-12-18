@@ -6,41 +6,47 @@ using Microsoft.Win32;
 namespace SessionBoard
 {
     /// <summary>
-    /// 一套配色，数值来自设计稿 v4。浮窗玻璃有两套：背后有系统模糊时用半透明的 Glass，
-    /// 系统关掉了透明效果（或模糊不可用）时用接近不透明的 SolidGlass。
+    /// 一套配色，数值来自 Clean 风格设计稿：中性灰白的实色底，卡片靠一圈细描边和很浅的投影分出层次，
+    /// 颜色只用在状态上。
     /// </summary>
     sealed class Palette
     {
         public bool Dark;
 
         public Brush Text, Text2, Text3;
-        public Brush WindowTint, WindowSolid;
-        public Brush Card, Rim, Separator;
-        public Color RowHover, RowHoverHi, RowPress;
-        public Brush SegTrack, SegThumb;
-        public Color SegThumbShadow;
+        /// <summary>完整窗口：窗口底色、每组会话的托盘、托盘里一行一张的卡片和它的描边。</summary>
+        public Brush Window, Lane, Card, CardRing;
+        /// <summary>浮窗的工具条和卡片：底色和描边。</summary>
+        public Brush Surface, SurfaceRing;
+        /// <summary>数量标签、浮窗卡片上操作按钮的底。</summary>
+        public Brush Chip;
+        public Brush Separator;
+        /// <summary>卡片行悬停、按下时叠上去的颜色。</summary>
+        public Color RowHover, RowPress;
+        /// <summary>工具按钮悬停、按下时的底。</summary>
+        public Color ToolHover, ToolPress;
+        public Brush SegTrack, SegThumb, SegThumbRing;
         public Brush Clay, Star;
         public Color Focus, CloseHover;
 
-        public Color Waiting, Failed, Done, Idle, Running, RunningTrack, Halo;
+        public Color Waiting, Failed, Done, Idle, Running, RunningTrack;
+        public Color WaitingText, FailedText, DoneText;
+        /// <summary>数据过期提示条的底色和描边。</summary>
+        public Brush WarnBg, WarnRing;
+        /// <summary>铃铛上的待处理数：深底白字（深色界面里反过来）。</summary>
+        public Brush Badge, BadgeText;
 
         public Color ThumbScroll, ThumbHover, ThumbDrag;
-        public Brush Lane;
+        public Brush ScrollLane;
 
-        public Brush Glass, GlassSoft, SolidGlass, SolidGlassSoft, Sheen;
         /// <summary>
-        /// 系统给的背景模糊程度是固定的，而且很重，背后的字完全糊掉。模糊层只以这个不透明度画出来，
-        /// 剩下的让清晰的桌面直接透过来，再叠上 Glass 的着色，就是一块薄玻璃。
+        /// 浮窗工具条和卡片的投影：浓淡、模糊半径、往下偏多少，以及投影源比形状往里收多少。
+        /// 往里收的这一截对应 CSS 的负扩散：投影集中在下沿，上沿和两侧几乎看不到。
         /// </summary>
-        public double BackdropMix;
-        public Brush IslandRim, Badge, IslandSep, IslandTrack, AlertRing;
-        /// <summary>液态玻璃的边：外圈细线、往里渐淡的白光（乘 GlassGlowLevel）、下沿里面的暗边。</summary>
-        public Brush GlassLine, GlassGlow, GlassShade;
-        public double GlassGlowLevel;
-        public Color IslandHover;
-        public Color WaitingText, FailedText, DoneText;
-        public Color Shadow, Glow;
-        public double ShadowOpacity, GlowOpacity;
+        public Color Shadow;
+        public double FloatShadowOpacity, FloatShadowBlur, FloatShadowDepth, FloatShadowInset;
+        /// <summary>完整窗口里卡片底下那道很浅的投影。</summary>
+        public double CardShadowOpacity;
 
         public Brush MenuBackground, MenuBorder;
         public Color MenuHover;
@@ -56,16 +62,6 @@ namespace SessionBoard
                 default: return Idle;
             }
         }
-
-        public Color StatusTextColor(Group g)
-        {
-            switch (g)
-            {
-                case Group.Waiting: return WaitingText;
-                case Group.Failed: return FailedText;
-                default: return DoneText;
-            }
-        }
     }
 
     static class Theme
@@ -73,9 +69,6 @@ namespace SessionBoard
         static bool? forced;
 
         public static Palette Current { get; private set; }
-
-        /// <summary>系统“透明效果”开关。关掉时浮窗不用模糊玻璃。</summary>
-        public static bool Transparency { get; private set; }
 
         public static event EventHandler Changed;
 
@@ -89,7 +82,6 @@ namespace SessionBoard
         {
             forced = forceDark;
             Current = For(forced ?? SystemDark());
-            Transparency = SystemTransparency();
             SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
         }
 
@@ -100,10 +92,8 @@ namespace SessionBoard
             app.Dispatcher.BeginInvoke(new Action(delegate
             {
                 bool dark = forced ?? SystemDark();
-                bool transparency = SystemTransparency();
-                if (dark == Current.Dark && transparency == Transparency) return;
-                if (dark != Current.Dark) Current = For(dark);
-                Transparency = transparency;
+                if (dark == Current.Dark) return;
+                Current = For(dark);
                 EventHandler handler = Changed;
                 if (handler != null) handler(null, EventArgs.Empty);
             }));
@@ -111,26 +101,16 @@ namespace SessionBoard
 
         public static bool SystemDark()
         {
-            return PersonalizeFlag("AppsUseLightTheme", 1) == 0;
-        }
-
-        static bool SystemTransparency()
-        {
-            return PersonalizeFlag("EnableTransparency", 1) != 0;
-        }
-
-        static int PersonalizeFlag(string name, int fallback)
-        {
             try
             {
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
                 {
-                    object value = key == null ? null : key.GetValue(name);
-                    if (value is int) return (int)value;
+                    object value = key == null ? null : key.GetValue("AppsUseLightTheme");
+                    if (value is int) return (int)value == 0;
                 }
             }
             catch (Exception) { }
-            return fallback;
+            return false;
         }
 
         public static Color Hex(string hex)
@@ -155,53 +135,6 @@ namespace SessionBoard
             return Color.FromArgb(0, c.R, c.G, c.B);
         }
 
-        /// <summary>CSS linear-gradient(160deg, …) 的白色描边：左上亮、右下回光。</summary>
-        static Brush RimBrush(double a0, double a1, double a2, double a3, double s1, double s2)
-        {
-            LinearGradientBrush brush = new LinearGradientBrush();
-            brush.StartPoint = new Point(0.33, 0.03);
-            brush.EndPoint = new Point(0.67, 0.97);
-            brush.GradientStops.Add(new GradientStop(Rgba(255, 255, 255, a0), 0));
-            brush.GradientStops.Add(new GradientStop(Rgba(255, 255, 255, a1), s1));
-            brush.GradientStops.Add(new GradientStop(Rgba(255, 255, 255, a2), s2));
-            brush.GradientStops.Add(new GradientStop(Rgba(255, 255, 255, a3), 1));
-            brush.Freeze();
-            return brush;
-        }
-
-        static Brush Vertical(Color top, Color bottom)
-        {
-            LinearGradientBrush brush = new LinearGradientBrush(top, bottom, 90);
-            brush.Freeze();
-            return brush;
-        }
-
-        /// <summary>只在下半部出现的颜色：上半透明，往下沿渐深。</summary>
-        static Brush Shade(Color clear, Color deep)
-        {
-            LinearGradientBrush brush = new LinearGradientBrush();
-            brush.StartPoint = new Point(0.5, 0);
-            brush.EndPoint = new Point(0.5, 1);
-            brush.GradientStops.Add(new GradientStop(clear, 0));
-            brush.GradientStops.Add(new GradientStop(clear, 0.5));
-            brush.GradientStops.Add(new GradientStop(deep, 1));
-            brush.Freeze();
-            return brush;
-        }
-
-        /// <summary>玻璃上半部的一层白色高光，往下渐隐，让平面看起来有弧度。</summary>
-        static Brush SheenBrush(double alpha)
-        {
-            LinearGradientBrush brush = new LinearGradientBrush();
-            brush.StartPoint = new Point(0.5, 0);
-            brush.EndPoint = new Point(0.5, 1);
-            brush.GradientStops.Add(new GradientStop(Rgba(255, 255, 255, alpha), 0));
-            brush.GradientStops.Add(new GradientStop(Rgba(255, 255, 255, alpha * 0.35), 0.45));
-            brush.GradientStops.Add(new GradientStop(Rgba(255, 255, 255, 0), 1));
-            brush.Freeze();
-            return brush;
-        }
-
         public static Palette For(bool dark)
         {
             return dark ? DarkPalette() : LightPalette();
@@ -211,67 +144,58 @@ namespace SessionBoard
         {
             Palette p = new Palette();
             p.Dark = false;
-            p.Text = Solid(Hex("#141413"));
-            p.Text2 = Solid(Hex("#5E5D59"));
-            p.Text3 = Solid(Hex("#73726C"));
-            // 系统亚克力自带模糊和底色，这里只叠一层暖色，让它接近设计稿的象牙白。
-            p.WindowTint = Vertical(Rgba(250, 249, 245, 0.50), Rgba(250, 249, 245, 0.32));
-            p.WindowSolid = Solid(Hex("#F4F2EC"));
-            p.Card = Solid(Rgba(255, 255, 255, 0.45));
-            p.Rim = RimBrush(0.95, 0.40, 0.14, 0.60, 0.30, 0.62);
-            p.Separator = Solid(Rgba(31, 30, 29, 0.08));
-            p.RowHover = Rgba(255, 255, 255, 0.55);
-            p.RowHoverHi = Rgba(255, 255, 255, 0.80);
-            p.RowPress = Rgba(20, 20, 19, 0.06);
-            p.SegTrack = Solid(Rgba(120, 110, 95, 0.10));
-            p.SegThumb = Solid(Rgba(255, 255, 255, 0.92));
-            p.SegThumbShadow = Rgba(31, 30, 29, 1);
+            p.Text = Solid(Hex("#1C1C1F"));
+            p.Text2 = Solid(Hex("#5B5B63"));
+            p.Text3 = Solid(Hex("#8B8B93"));
+            p.Window = Solid(Hex("#FBFBFB"));
+            p.Lane = Solid(Hex("#F2F2F3"));
+            p.Card = Solid(Hex("#FFFFFF"));
+            p.CardRing = Solid(Hex("#E6E6E9"));
+            p.Surface = Solid(Hex("#FFFFFF"));
+            p.SurfaceRing = Solid(Rgba(0, 0, 0, 0.08));
+            p.Chip = Solid(Rgba(0, 0, 0, 0.05));
+            p.Separator = Solid(Rgba(0, 0, 0, 0.10));
+            p.RowHover = Rgba(0, 0, 0, 0.022);
+            p.RowPress = Rgba(0, 0, 0, 0.05);
+            p.ToolHover = Rgba(0, 0, 0, 0.05);
+            p.ToolPress = Rgba(0, 0, 0, 0.08);
+            p.SegTrack = Solid(Hex("#EEEEF0"));
+            p.SegThumb = Solid(Hex("#FFFFFF"));
+            p.SegThumbRing = Solid(Rgba(0, 0, 0, 0.05));
             p.Clay = Solid(Hex("#D97757"));
-            p.Star = Solid(Hex("#C66A47"));
-            p.Focus = Hex("#B85A3A");
+            p.Star = Solid(Hex("#F0A020"));
+            p.Focus = Hex("#2F6FEB");
             p.CloseHover = Hex("#C42B1C");
 
-            p.Waiting = Hex("#D97757");
-            p.Failed = Hex("#E0483E");
-            p.Done = Hex("#2E9E4F");
-            p.Idle = Hex("#B0AEA5");
-            p.Running = Hex("#2A78D6");
-            p.RunningTrack = Rgba(42, 120, 214, 0.16);
-            p.Halo = Rgba(217, 119, 87, 0.22);
+            p.Waiting = Hex("#E5602A");
+            p.Failed = Hex("#E5484D");
+            p.Done = Hex("#12A08A");
+            p.Idle = Hex("#B4B4BB");
+            p.Running = Hex("#2F6FEB");
+            p.RunningTrack = Rgba(47, 111, 235, 0.16);
+            p.WaitingText = Hex("#C9501E");
+            p.FailedText = Hex("#C93A3F");
+            p.DoneText = Hex("#0E8A76");
+            p.WarnBg = Solid(Rgba(229, 96, 42, 0.06));
+            p.WarnRing = Solid(Rgba(229, 96, 42, 0.18));
+            p.Badge = Solid(Hex("#1C1C1F"));
+            p.BadgeText = Solid(Hex("#FFFFFF"));
 
-            p.ThumbScroll = Rgba(20, 20, 19, 0.28);
-            p.ThumbHover = Rgba(20, 20, 19, 0.45);
-            p.ThumbDrag = Rgba(217, 119, 87, 0.90);
-            p.Lane = Solid(Rgba(255, 255, 255, 0.35));
+            p.ThumbScroll = Rgba(0, 0, 0, 0.22);
+            p.ThumbHover = Rgba(0, 0, 0, 0.38);
+            p.ThumbDrag = Rgba(47, 111, 235, 0.85);
+            p.ScrollLane = Solid(Rgba(0, 0, 0, 0.03));
 
-            // 薄玻璃：模糊层只画一部分，着色也淡，背后的字淡淡地透出来（清晰的桌面约透出 0.45 × 0.50）。
-            p.BackdropMix = 0.55;
-            p.Glass = Solid(Rgba(252, 251, 248, 0.50));
-            p.GlassSoft = Solid(Rgba(252, 251, 248, 0.42));
-            p.SolidGlass = Solid(Rgba(251, 250, 247, 0.95));
-            p.SolidGlassSoft = Solid(Rgba(251, 250, 247, 0.92));
-            p.Sheen = SheenBrush(0.30);
-            p.IslandRim = RimBrush(0.95, 0.45, 0.16, 0.70, 0.30, 0.62);
-            p.GlassLine = Solid(Rgba(31, 30, 29, 0.10));
-            p.GlassGlow = RimBrush(1.0, 0.50, 0.28, 0.90, 0.30, 0.66);
-            p.GlassGlowLevel = 1.0;
-            p.GlassShade = Shade(Rgba(70, 60, 50, 0), Rgba(70, 60, 50, 0.16));
-            p.Badge = Solid(Hex("#FFFFFF"));
-            p.IslandSep = Solid(Rgba(31, 30, 29, 0.14));
-            p.IslandTrack = Solid(Rgba(120, 110, 95, 0.14));
-            p.AlertRing = Solid(Rgba(217, 119, 87, 0.60));
-            p.IslandHover = Rgba(20, 20, 19, 0.06);
-            p.WaitingText = Hex("#B85A3A");
-            p.FailedText = Hex("#B83A31");
-            p.DoneText = Hex("#247A3D");
-            p.Shadow = Hex("#1F1E1D");
-            p.ShadowOpacity = 0.22;
-            p.Glow = Hex("#B85A3A");
-            p.GlowOpacity = 0.30;
+            p.Shadow = Hex("#000000");
+            p.FloatShadowOpacity = 0.16;
+            p.FloatShadowBlur = 18;
+            p.FloatShadowDepth = 5;
+            p.FloatShadowInset = 5;
+            p.CardShadowOpacity = 0.06;
 
-            p.MenuBackground = Solid(Hex("#FBFAF7"));
-            p.MenuBorder = Solid(Rgba(31, 30, 29, 0.12));
-            p.MenuHover = Rgba(20, 20, 19, 0.06);
+            p.MenuBackground = Solid(Hex("#FFFFFF"));
+            p.MenuBorder = Solid(Rgba(0, 0, 0, 0.08));
+            p.MenuHover = Rgba(0, 0, 0, 0.05);
             return p;
         }
 
@@ -279,68 +203,58 @@ namespace SessionBoard
         {
             Palette p = new Palette();
             p.Dark = true;
-            p.Text = Solid(Hex("#F5F4ED"));
-            p.Text2 = Solid(Hex("#B0AEA5"));
-            p.Text3 = Solid(Hex("#9C9A92"));
-            p.WindowTint = Vertical(Rgba(42, 41, 39, 0.50), Rgba(24, 23, 22, 0.40));
-            p.WindowSolid = Solid(Hex("#232220"));
-            p.Card = Solid(Rgba(255, 255, 255, 0.06));
-            p.Rim = RimBrush(0.30, 0.08, 0.03, 0.14, 0.32, 0.64);
-            p.Separator = Solid(Rgba(255, 255, 255, 0.08));
-            p.RowHover = Rgba(255, 255, 255, 0.10);
-            p.RowHoverHi = Rgba(255, 255, 255, 0.14);
+            p.Text = Solid(Hex("#EDEDEF"));
+            p.Text2 = Solid(Hex("#A1A1AA"));
+            p.Text3 = Solid(Hex("#7C7C85"));
+            p.Window = Solid(Hex("#151516"));
+            p.Lane = Solid(Hex("#1C1C1E"));
+            p.Card = Solid(Hex("#232326"));
+            p.CardRing = Solid(Rgba(255, 255, 255, 0.07));
+            p.Surface = Solid(Hex("#1A1A1C"));
+            p.SurfaceRing = Solid(Rgba(255, 255, 255, 0.10));
+            p.Chip = Solid(Rgba(255, 255, 255, 0.08));
+            p.Separator = Solid(Rgba(255, 255, 255, 0.12));
+            p.RowHover = Rgba(255, 255, 255, 0.025);
             p.RowPress = Rgba(255, 255, 255, 0.05);
-            p.SegTrack = Solid(Rgba(255, 255, 255, 0.07));
-            p.SegThumb = Solid(Rgba(255, 255, 255, 0.16));
-            p.SegThumbShadow = Rgba(0, 0, 0, 1);
+            p.ToolHover = Rgba(255, 255, 255, 0.08);
+            p.ToolPress = Rgba(255, 255, 255, 0.12);
+            p.SegTrack = Solid(Hex("#1F1F22"));
+            p.SegThumb = Solid(Hex("#323236"));
+            p.SegThumbRing = Solid(Rgba(255, 255, 255, 0.06));
             p.Clay = Solid(Hex("#D97757"));
-            p.Star = Solid(Hex("#E8957A"));
-            p.Focus = Hex("#E08A6C");
+            p.Star = Solid(Hex("#F5B83D"));
+            p.Focus = Hex("#5B93FF");
             p.CloseHover = Hex("#C42B1C");
 
-            p.Waiting = Hex("#E08A6C");
-            p.Failed = Hex("#F06A60");
-            p.Done = Hex("#3DBE63");
-            p.Idle = Hex("#6E6D67");
-            p.Running = Hex("#6AA8F0");
-            p.RunningTrack = Rgba(106, 168, 240, 0.22);
-            p.Halo = Rgba(224, 138, 108, 0.26);
+            p.Waiting = Hex("#F2804A");
+            p.Failed = Hex("#F2555A");
+            p.Done = Hex("#2EC4A5");
+            p.Idle = Hex("#6B6B73");
+            p.Running = Hex("#5B93FF");
+            p.RunningTrack = Rgba(91, 147, 255, 0.20);
+            p.WaitingText = Hex("#F59A6E");
+            p.FailedText = Hex("#F57A7E");
+            p.DoneText = Hex("#4FD1B5");
+            p.WarnBg = Solid(Rgba(242, 128, 74, 0.08));
+            p.WarnRing = Solid(Rgba(242, 128, 74, 0.22));
+            p.Badge = Solid(Hex("#EDEDEF"));
+            p.BadgeText = Solid(Hex("#151516"));
 
-            p.ThumbScroll = Rgba(250, 249, 245, 0.30);
-            p.ThumbHover = Rgba(250, 249, 245, 0.50);
-            p.ThumbDrag = Rgba(224, 138, 108, 0.90);
-            p.Lane = Solid(Rgba(255, 255, 255, 0.06));
+            p.ThumbScroll = Rgba(255, 255, 255, 0.22);
+            p.ThumbHover = Rgba(255, 255, 255, 0.38);
+            p.ThumbDrag = Rgba(91, 147, 255, 0.85);
+            p.ScrollLane = Solid(Rgba(255, 255, 255, 0.04));
 
-            // 深色界面背后多是白字，和玻璃上的白色图标同色，透出来就和图标搅在一起。
-            // 所以模糊层画得更浓、着色也更重，清晰的桌面只透出约 0.20 × 0.38，背后的字认不出，颜色还透得过来。
-            p.BackdropMix = 0.80;
-            p.Glass = Solid(Rgba(36, 35, 33, 0.62));
-            p.GlassSoft = Solid(Rgba(36, 35, 33, 0.52));
-            p.SolidGlass = Solid(Rgba(38, 37, 35, 0.96));
-            p.SolidGlassSoft = Solid(Rgba(38, 37, 35, 0.92));
-            p.Sheen = SheenBrush(0.08);
-            // 中段也要有 0.26 左右：在全黑的背景上只有这圈亮边勾出形状，中段太暗时上下两条边从中间断开。
-            p.IslandRim = RimBrush(0.50, 0.30, 0.26, 0.36, 0.32, 0.64);
-            p.GlassLine = Solid(Rgba(0, 0, 0, 0.40));
-            p.GlassGlow = RimBrush(1.0, 0.50, 0.28, 0.90, 0.30, 0.66);
-            p.GlassGlowLevel = 0.32;
-            p.GlassShade = Shade(Rgba(0, 0, 0, 0), Rgba(0, 0, 0, 0.32));
-            p.Badge = Solid(Hex("#3A3936"));
-            p.IslandSep = Solid(Rgba(255, 255, 255, 0.14));
-            p.IslandTrack = Solid(Rgba(255, 255, 255, 0.10));
-            p.AlertRing = Solid(Rgba(224, 138, 108, 0.70));
-            p.IslandHover = Rgba(255, 255, 255, 0.10);
-            p.WaitingText = Hex("#E8957A");
-            p.FailedText = Hex("#F28A82");
-            p.DoneText = Hex("#5FCC7E");
             p.Shadow = Hex("#000000");
-            p.ShadowOpacity = 0.50;
-            p.Glow = Hex("#D97757");
-            p.GlowOpacity = 0.28;
+            p.FloatShadowOpacity = 0.55;
+            p.FloatShadowBlur = 22;
+            p.FloatShadowDepth = 7;
+            p.FloatShadowInset = 6;
+            p.CardShadowOpacity = 0.30;
 
-            p.MenuBackground = Solid(Hex("#2B2A28"));
-            p.MenuBorder = Solid(Rgba(255, 255, 255, 0.10));
-            p.MenuHover = Rgba(255, 255, 255, 0.08);
+            p.MenuBackground = Solid(Hex("#232326"));
+            p.MenuBorder = Solid(Rgba(255, 255, 255, 0.08));
+            p.MenuHover = Rgba(255, 255, 255, 0.07);
             return p;
         }
     }

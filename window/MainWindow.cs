@@ -7,15 +7,23 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Shell;
 using System.Windows.Threading;
 
 namespace SessionBoard
 {
-    /// <summary>完整窗口的内容：标题栏、分组列表、空状态。离屏渲染时不挂在窗口上。</summary>
+    /// <summary>
+    /// 完整窗口的内容：标题栏、分组列表、空状态。离屏渲染时不挂在窗口上。
+    /// 每组会话放在一个浅灰的托盘里，托盘上面一行组名和数量，下面每个会话一张白卡片。
+    /// </summary>
     sealed class FullView : Grid
     {
-        const string SmilePath = "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM8.5 13.5c.9 1.3 2.1 2 3.5 2s2.6-.7 3.5-2M9.25 9.75h.01M14.75 9.75h.01";
+        const double LaneRadius = 14;
+        const double LanePad = 4;
+        const double RowRadius = 10;
+        const double RowGap = 4;
+        const double LaneGap = 8;
 
         readonly IBoardHost host;
         readonly Window window;
@@ -33,6 +41,7 @@ namespace SessionBoard
         TextBlock segStarText;
         Border pinFill;
         Grid pinGlyphHost;
+        bool thumbPlaced;
         string signature;
 
         public FullView(IBoardHost host, Window window, Palette palette)
@@ -56,7 +65,7 @@ namespace SessionBoard
             scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             scroller.Focusable = false;
             list = new StackPanel();
-            list.Margin = new Thickness(14, 6, 12, 16);
+            list.Margin = new Thickness(10, 2, 10, 12);
             scroller.Content = list;
             main.Children.Add(scroller);
             main.Children.Add(new OverlayScrollBar(scroller, p));
@@ -82,7 +91,7 @@ namespace SessionBoard
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            FrameworkElement spark = Ui.Spark(p.Clay, 17, 2.3);
+            FrameworkElement spark = Ui.Spark(p.Clay, 15, 2.6);
             spark.Margin = new Thickness(14, 0, 10, 0);
             header.Children.Add(spark);
 
@@ -93,7 +102,7 @@ namespace SessionBoard
             StackPanel tools = new StackPanel();
             tools.Orientation = Orientation.Horizontal;
             tools.VerticalAlignment = VerticalAlignment.Center;
-            tools.Margin = new Thickness(0, 0, 10, 0);
+            tools.Margin = new Thickness(0, 0, 6, 0);
             SetColumn(tools, 3);
 
             Brush toolInk = p.Text2;
@@ -104,8 +113,8 @@ namespace SessionBoard
             tools.Children.Add(floater);
 
             pinFill = new Border();
-            pinFill.CornerRadius = new CornerRadius(9);
-            pinFill.Background = p.SegTrack;
+            pinFill.CornerRadius = new CornerRadius(8);
+            pinFill.Background = Theme.Solid(p.ToolPress);
             pinGlyphHost = new Grid();
             Button pin = ToolButton("置顶", pinGlyphHost, pinFill);
             pin.Margin = new Thickness(2, 0, 0, 0);
@@ -130,16 +139,16 @@ namespace SessionBoard
         Button ToolButton(string tip, UIElement glyph, Border pressedFill)
         {
             Border surface = new Border();
-            surface.Width = 30;
-            surface.Height = 30;
-            surface.CornerRadius = new CornerRadius(9);
+            surface.Width = 28;
+            surface.Height = 28;
+            surface.CornerRadius = new CornerRadius(8);
             Grid inner = new Grid();
             if (pressedFill != null) inner.Children.Add(pressedFill);
             inner.Children.Add(glyph);
             surface.Child = inner;
             Button b = Ui.Bare(surface);
             b.ToolTip = tip;
-            Ui.Hover(b, surface, p.RowHover, p.RowPress, null);
+            Ui.Hover(b, surface, p.ToolHover, p.ToolPress);
             Ui.Pressable(b);
             WindowChrome.SetIsHitTestVisibleInChrome(b, true);
             return b;
@@ -178,14 +187,14 @@ namespace SessionBoard
             b.ToolTip = tip;
             if (isClose)
             {
-                Ui.Hover(b, surface, p.CloseHover, Theme.Rgba(p.CloseHover.R, p.CloseHover.G, p.CloseHover.B, 0.8), null);
+                Ui.Hover(b, surface, p.CloseHover, Theme.Rgba(p.CloseHover.R, p.CloseHover.G, p.CloseHover.B, 0.8));
                 Color rest = ink.Color;
                 b.MouseEnter += delegate { Ui.FadeColor(ink, Colors.White, 120); };
                 b.MouseLeave += delegate { Ui.FadeColor(ink, rest, 160); };
             }
             else
             {
-                Ui.Hover(b, surface, p.RowHover, p.RowPress, null);
+                Ui.Hover(b, surface, p.ToolHover, p.ToolPress);
             }
             WindowChrome.SetIsHitTestVisibleInChrome(b, true);
             return b;
@@ -194,19 +203,19 @@ namespace SessionBoard
         UIElement BuildSegmented()
         {
             Border track = new Border();
-            track.CornerRadius = new CornerRadius(10);
+            track.CornerRadius = new CornerRadius(9);
             track.Background = p.SegTrack;
-            track.BorderBrush = p.Rim;
-            track.BorderThickness = new Thickness(1);
-            track.Padding = new Thickness(1);
+            track.Padding = new Thickness(3);
             track.VerticalAlignment = VerticalAlignment.Center;
 
             Grid inner = new Grid();
             segThumb = new Border();
-            segThumb.CornerRadius = new CornerRadius(8);
+            segThumb.CornerRadius = new CornerRadius(6);
             segThumb.Background = p.SegThumb;
+            segThumb.BorderBrush = p.SegThumbRing;
+            segThumb.BorderThickness = new Thickness(1);
             segThumb.HorizontalAlignment = HorizontalAlignment.Left;
-            segThumb.Effect = Ui.Shadow(p.SegThumbShadow, p.Dark ? 0.35 : 0.14, 4, 1);
+            segThumb.Effect = Ui.Shadow(p.Shadow, p.Dark ? 0.5 : 0.08, 3, 1);
             TranslateTransform shift = new TranslateTransform();
             segThumb.RenderTransform = shift;
             segX = new Spring(0, 0.32, 1.0, 0.05, v => shift.X = v);
@@ -218,6 +227,7 @@ namespace SessionBoard
             segAll = SegButton("全部", out segAllText);
             segAll.Click += delegate { SetView("all"); };
             segStar = SegButton("关注", out segStarText);
+            segStar.Margin = new Thickness(2, 0, 0, 0);
             segStar.Click += delegate { SetView("starred"); };
             row.Children.Add(segAll);
             row.Children.Add(segStar);
@@ -225,7 +235,8 @@ namespace SessionBoard
             track.Child = inner;
 
             StyleSegments();
-            track.Loaded += delegate { PlaceThumb(false); };
+            // 第一次排好版、按钮有了宽度时把滑块放到位（离屏渲染没有 Loaded，所以看大小）；之后只由切换视图来移动。
+            track.SizeChanged += delegate { if (!thumbPlaced) PlaceThumb(false); };
             return track;
         }
 
@@ -257,9 +268,10 @@ namespace SessionBoard
         void PlaceThumb(bool animate)
         {
             bool starred = StarredView;
-            double x = starred ? segAll.ActualWidth : 0;
+            double x = starred ? segAll.ActualWidth + segStar.Margin.Left : 0;
             double w = starred ? segStar.ActualWidth : segAll.ActualWidth;
             if (w <= 0) return;
+            thumbPlaced = true;
             if (animate)
             {
                 segX.To(x);
@@ -330,11 +342,11 @@ namespace SessionBoard
 
             if (stale) list.Children.Add(StaleBanner(snap.StaleReason(now)));
 
-            AddSection("等你处理", view.Waiting, Group.Waiting, now);
-            AddSection("出错", view.Failed, Group.Failed, now);
-            AddSection("完成未读", view.Done, Group.Done, now);
-            AddSection("运行中", view.Running, Group.Running, now);
-            if (view.Stopped.Count > 0) list.Children.Add(StoppedSection(view.Stopped, starred, now));
+            AddLane("等你处理", view.Waiting, Group.Waiting, now);
+            AddLane("出错", view.Failed, Group.Failed, now);
+            AddLane("完成未读", view.Done, Group.Done, now);
+            AddLane("运行中", view.Running, Group.Running, now);
+            if (view.Stopped.Count > 0) list.Children.Add(StoppedLane(view.Stopped, starred, now));
 
             if (view.Visible == 0)
             {
@@ -354,20 +366,27 @@ namespace SessionBoard
             StackPanel panel = new StackPanel();
             panel.HorizontalAlignment = HorizontalAlignment.Center;
             panel.VerticalAlignment = VerticalAlignment.Center;
-            panel.Margin = new Thickness(14, 0, 28, 70);
+            panel.Margin = new Thickness(14, 0, 14, 60);
 
             if (withFigure)
             {
-                Border figure = Ui.Card(p, 60);
-                figure.Width = 120;
-                figure.Height = 120;
-                figure.Margin = new Thickness(0, 0, 0, 24);
-                figure.HorizontalAlignment = HorizontalAlignment.Center;
-                figure.Child = Ui.Glyph(24, 44, Ui.Line(SmilePath, p.Clay, 1.5));
-                panel.Children.Add(figure);
+                // 一个托盘里放一张卡片，卡片上是火花：和列表用的是同一套形状。
+                Border tray = new Border();
+                tray.Width = 56;
+                tray.Height = 56;
+                tray.CornerRadius = new CornerRadius(16);
+                tray.Background = p.Lane;
+                tray.HorizontalAlignment = HorizontalAlignment.Center;
+                tray.Margin = new Thickness(0, 0, 0, 18);
+                Sheet card = new Sheet(11, p.Card, p.CardRing, CardShadow(), 1);
+                card.Width = 40;
+                card.Height = 40;
+                card.Content.Child = Ui.Spark(p.Clay, 17, 2.4);
+                tray.Child = card;
+                panel.Children.Add(tray);
             }
 
-            TextBlock heading = Ui.Text(title, 17, p.Text, FontWeights.SemiBold);
+            TextBlock heading = Ui.Text(title, 15, p.Text, FontWeights.SemiBold);
             heading.HorizontalAlignment = HorizontalAlignment.Center;
             panel.Children.Add(heading);
 
@@ -377,9 +396,9 @@ namespace SessionBoard
                 text.TextWrapping = TextWrapping.Wrap;
                 text.TextTrimming = TextTrimming.None;
                 text.TextAlignment = TextAlignment.Center;
-                text.MaxWidth = 250;
+                text.MaxWidth = 240;
                 text.LineHeight = 20;
-                text.Margin = new Thickness(0, 10, 0, 0);
+                text.Margin = new Thickness(0, 6, 0, 0);
                 text.HorizontalAlignment = HorizontalAlignment.Center;
                 panel.Children.Add(text);
             }
@@ -390,65 +409,101 @@ namespace SessionBoard
 
         UIElement StaleBanner(string reason)
         {
-            Border card = Ui.Card(p, 14);
-            card.Padding = new Thickness(11, 9, 11, 9);
-            card.Margin = new Thickness(0, 0, 0, 18);
+            Border banner = new Border();
+            banner.CornerRadius = new CornerRadius(12);
+            banner.Background = p.WarnBg;
+            banner.BorderBrush = p.WarnRing;
+            banner.BorderThickness = new Thickness(1);
+            banner.Padding = new Thickness(12, 9, 12, 9);
+            banner.Margin = new Thickness(0, 0, 0, LaneGap);
             Grid row = new Grid();
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.Children.Add(Ui.StaleClock(p));
+            FrameworkElement clock = Ui.StaleClock(Theme.Solid(p.Waiting));
+            clock.VerticalAlignment = VerticalAlignment.Top;
+            clock.Margin = new Thickness(0, 2, 0, 0);
+            row.Children.Add(clock);
             TextBlock text = Ui.Text(reason, 12.5, p.Text2, FontWeights.Normal);
             text.TextWrapping = TextWrapping.Wrap;
             text.TextTrimming = TextTrimming.None;
+            text.LineHeight = 19;
             text.Margin = new Thickness(10, 0, 0, 0);
             SetColumn(text, 1);
             row.Children.Add(text);
-            card.Child = row;
-            return card;
+            banner.Child = row;
+            return banner;
         }
 
-        UIElement SectionHeader(string label, int count)
+        /// <summary>卡片底下很浅的一道投影。投影源往里收 1px，圆角边上不露出黑边。</summary>
+        DropShadowEffect CardShadow()
+        {
+            return Ui.Shadow(p.Shadow, p.CardShadowOpacity, 4, 2);
+        }
+
+        /// <summary>托盘：浅灰底，里面是标题行和一列卡片。</summary>
+        Border Lane(UIElement head, UIElement rows)
+        {
+            Border lane = new Border();
+            lane.CornerRadius = new CornerRadius(LaneRadius);
+            lane.Background = p.Lane;
+            lane.Padding = new Thickness(LanePad);
+            lane.Margin = new Thickness(0, 0, 0, LaneGap);
+            StackPanel stack = new StackPanel();
+            stack.Children.Add(head);
+            stack.Children.Add(rows);
+            lane.Child = stack;
+            return lane;
+        }
+
+        /// <summary>托盘上的组名和数量。</summary>
+        StackPanel LaneLabel(string label, int count)
         {
             StackPanel head = new StackPanel();
             head.Orientation = Orientation.Horizontal;
-            head.Margin = new Thickness(8, 0, 8, 6);
-            head.Children.Add(Ui.Text(label, 12.5, p.Text2, FontWeights.SemiBold));
-            TextBlock n = Ui.Numeric(count.ToString(), 12.5, p.Text3);
-            n.Margin = new Thickness(6, 0, 0, 0);
-            head.Children.Add(n);
+            head.VerticalAlignment = VerticalAlignment.Center;
+            head.Children.Add(Ui.Text(label, 12, p.Text2, FontWeights.SemiBold));
+            Border chip = new Border();
+            chip.MinWidth = 18;
+            chip.Height = 18;
+            chip.Padding = new Thickness(5, 0, 5, 0);
+            chip.CornerRadius = new CornerRadius(6);
+            chip.Background = p.Chip;
+            chip.Margin = new Thickness(6, 0, 0, 0);
+            chip.VerticalAlignment = VerticalAlignment.Center;
+            TextBlock n = Ui.Numeric(count.ToString(), 11, p.Text2);
+            n.FontWeight = FontWeights.SemiBold;
+            n.HorizontalAlignment = HorizontalAlignment.Center;
+            chip.Child = n;
+            head.Children.Add(chip);
             return head;
         }
 
-        void AddSection(string label, List<Row> rows, Group group, long now)
+        void AddRow(StackPanel rows, UIElement row)
         {
-            if (rows.Count == 0) return;
-            StackPanel section = new StackPanel();
-            section.Margin = new Thickness(0, 0, 0, 18);
-            section.Children.Add(SectionHeader(label, rows.Count));
-            Border card = Ui.Card(p, 14);
-            card.Padding = new Thickness(3);
-            StackPanel stack = new StackPanel();
-            for (int i = 0; i < rows.Count; i++)
-            {
-                stack.Children.Add(MainRow(rows[i], group, i < rows.Count - 1, now));
-            }
-            card.Child = stack;
-            section.Children.Add(card);
-            list.Children.Add(section);
+            if (rows.Children.Count > 0) ((FrameworkElement)row).Margin = new Thickness(0, RowGap, 0, 0);
+            rows.Children.Add(row);
         }
 
-        UIElement MainRow(Row row, Group group, bool separator, long now)
+        void AddLane(string label, List<Row> rows, Group group, long now)
         {
-            Grid root = new Grid();
-            root.Height = 50;
-            Border surface = new Border();
-            surface.CornerRadius = new CornerRadius(10);
-            root.Children.Add(surface);
+            if (rows.Count == 0) return;
+            StackPanel head = LaneLabel(label, rows.Count);
+            Border headRow = new Border();
+            headRow.Height = 30;
+            headRow.Padding = new Thickness(10, 0, 8, 0);
+            headRow.Child = head;
+            StackPanel stack = new StackPanel();
+            foreach (Row r in rows) AddRow(stack, MainRow(r, group, now));
+            list.Children.Add(Lane(headRow, stack));
+        }
 
+        /// <summary>一个会话一张卡片：状态、标题和项目，右端是时间，指针移上去换成关注按钮。</summary>
+        UIElement MainRow(Row row, Group group, long now)
+        {
             Grid content = new Grid();
-            content.Margin = new Thickness(10, 0, 12, 0);
-            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
-            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            content.Margin = new Thickness(12, 0, 12, 0);
+            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
+            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             content.Children.Add(Ui.Status(group, p, false));
@@ -458,12 +513,12 @@ namespace SessionBoard
             SetColumn(texts, 2);
             TrailPanel titleLine = new TrailPanel();
             titleLine.Gap = 5;
-            titleLine.Children.Add(Ui.Text(row.Title, 14, p.Text, group == Group.Waiting ? FontWeights.SemiBold : FontWeights.Medium));
+            titleLine.Children.Add(Ui.Text(row.Title, 13.5, p.Text, FontWeights.Medium));
             if (row.Starred) titleLine.Children.Add(Ui.SmallStar(p.Star));
             texts.Children.Add(titleLine);
             string meta = group == Group.Waiting ? row.Project + " · " + TimeText.Waited(row.LastActivityAt, now) : row.Project;
-            TextBlock metaText = Ui.Text(meta, 12, p.Text2, FontWeights.Normal);
-            metaText.Margin = new Thickness(0, 2, 0, 0);
+            TextBlock metaText = Ui.Text(meta, 12, p.Text3, FontWeights.Normal);
+            metaText.Margin = new Thickness(0, 1, 0, 0);
             texts.Children.Add(metaText);
             content.Children.Add(texts);
 
@@ -471,16 +526,14 @@ namespace SessionBoard
                 ? Ui.Numeric(TimeText.Ago(row.LastActivityAt, now), 12, p.Text3) : null;
             Button star = StarButton(row);
             content.Children.Add(RowEnd(time, star));
-            root.Children.Add(content);
-            if (separator) root.Children.Add(Separator());
-            return Clickable(root, surface, row, time, star);
+            return RowCard(content, 54, row, time, star);
         }
 
         /// <summary>行的右端：平时是时间（有的话），指针移到行上时换成关注按钮。</summary>
         static Grid RowEnd(TextBlock time, Button star)
         {
             Grid end = new Grid();
-            end.Margin = new Thickness(12, 0, 0, 0);
+            end.Margin = new Thickness(10, 0, 0, 0);
             SetColumn(end, 3);
             if (time != null)
             {
@@ -495,44 +548,46 @@ namespace SessionBoard
         /// <summary>关注按钮：没关注时是空心星，关注了是实心的关注色。</summary>
         Button StarButton(Row row)
         {
-            System.Windows.Shapes.Path glyph = Ui.Line(Ui.StarTool, row.Starred ? p.Star : p.Text2, 1.4);
+            System.Windows.Shapes.Path glyph = Ui.Line(Ui.StarTool, row.Starred ? p.Star : p.Text2, 1.3);
             if (row.Starred) glyph.Fill = p.Star;
+            Border disk = new Border();
+            disk.Width = 24;
+            disk.Height = 24;
+            disk.CornerRadius = new CornerRadius(7);
+            disk.Background = Theme.Solid(p.ToolHover);
             Border surface = new Border();
-            surface.Width = 26;
-            surface.Height = 26;
-            surface.CornerRadius = new CornerRadius(13);
+            surface.CornerRadius = new CornerRadius(7);
             surface.Child = Ui.Glyph(16, 14, glyph);
-            Button b = Ui.Bare(surface);
+            disk.Child = surface;
+            Button b = Ui.Bare(disk);
             b.HorizontalAlignment = HorizontalAlignment.Right;
             b.VerticalAlignment = VerticalAlignment.Center;
             b.ToolTip = row.Starred ? "取消关注" : "关注";
-            Ui.Hover(b, surface, p.RowPress, p.RowPress, null);
+            Ui.Hover(b, surface, p.ToolHover, p.ToolPress);
             Ui.Pressable(b);
             b.Click += delegate { host.ToggleStar(row); };
             return b;
         }
 
-        UIElement Separator()
+        /// <summary>把一行内容放进一张卡片：白底、细描边、很浅的投影，悬停时整张卡片微微变深，可以点、可以右键。</summary>
+        Button RowCard(Grid content, double height, Row row, TextBlock time, Button star)
         {
-            Border line = new Border();
-            line.Height = 1;
-            line.Background = p.Separator;
-            line.Opacity = 0.75;
-            line.VerticalAlignment = VerticalAlignment.Bottom;
-            line.Margin = new Thickness(40, 0, 10, 0);
-            line.IsHitTestVisible = false;
-            return line;
-        }
+            Sheet card = new Sheet(RowRadius, p.Card, p.CardRing, CardShadow(), 1);
+            card.Height = height;
+            Grid inner = new Grid();
+            Border surface = new Border();
+            surface.CornerRadius = new CornerRadius(RowRadius);
+            inner.Children.Add(surface);
+            inner.Children.Add(content);
+            card.Content.Child = inner;
 
-        Button Clickable(Grid root, Border surface, Row row, TextBlock time, Button star)
-        {
-            Button b = Ui.Bare(root);
+            Button b = Ui.Bare(card);
             b.Click += (sender, e) =>
             {
                 // 关注按钮也在这一行里；它冒泡过来的 Click 不代表点击了整行。
                 if (e.OriginalSource == b) host.OpenSession(row);
             };
-            Ui.Hover(b, surface, p.RowHover, p.RowPress, p.RowHoverHi);
+            Ui.Hover(b, surface, p.RowHover, p.RowPress);
             // 指针在行上时，右端的时间换成关注按钮。点了关注整个列表会重建，新的这一行建好时指针已经在上面，直接显示按钮。
             star.Opacity = 0;
             star.IsHitTestVisible = false;
@@ -561,11 +616,9 @@ namespace SessionBoard
             return b;
         }
 
-        UIElement StoppedSection(List<Row> rows, bool starred, long now)
+        /// <summary>已停下的会话：托盘标题可以点，收起时只剩标题一行。</summary>
+        UIElement StoppedLane(List<Row> rows, bool starred, long now)
         {
-            StackPanel section = new StackPanel();
-            section.Margin = new Thickness(0, 0, 0, 18);
-
             FrameworkElement chevron = Ui.Glyph(24, 12, Ui.Line("M9 6l6 6-6 6", p.Text2, 2.6));
             RotateTransform turn = new RotateTransform();
             chevron.RenderTransform = turn;
@@ -573,62 +626,40 @@ namespace SessionBoard
             bool open = host.Settings.IdleOpen;
             Spring turnSpring = new Spring(open ? 90 : 0, 0.3, 1.0, 0.2, v => turn.Angle = v);
 
-            StackPanel label = new StackPanel();
-            label.Orientation = Orientation.Horizontal;
-            label.Children.Add(chevron);
-            TextBlock title = Ui.Text(starred ? "已停下" : "已停下 · 24 小时内", 12.5, p.Text2, FontWeights.SemiBold);
-            title.Margin = new Thickness(6, 0, 0, 0);
-            label.Children.Add(title);
-            TextBlock n = Ui.Numeric(rows.Count.ToString(), 12.5, p.Text3);
-            n.Margin = new Thickness(6, 0, 0, 0);
-            label.Children.Add(n);
+            StackPanel label = LaneLabel(starred ? "已停下" : "已停下 · 24 小时内", rows.Count);
+            chevron.Margin = new Thickness(0, 0, 6, 0);
+            label.Children.Insert(0, chevron);
 
             Border surface = new Border();
-            surface.Height = 24;
-            surface.CornerRadius = new CornerRadius(7);
-            surface.Padding = new Thickness(4, 0, 8, 0);
+            surface.Height = 30;
+            surface.CornerRadius = new CornerRadius(LaneRadius - LanePad);
+            surface.Padding = new Thickness(8, 0, 8, 0);
             surface.Child = label;
             Button toggle = Ui.Bare(surface);
-            toggle.HorizontalAlignment = HorizontalAlignment.Left;
-            Ui.Hover(toggle, surface, p.RowHover, p.RowPress, null);
-            Ui.Pressable(toggle);
-            section.Children.Add(toggle);
+            Ui.Hover(toggle, surface, p.ToolHover, p.ToolPress);
 
-            Border card = Ui.Card(p, 14);
-            card.Padding = new Thickness(3);
-            card.Margin = new Thickness(0, 6, 0, 0);
-            card.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
             StackPanel stack = new StackPanel();
-            for (int i = 0; i < rows.Count; i++)
-            {
-                stack.Children.Add(StoppedRow(rows[i], i < rows.Count - 1, now));
-            }
-            card.Child = stack;
-            section.Children.Add(card);
+            foreach (Row r in rows) AddRow(stack, StoppedRow(r, now));
+            stack.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
 
             toggle.Click += delegate
             {
                 bool next = !host.Settings.IdleOpen;
                 host.Settings.IdleOpen = next;
                 host.SaveSettings();
-                card.Visibility = next ? Visibility.Visible : Visibility.Collapsed;
+                stack.Visibility = next ? Visibility.Visible : Visibility.Collapsed;
                 turnSpring.To(next ? 90 : 0);
             };
-            return section;
+            return Lane(toggle, stack);
         }
 
-        UIElement StoppedRow(Row row, bool separator, long now)
+        /// <summary>已停下的一行更紧凑：标题和项目排在同一行。</summary>
+        UIElement StoppedRow(Row row, long now)
         {
-            Grid root = new Grid();
-            root.Height = 40;
-            Border surface = new Border();
-            surface.CornerRadius = new CornerRadius(10);
-            root.Children.Add(surface);
-
             Grid content = new Grid();
-            content.Margin = new Thickness(10, 0, 12, 0);
-            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
-            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            content.Margin = new Thickness(12, 0, 12, 0);
+            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
+            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             content.Children.Add(Ui.Status(Group.Stopped, p, false));
@@ -637,18 +668,20 @@ namespace SessionBoard
             line.Gap = 8;
             line.AlignBottom = true;
             line.VerticalAlignment = VerticalAlignment.Center;
-            TextBlock title = Ui.Text(row.Title, 13.5, p.Text, FontWeights.Normal);
-            line.Children.Add(title);
+            TextBlock title = Ui.Text(row.Title, 13, p.Text, FontWeights.Normal);
             if (row.Starred)
             {
                 TrailPanel withStar = new TrailPanel();
                 withStar.Gap = 5;
-                line.Children.Clear();
                 withStar.Children.Add(title);
                 withStar.Children.Add(Ui.SmallStar(p.Star));
                 line.Children.Add(withStar);
             }
-            TextBlock project = Ui.Text(row.Project, 12, p.Text2, FontWeights.Normal);
+            else
+            {
+                line.Children.Add(title);
+            }
+            TextBlock project = Ui.Text(row.Project, 12, p.Text3, FontWeights.Normal);
             project.MaxWidth = 120;
             project.Margin = new Thickness(0, 0, 0, 1);
             line.Children.Add(project);
@@ -658,20 +691,16 @@ namespace SessionBoard
             TextBlock time = Ui.Numeric(TimeText.Ago(row.LastActivityAt, now), 12, p.Text3);
             Button star = StarButton(row);
             content.Children.Add(RowEnd(time, star));
-
-            root.Children.Add(content);
-            if (separator) root.Children.Add(Separator());
-            return Clickable(root, surface, row, time, star);
+            return RowCard(content, 38, row, time, star);
         }
     }
 
-    /// <summary>完整窗口：系统亚克力背景 + 自绘标题栏。</summary>
+    /// <summary>完整窗口：实色背景 + 自绘标题栏，圆角和投影由系统画。</summary>
     sealed class MainWindow : Window
     {
         readonly IBoardHost host;
         readonly Grid root = new Grid();
         FullView view;
-        bool acrylic;
 
         public MainWindow(IBoardHost host)
         {
@@ -686,7 +715,6 @@ namespace SessionBoard
             bool placed = OnScreen(s.FullX, s.FullY, s.FullWidth * Native.ScaleAt(new Point(s.FullX, s.FullY)));
             WindowStartupLocation = placed ? WindowStartupLocation.Manual : WindowStartupLocation.CenterScreen;
             Topmost = s.Pinned;
-            Background = Brushes.Transparent;
 
             WindowChrome chrome = new WindowChrome();
             chrome.CaptionHeight = 46;
@@ -703,7 +731,7 @@ namespace SessionBoard
                 if (placed) Native.MoveWindow(handle, (int)Math.Round(s.FullX), (int)Math.Round(s.FullY));
                 SpinLayers.Attach(this, handle, host.Note);
                 Native.UseOwnCaptionButtons(this);
-                acrylic = Native.UseAcrylic(this, Theme.Current.Dark);
+                Native.RoundCorners(this);
                 ApplyTheme();
             };
             Loaded += delegate { FitToWorkArea(); };
@@ -746,7 +774,7 @@ namespace SessionBoard
         public void ApplyTheme()
         {
             Palette p = Theme.Current;
-            root.Background = acrylic ? p.WindowTint : p.WindowSolid;
+            Background = p.Window;
             Native.SetDark(this, p.Dark);
             view = new FullView(host, this, p);
             root.Children.Clear();

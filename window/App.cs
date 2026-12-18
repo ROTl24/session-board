@@ -346,7 +346,7 @@ namespace SessionBoard
         }
     }
 
-    /// <summary>离屏渲染：把界面画在设计稿同款壁纸上存成 PNG，用来自查布局。</summary>
+    /// <summary>离屏渲染：把界面画在设计稿同款的纯色桌面上存成 PNG，用来自查布局。</summary>
     static class Render
     {
         sealed class Host : IBoardHost
@@ -392,14 +392,12 @@ namespace SessionBoard
                 Canvas scene = new Canvas();
                 scene.Width = width;
                 scene.Height = height;
-                scene.Background = Theme.Solid(Theme.Hex(p.Dark ? "#121211" : "#EFE9DD"));
-                Canvas wallpaper = Wallpaper(p.Dark, o.Mode == "island");
-                scene.Children.Add(wallpaper);
+                scene.Background = Theme.Solid(Theme.Hex(p.Dark ? "#0B0B0C" : "#EDEDEF"));
 
                 IslandView island = null;
                 if (o.Mode == "island")
                 {
-                    island = new IslandView(host, null, p, true, null);
+                    island = new IslandView(host, null, p, null);
                     island.Refresh();
                     island.Preview(o.Island);
                     // 场景的边就是屏幕的边：吸边时浮窗窗口有一截在屏幕外面，和真实窗口吸边时的位置一样。
@@ -425,38 +423,29 @@ namespace SessionBoard
                 }
                 else
                 {
+                    // 窗口的圆角、细边框和投影在真窗口上由系统画，这里照着画一个近似的。
                     Rect frame = new Rect(40, 50, 380, 700);
                     Border shadow = new Border();
-                    shadow.Width = frame.Width;
-                    shadow.Height = frame.Height;
+                    shadow.Width = frame.Width - 24;
+                    shadow.Height = frame.Height - 24;
                     shadow.CornerRadius = new CornerRadius(8);
-                    shadow.Background = scene.Background;
-                    shadow.Effect = Ui.Shadow(Theme.Hex("#1F1E1D"), p.Dark ? 0.55 : 0.22, 50, 20);
-                    Canvas.SetLeft(shadow, frame.X);
-                    Canvas.SetTop(shadow, frame.Y);
+                    shadow.Background = Brushes.Black;
+                    shadow.Effect = Ui.Shadow(Colors.Black, p.Dark ? 0.6 : 0.2, 50, 16);
+                    Canvas.SetLeft(shadow, frame.X + 12);
+                    Canvas.SetTop(shadow, frame.Y + 12);
                     scene.Children.Add(shadow);
 
                     Grid window = new Grid();
                     window.Width = frame.Width;
                     window.Height = frame.Height;
+                    window.Background = p.Window;
                     window.Clip = new RectangleGeometry(new Rect(0, 0, frame.Width, frame.Height), 8, 8);
-                    // 近似系统亚克力：同一张壁纸模糊后叠一层半透明底色。
-                    Canvas blurred = Wallpaper(p.Dark, false);
-                    blurred.Margin = new Thickness(-frame.X, -frame.Y, 0, 0);
-                    blurred.Effect = new BlurEffect { Radius = 60, RenderingBias = RenderingBias.Quality };
-                    window.Children.Add(blurred);
-                    Border acrylic = new Border();
-                    acrylic.Background = Theme.Solid(p.Dark ? Theme.Rgba(32, 32, 32, 0.62) : Theme.Rgba(243, 243, 243, 0.55));
-                    window.Children.Add(acrylic);
-                    Grid tint = new Grid();
-                    tint.Background = p.WindowTint;
                     FullView view = new FullView(host, null, p);
-                    tint.Children.Add(view);
-                    window.Children.Add(tint);
+                    window.Children.Add(view);
                     Border rim = new Border();
                     rim.CornerRadius = new CornerRadius(8);
                     rim.BorderThickness = new Thickness(1);
-                    rim.BorderBrush = p.Rim;
+                    rim.BorderBrush = Theme.Solid(p.Dark ? Theme.Rgba(255, 255, 255, 0.09) : Theme.Rgba(0, 0, 0, 0.08));
                     rim.IsHitTestVisible = false;
                     window.Children.Add(rim);
                     Canvas.SetLeft(window, frame.X);
@@ -467,20 +456,6 @@ namespace SessionBoard
 
                 Size size = new Size(width, height);
                 Layout(scene, size);
-                if (island != null)
-                {
-                    // 模拟浮窗背后的模糊层：每块玻璃底下垫一块同形状的模糊壁纸，和真窗口一样只盖一部分。
-                    int at = scene.Children.IndexOf(island);
-                    foreach (GlassShape shape in island.GlassShapes(scene))
-                    {
-                        Canvas blurred = Wallpaper(p.Dark, true);
-                        blurred.Effect = new BlurEffect { Radius = 48, RenderingBias = RenderingBias.Quality };
-                        blurred.Clip = new RectangleGeometry(shape.Bounds, shape.Radius, shape.Radius);
-                        blurred.Opacity = shape.Opacity;
-                        scene.Children.Insert(at++, blurred);
-                    }
-                    Layout(scene, size);
-                }
 
                 RenderTargetBitmap bitmap = new RenderTargetBitmap((int)(width * o.Scale), (int)(height * o.Scale), 96 * o.Scale, 96 * o.Scale, PixelFormats.Pbgra32);
                 bitmap.Render(scene);
@@ -516,40 +491,6 @@ namespace SessionBoard
             DispatcherFrame frame = new DispatcherFrame();
             Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(delegate { frame.Continue = false; }));
             Dispatcher.PushFrame(frame);
-        }
-
-        static Canvas Wallpaper(bool dark, bool island)
-        {
-            Canvas c = new Canvas();
-            c.Width = 460;
-            c.Height = 800;
-            if (island)
-            {
-                Blob(c, dark ? "#8A4630" : "#E59A7C", -90, -60, 280);
-                Blob(c, dark ? "#7A3F57" : "#D58FA8", 340, 40, 160);
-                Blob(c, dark ? "#2F4F72" : "#8DB5DD", 250, 230, 260);
-                Blob(c, dark ? "#4A5A36" : "#A3B587", -40, 300, 220);
-            }
-            else
-            {
-                Blob(c, dark ? "#8A4630" : "#E59A7C", -110, -10, 320);
-                Blob(c, dark ? "#7A3F57" : "#D58FA8", 330, 60, 150);
-                Blob(c, dark ? "#2F4F72" : "#8DB5DD", 280, 330, 280);
-                Blob(c, dark ? "#4A5A36" : "#A3B587", -60, 560, 260);
-                Blob(c, dark ? "#6B5236" : "#E2BD93", 170, 690, 220);
-            }
-            return c;
-        }
-
-        static void Blob(Canvas c, string color, double x, double y, double size)
-        {
-            Ellipse e = new Ellipse();
-            e.Width = size;
-            e.Height = size;
-            e.Fill = Theme.Solid(Theme.Hex(color));
-            Canvas.SetLeft(e, x);
-            Canvas.SetTop(e, y);
-            c.Children.Add(e);
         }
     }
 }

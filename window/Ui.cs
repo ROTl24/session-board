@@ -25,9 +25,10 @@ namespace SessionBoard
         public const string StarTool = "M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z";
         public const string Cross = "M6 6l12 12M18 6L6 18";
 
-        const string MarkWaiting = "M10 5.4v5.4M10 14.3h.01";
-        const string MarkFailed = "M7.1 7.1l5.8 5.8M12.9 7.1l-5.8 5.8";
-        const string MarkCheck = "M5.9 10.3l2.8 2.8 5.4-5.6";
+        // 状态符号按 16×16 的 viewBox 画。
+        const string MarkWaiting = "M8 4.5v4.3M8 11.3h.01";
+        const string MarkFailed = "M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4";
+        const string MarkCheck = "M3.3 8.5l3 3 6.4-6.6";
 
         static ControlTemplate bareButton;
         static readonly System.Collections.Generic.Dictionary<Palette, MenuLook> menuLooks = new System.Collections.Generic.Dictionary<Palette, MenuLook>();
@@ -119,38 +120,29 @@ namespace SessionBoard
             return Glyph(16, 10, Fill(Geometry.Parse(StarSmall), color));
         }
 
-        /// <summary>状态符号：等你处理带一圈光晕，运行中是转圈，其余是实心圆加白色记号。</summary>
+        /// <summary>
+        /// 状态符号，16px：要你处理的（等你、出错）是实心圆加白色记号，最显眼；完成和停下只有一个对勾，
+        /// 停下的用灰色；运行中是转圈。
+        /// </summary>
         public static FrameworkElement Status(Group group, Palette p, bool island)
         {
             if (group == Group.Running) return Spinner(p, island);
-            string mark = group == Group.Waiting ? MarkWaiting : group == Group.Failed ? MarkFailed : MarkCheck;
-            FrameworkElement icon = Glyph(20, 18,
-                Fill(new EllipseGeometry(new Point(10, 10), 9, 9), Theme.Solid(p.StatusColor(group))),
-                Line(mark, Brushes.White, 2.1));
-            return group == Group.Waiting ? Haloed(icon, p, 3.5) : icon;
+            Brush color = Theme.Solid(p.StatusColor(group));
+            if (group == Group.Waiting || group == Group.Failed)
+            {
+                return Glyph(16, 16,
+                    Fill(new EllipseGeometry(new Point(8, 8), 7, 7), color),
+                    Line(group == Group.Waiting ? MarkWaiting : MarkFailed, Brushes.White, group == Group.Waiting ? 1.8 : 1.7));
+            }
+            return Glyph(16, 16, Line(MarkCheck, color, 1.9));
         }
 
-        public static FrameworkElement Haloed(FrameworkElement icon, Palette p, double spread)
+        /// <summary>数据停了：一个空心的钟。</summary>
+        public static FrameworkElement StaleClock(Brush color)
         {
-            Grid host = new Grid();
-            host.Width = 18;
-            host.Height = 18;
-            host.VerticalAlignment = VerticalAlignment.Center;
-            Ellipse halo = new Ellipse();
-            halo.Width = 18 + spread * 2;
-            halo.Height = 18 + spread * 2;
-            halo.Margin = new Thickness(-spread);
-            halo.Fill = Theme.Solid(p.Halo);
-            host.Children.Add(halo);
-            host.Children.Add(icon);
-            return host;
-        }
-
-        public static FrameworkElement StaleClock(Palette p)
-        {
-            return Glyph(20, 18,
-                Fill(new EllipseGeometry(new Point(10, 10), 9, 9), Theme.Solid(p.Idle)),
-                Line("M10 5.8V10l2.8 1.8", Brushes.White, 1.9));
+            return Glyph(16, 16,
+                Line(new EllipseGeometry(new Point(8, 8), 6.4, 6.4), color, 1.5),
+                Line("M8 4.8V8l2.2 1.4", color, 1.5));
         }
 
         public static FrameworkElement Spinner(Palette p, bool island)
@@ -256,42 +248,17 @@ namespace SessionBoard
             el.Opacity = value;
         }
 
-        /// <summary>
-        /// 悬停变亮、按下变暗。highlight 不为空时顶部多一条 1px 内高光（玻璃边缘反光）。
-        /// trigger 是接收鼠标的元素，surface 是变色的那层。
-        /// </summary>
-        public static void Hover(UIElement trigger, Border surface, Color hover, Color press, Color? highlight)
+        /// <summary>悬停时叠上一层颜色，按下时更深。trigger 是接收鼠标的元素，surface 是变色的那层。</summary>
+        public static void Hover(UIElement trigger, Border surface, Color hover, Color press)
         {
             SolidColorBrush fill = new SolidColorBrush(Theme.Clear(hover));
             surface.Background = fill;
-            SolidColorBrush edge = null;
-            Color hi = highlight ?? Colors.Transparent;
-            if (highlight.HasValue)
-            {
-                edge = new SolidColorBrush(Theme.Clear(hi));
-                surface.BorderBrush = edge;
-                surface.BorderThickness = new Thickness(0, 1, 0, 0);
-            }
-            trigger.MouseEnter += delegate
-            {
-                FadeColor(fill, hover, 160);
-                if (edge != null) FadeColor(edge, hi, 160);
-            };
-            trigger.MouseLeave += delegate
-            {
-                FadeColor(fill, Theme.Clear(hover), 200);
-                if (edge != null) FadeColor(edge, Theme.Clear(hi), 200);
-            };
-            trigger.PreviewMouseLeftButtonDown += delegate
-            {
-                FadeColor(fill, press, 60);
-                if (edge != null) FadeColor(edge, Theme.Clear(hi), 60);
-            };
+            trigger.MouseEnter += delegate { FadeColor(fill, hover, 140); };
+            trigger.MouseLeave += delegate { FadeColor(fill, Theme.Clear(hover), 180); };
+            trigger.PreviewMouseLeftButtonDown += delegate { FadeColor(fill, press, 60); };
             trigger.PreviewMouseLeftButtonUp += delegate
             {
-                bool over = trigger.IsMouseOver;
-                FadeColor(fill, over ? hover : Theme.Clear(hover), 140);
-                if (edge != null) FadeColor(edge, over ? hi : Theme.Clear(hi), 140);
+                FadeColor(fill, trigger.IsMouseOver ? hover : Theme.Clear(hover), 140);
             };
         }
 
@@ -305,16 +272,6 @@ namespace SessionBoard
             el.PreviewMouseLeftButtonDown += delegate { spring.To(0.97); };
             el.PreviewMouseLeftButtonUp += delegate { spring.To(1); };
             el.MouseLeave += delegate { spring.To(1); };
-        }
-
-        public static Border Card(Palette p, double radius)
-        {
-            Border card = new Border();
-            card.Background = p.Card;
-            card.BorderBrush = p.Rim;
-            card.BorderThickness = new Thickness(1);
-            card.CornerRadius = new CornerRadius(radius);
-            return card;
         }
 
         public static DropShadowEffect Shadow(Color color, double opacity, double blur, double depth)
@@ -354,14 +311,14 @@ namespace SessionBoard
             frame.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
             frame.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
             frame.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-            frame.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+            frame.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
             frame.SetValue(Border.PaddingProperty, new Thickness(4));
             frame.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 10, 12));
             DropShadowEffect shadow = new DropShadowEffect();
-            shadow.BlurRadius = 14;
+            shadow.BlurRadius = 16;
             shadow.ShadowDepth = 4;
             shadow.Direction = 270;
-            shadow.Opacity = p.Dark ? 0.45 : 0.16;
+            shadow.Opacity = p.Dark ? 0.5 : 0.12;
             shadow.Freeze();
             frame.SetValue(UIElement.EffectProperty, shadow);
             FrameworkElementFactory items = new FrameworkElementFactory(typeof(StackPanel));
@@ -374,7 +331,7 @@ namespace SessionBoard
 
             FrameworkElementFactory row = new FrameworkElementFactory(typeof(Border), "Bd");
             row.SetValue(Border.BackgroundProperty, Brushes.Transparent);
-            row.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+            row.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
             row.SetValue(Border.PaddingProperty, new Thickness(10, 6, 22, 6));
             row.SetValue(FrameworkElement.MinWidthProperty, 120.0);
             FrameworkElementFactory header = new FrameworkElementFactory(typeof(ContentPresenter));
@@ -411,6 +368,95 @@ namespace SessionBoard
     }
 
     /// <summary>
+    /// 一块实色面板：最底下一层投影，上面是底色、内容，最上面一圈细描边。
+    /// 投影源比形状往里收一截，投影集中在下沿；底色不透明，所以投影只在形状外面看得见。
+    /// 圆角可以随时改（浮窗工具条变形时用）。
+    /// </summary>
+    sealed class Sheet : Grid
+    {
+        readonly Grid shadowHost;
+        readonly Border caster;
+        readonly Border fill;
+        readonly Border ring;
+        public readonly Border Content;
+        readonly double inset;
+        double radius;
+        bool clipContent;
+
+        public Sheet(double radius, Brush background, Brush ringBrush, DropShadowEffect shadow, double shadowInset)
+        {
+            inset = shadowInset;
+            shadowHost = new Grid();
+            shadowHost.IsHitTestVisible = false;
+            caster = new Border();
+            caster.Background = Brushes.Black;
+            caster.Margin = new Thickness(inset);
+            // 面板自己不对齐整像素时（变形中的胶囊），投影的位置照常对齐，和别的面板一样。
+            caster.UseLayoutRounding = true;
+            caster.Effect = shadow;
+            if (shadow == null) shadowHost.Visibility = Visibility.Collapsed;
+            shadowHost.Children.Add(caster);
+            Children.Add(shadowHost);
+
+            fill = new Border();
+            fill.Background = background;
+            Children.Add(fill);
+
+            Content = new Border();
+            Children.Add(Content);
+
+            ring = new Border();
+            ring.BorderBrush = ringBrush;
+            ring.BorderThickness = new Thickness(1);
+            ring.IsHitTestVisible = false;
+            Children.Add(ring);
+
+            SizeChanged += delegate { Reshape(); };
+            SetRadius(radius);
+        }
+
+        public double Radius
+        {
+            get { return radius; }
+            set { if (value != radius) SetRadius(value); }
+        }
+
+        /// <summary>投影深浅，0 到 1。叠起时前面的卡片投影要淡，不然后面那张露出的边会被压成一道灰条。</summary>
+        public double ShadowLevel
+        {
+            set { shadowHost.Opacity = Math.Max(0, Math.Min(1, value)); }
+        }
+
+        /// <summary>内容按圆角裁剪：胶囊变窄时，里面放不下的部分不露出去。</summary>
+        public bool ClipContent
+        {
+            set
+            {
+                clipContent = value;
+                Reshape();
+            }
+        }
+
+        void SetRadius(double r)
+        {
+            radius = r;
+            caster.CornerRadius = new CornerRadius(Math.Max(0, r - inset));
+            fill.CornerRadius = new CornerRadius(r);
+            ring.CornerRadius = new CornerRadius(r);
+            Reshape();
+        }
+
+        void Reshape()
+        {
+            double w = ActualWidth;
+            double h = ActualHeight;
+            if (w <= 0 || h <= 0) return;
+            double r = Math.Min(radius, Math.Min(w, h) / 2);
+            Content.Clip = clipContent ? new RectangleGeometry(new Rect(0, 0, w, h), r, r) : null;
+        }
+    }
+
+    /// <summary>
     /// 运行中的转圈（20×20 的 viewBox 缩放到占位大小）。所在窗口有合成层时，这里只占位置，
     /// 转圈由合成层画、系统合成器旋转，进程每帧不用做事；没有合成层时（离屏渲染、系统不支持）自己画，
     /// 用 WPF 动画旋转，而且只在看得见时转。
@@ -429,8 +475,8 @@ namespace SessionBoard
             Arc = p.Running;
             Track = p.RunningTrack;
             this.island = island;
-            Width = 18;
-            Height = 18;
+            Width = 16;
+            Height = 16;
             VerticalAlignment = VerticalAlignment.Center;
             drawing = new Canvas();
             drawing.Width = 20;
@@ -540,7 +586,7 @@ namespace SessionBoard
 
         /// <summary>
         /// 动画改了界面之后触发：这一帧的动画都推进完通知一次，弹簧直接到位时立即一次。
-        /// 跟着界面位置和透明度走的模糊层、转圈合成层靠它同步。
+        /// 转圈的合成层靠它跟上界面的位置和透明度。
         /// </summary>
         public static event Action Changed;
 
@@ -910,7 +956,7 @@ namespace SessionBoard
 
     /// <summary>
     /// 覆盖式滚动条：静止时隐藏；滚动时出现 4px 细条；指针移到右侧 12px 内加宽到 8px；
-    /// 拖动时变陶土色。停止滚动 1 秒后淡出。滚轮滚动用弹簧过渡。
+    /// 拖动时变成强调色。停止滚动 1 秒后淡出。滚轮滚动用弹簧过渡。
     /// </summary>
     sealed class OverlayScrollBar : Grid
     {
@@ -944,7 +990,7 @@ namespace SessionBoard
             Opacity = 0;
 
             lane = new Border();
-            lane.Background = palette.Lane;
+            lane.Background = palette.ScrollLane;
             lane.Opacity = 0;
             Children.Add(lane);
 

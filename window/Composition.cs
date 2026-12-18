@@ -60,11 +60,11 @@ namespace SessionBoard
             }
         }
 
-        /// <summary>把一棵视觉树挂到窗口上。topmost 为 true 时盖在窗口自己画的内容上面，否则垫在下面。</summary>
-        public static WinComp.CompositionTarget Attach(IntPtr hwnd, bool topmost)
+        /// <summary>把一棵视觉树挂到窗口上，盖在窗口自己画的内容上面。</summary>
+        public static WinComp.CompositionTarget Attach(IntPtr hwnd)
         {
             IntPtr raw;
-            ((ICompositorDesktopInterop)(object)Compositor).CreateDesktopWindowTarget(hwnd, topmost, out raw);
+            ((ICompositorDesktopInterop)(object)Compositor).CreateDesktopWindowTarget(hwnd, true, out raw);
             try
             {
                 return (WinComp.CompositionTarget)Marshal.GetObjectForIUnknown(raw);
@@ -175,7 +175,7 @@ namespace SessionBoard
         {
             this.window = window;
             compositor = Composition.Compositor;
-            target = Composition.Attach(hwnd, true);
+            target = Composition.Attach(hwnd);
             root = compositor.CreateContainerVisual();
             target.Root = root;
             onLayout = delegate { Schedule(); };

@@ -429,7 +429,6 @@ const SOURCES = [
   'Theme.cs',
   'Native.cs',
   'Ui.cs',
-  'Glass.cs',
   'Composition.cs',
   'MainWindow.cs',
   'IslandWindow.cs',
