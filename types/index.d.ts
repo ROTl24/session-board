@@ -47,6 +47,8 @@ export type WriterSnapshot = Omit<BoardSnapshot, 'version'> & {
   version: 2
   /** 上次成功请求的开始时间，用于跨写者排除迟到的旧请求；writtenAt 仍是成功完成时间。 */
   requestedAt: number
+  /** 写者按结果长度算出的、下次读会话列表的条数；刚启动的会话照它读。0.2.23 及更早的写者没有。 */
+  listLimit?: number
 }
 
 /**

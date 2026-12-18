@@ -39,7 +39,11 @@ const MIN_LIST_LIMIT = 12
  */
 const TICK_MS = 5_000
 const FIRST_TICK_MS = 1_500
-/** 有人在看（本会话的看板面板摆着，或独立窗口开着）时，会话列表最多这么旧。 */
+/**
+ * 有人在看（本会话的看板面板摆着，或独立窗口开着）时，会话列表最多这么旧。有会话在运行时用 BUSY_FRESH_MS：
+ * 跑着本插件的会话状态一变会自己马上刷新，其余会话（插件没加载的、别处的）完成或要你处理，只能靠这个间隔发现。
+ */
+const BUSY_FRESH_MS = 5_000
 const FRESH_MS = 15_000
 /** 没人在看、只为关注提醒读时，最多这么旧；没有关注的会话时不读。 */
 const IDLE_FRESH_MS = 120_000
@@ -182,7 +186,7 @@ function snapshotRowOf(item: unknown): (BoardRow & { starred: boolean }) | null 
 /** 解析一份快照文件；版本或时间对不上时返回 null。 */
 export function snapshotOf(value: unknown): WriterSnapshot | null {
   if (value === null || typeof value !== 'object') return null
-  const { version, requestedAt, writtenAt, checkedAt, error, rows } = value as Record<string, unknown>
+  const { version, requestedAt, writtenAt, checkedAt, error, rows, listLimit } = value as Record<string, unknown>
   if (version !== 2 || !isFiniteNumber(requestedAt) || !isFiniteNumber(writtenAt) || !Array.isArray(rows)) return null
   return {
     version: 2,
@@ -191,6 +195,7 @@ export function snapshotOf(value: unknown): WriterSnapshot | null {
     checkedAt: isFiniteNumber(checkedAt) ? checkedAt : writtenAt,
     error: typeof error === 'string' ? error : null,
     rows: rows.map(snapshotRowOf).filter((row): row is BoardRow & { starred: boolean } => row !== null),
+    ...(Number.isInteger(listLimit) && (listLimit as number) > 0 ? { listLimit: listLimit as number } : {}),
   }
 }
 
@@ -443,6 +448,7 @@ async function writeSnapshot(
       checkedAt: writtenAt,
       error: null,
       rows: rows.map(row => ({ ...row, starred: starred.includes(row.id) })),
+      listLimit,
     }
     loadedOwnSnapshot = true
     await writeJson($, `${SNAPSHOTS_DIR}/${writer}`, ownSnapshot)
@@ -505,9 +511,11 @@ async function callSessions(
  * 这次读多少个会话：上次结果的每条平均长度能让这次的结果落在 RESULT_BUDGET 以内。
  * 有的引擎版本在结果太长时给的不是会话列表，而是一句「结果太长、已存到文件」；
  * 这时减半重读，并把减半后的条数记成上限，之后按长度算出的条数也不超过它（插件重新加载后从头试起）。
+ * 本会话还没读过时，照最新快照的写者算出的条数读，免得刚启动的会话只读 40 条、看板一下少掉一截。
  */
 let listLimit = FIRST_LIST_LIMIT
 let listCeiling = MAX_LIST_LIMIT
+let hasMeasuredLimit = false
 
 async function listSessions($: EngineInterface): Promise<BoardRow[]> {
   for (;;) {
@@ -520,6 +528,7 @@ async function listSessions($: EngineInterface): Promise<BoardRow[]> {
     if (rows.length > 0) {
       const fits = Math.floor((RESULT_BUDGET * rows.length) / text.length)
       listLimit = Math.min(listCeiling, Math.max(MIN_LIST_LIMIT, fits))
+      hasMeasuredLimit = true
     }
     return rows
   }
@@ -836,7 +845,10 @@ async function latestSnapshot($: EngineInterface): Promise<LatestSnapshot | unde
 
 /** 别的会话读到了更新的列表：直接用它，本会话不用再调会话工具。 */
 async function adopt($: EngineInterface, latest: LatestSnapshot | undefined): Promise<void> {
-  if (latest === undefined || latest.snapshot.requestedAt <= appliedRequestedAt) return
+  if (latest === undefined) return
+  const shared = latest.snapshot.listLimit
+  if (!hasMeasuredLimit && shared !== undefined) listLimit = Math.min(listCeiling, Math.max(MIN_LIST_LIMIT, shared))
+  if (latest.snapshot.requestedAt <= appliedRequestedAt) return
   const rows = latest.snapshot.rows.map(({ starred: _, ...row }) => row)
   await applyRows($, rows, latest.snapshot.requestedAt, latest.snapshot.writtenAt)
 }
@@ -848,11 +860,14 @@ async function isPaneShown($: EngineInterface): Promise<boolean> {
 }
 
 /**
- * 看板的列表最多可以多旧：有人在看（独立窗口开着，或本会话的看板面板摆着）时 FRESH_MS，
- * 只为关注提醒时 IDLE_FRESH_MS；都用不着时返回 undefined，不读。
+ * 看板的列表最多可以多旧：有人在看（独立窗口开着，或本会话的看板面板摆着）时，
+ * 有会话在运行就是 BUSY_FRESH_MS，否则 FRESH_MS；只为关注提醒时 IDLE_FRESH_MS；都用不着时返回 undefined，不读。
  */
-async function freshness($: EngineInterface): Promise<number | undefined> {
-  if ((await isWindowOpen($)) || (await isPaneShown($))) return FRESH_MS
+async function freshness($: EngineInterface, latest: LatestSnapshot | undefined): Promise<number | undefined> {
+  if ((await isWindowOpen($)) || (await isPaneShown($))) {
+    const isAnyRunning = latest === undefined || latest.snapshot.rows.some(row => groupOf(row) === 'running')
+    return isAnyRunning ? BUSY_FRESH_MS : FRESH_MS
+  }
   // 读文件而不是 stars 原子：会话刚启动、还没用上任何列表时原子是空的，窗口里点的关注也只在文件里。
   return (await loadStars($)).length > 0 ? IDLE_FRESH_MS : undefined
 }
@@ -860,6 +875,7 @@ async function freshness($: EngineInterface): Promise<number | undefined> {
 /**
  * 本会话这次要不要自己读会话列表。最新的列表是别的会话读的，要比自己读的多等 TAKEOVER_MS，
  * 所以平时只有一个会话在读，其他会话都用它的快照。isKick 表示本会话状态刚变：有人用得上就马上读。
+ * 每 TICK_MS 才看一次，差不到半格也算到时间，不然 15 秒会拖到下一格的 20 秒。
  */
 async function isPollDue(
   $: EngineInterface,
@@ -867,14 +883,15 @@ async function isPollDue(
   now: number,
   isKick: boolean,
 ): Promise<boolean> {
-  const fresh = await freshness($)
+  const fresh = await freshness($, latest)
   if (fresh === undefined) return false
   if (isKick) return true
-  if (now - polledAt < fresh) return false
+  const slack = TICK_MS / 2
+  if (now - polledAt < fresh - slack) return false
   if (latest === undefined) return true
   const { writer } = await pluginData($)
   const wait = latest.name === `${writer}.json` ? fresh : fresh + TAKEOVER_MS
-  return now - latest.snapshot.requestedAt >= wait
+  return now - latest.snapshot.requestedAt >= wait - slack
 }
 
 /** rows 是要列出的会话，total 是这一组实际有多少个。 */

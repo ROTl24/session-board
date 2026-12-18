@@ -844,7 +844,7 @@ test('读成功后又失败：本写者快照保留上次会话，更新检查�
   on('mcp.call', (_, e) => {
     if (failing) return result('ccd_session_mgmt is not connected', true)
     if (e.tool === 'get_session') return result('unknown session self', true)
-    return result(JSON.stringify([rawOf(RUNNING)]))
+    return result(JSON.stringify([rawOf(WORKTREE)]))
   })
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -857,23 +857,23 @@ test('读成功后又失败：本写者快照保留上次会话，更新检查�
   expect(board()).toMatchObject({ writtenAt: NOW + 1_500, checkedAt: NOW + 1_500, error: null })
 
   failing = true
-  // 自己读的列表满 15 秒才重读，按 5 秒一次的检查落在第 20 秒。错误只写自己的 slot；窗口再决定是否给最新成功列表显示该错误。
-  await clock.advance(18_500)
-  expect(board()).toMatchObject({ writtenAt: NOW + 1_500, checkedAt: NOW + 20_000, error: 'ccd_session_mgmt is not connected' })
+  // 没有会话在运行，自己读的列表满 15 秒就重读：落在第 15 秒的检查。错误只写自己的 slot；窗口再决定是否给最新成功列表显示该错误。
+  await clock.advance(13_500)
+  expect(board()).toMatchObject({ writtenAt: NOW + 1_500, checkedAt: NOW + 15_000, error: 'ccd_session_mgmt is not connected' })
   // 失败后也隔 15 秒再试。
   await clock.advance(10_000)
-  expect(board().checkedAt).toBe(NOW + 20_000)
+  expect(board().checkedAt).toBe(NOW + 15_000)
   await clock.advance(5_000)
   expect(board()).toMatchObject({
     writtenAt: NOW + 1_500,
-    checkedAt: NOW + 35_000,
+    checkedAt: NOW + 30_000,
     error: 'ccd_session_mgmt is not connected',
   })
-  expect(board().rows.map(row => row.id)).toEqual(['local_a'])
+  expect(board().rows.map(row => row.id)).toEqual(['local_b'])
 
   failing = false
   await clock.advance(15_000)
-  expect(board()).toMatchObject({ writtenAt: NOW + 50_000, checkedAt: NOW + 50_000, error: null })
+  expect(board()).toMatchObject({ writtenAt: NOW + 45_000, checkedAt: NOW + 45_000, error: null })
 })
 
 /** 开一个桌面会话，记下弹出的提示。 */
@@ -976,8 +976,8 @@ test('桌面会话一开始就读不到会话列表：不停止轮询，并把�
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.advance(60_000)
 
-  // 第 1.5 秒读一次，之后每 15 秒（按 5 秒一次的检查）：20、35、50 秒，超过放弃的 3 次也接着读
-  expect(lists).toBe(4)
+  // 第 1.5 秒读一次，之后每 15 秒：15、30、45、60 秒，超过放弃的 3 次也接着读
+  expect(lists).toBe(5)
   const board = JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}') as BoardSnapshot
   expect(board.error).toBe('ccd_session_mgmt is not connected')
 })
@@ -1383,7 +1383,7 @@ test('读不到会话列表时不清理：旧快照可能是窗口唯一能用�
 // ───────────────────────── 少调会话工具 ─────────────────────────
 
 /** 别的会话（写者 id-other）在 requestedAt 读到 rows，写成快照。 */
-function putSnapshot(files: ReturnType<typeof fakeFiles>, requestedAt: number, rows: Fake[]) {
+function putSnapshot(files: ReturnType<typeof fakeFiles>, requestedAt: number, rows: Fake[], listLimit?: number) {
   const path = '/data/snapshots/id-other.json'
   const parsed = parseSessions(JSON.stringify(rows.map(rawOf)))
   files.disk.set(path, JSON.stringify({
@@ -1393,6 +1393,7 @@ function putSnapshot(files: ReturnType<typeof fakeFiles>, requestedAt: number, r
     checkedAt: requestedAt + 100,
     error: null,
     rows: parsed.map(row => ({ ...row, starred: false })),
+    listLimit,
   }))
   files.mtimes.set(path, requestedAt + 100)
 }
@@ -1418,13 +1419,13 @@ test('别的会话刚读过列表：直接用它的快照，不调会话工具�
 })
 
 test('别的会话的列表停更后，多等 8 秒由本会话接手；之后自己的列表满 15 秒就重读', async ($, on) => {
-  const { clock, calls, files } = setup(on, () => [RUNNING])
+  const { clock, calls, files } = setup(on, () => [WORKTREE])
   files.controls.isWindowOpen = true
   putSnapshot(files, NOW, [WORKTREE])
   await startSession($, on)
   const lists = () => calls.filter(tool => tool === 'list_sessions').length
 
-  // 15 + 8 = 23 秒，按 5 秒一次的检查落在第 25 秒。
+  // 没有会话在运行：15 + 8 = 23 秒，按 5 秒一次的检查落在第 25 秒。
   await clock.advance(20_000)
   expect(lists()).toBe(0)
   await clock.advance(5_000)
@@ -1442,7 +1443,8 @@ test('没人在看时：有关注的会话 2 分钟读一次，没有关注的�
 
   await clock.advance(1_500)
   expect(lists()).toBe(1)
-  await clock.advance(118_500)
+  // 第 2 分钟那次检查离上次读差 1.5 秒，不到半格，算到时间。
+  await clock.advance(113_500)
   expect(lists()).toBe(1)
   await clock.advance(5_000)
   expect(lists()).toBe(2)
@@ -1488,11 +1490,14 @@ test('本会话那一行 60 秒内只读一次，本会话状态变了就重读'
 
   await clock.advance(1_500)
   expect(selfReads()).toBe(1)
-  // 第 20、35、50 秒照常读列表，本会话那一行用上次的。
+  // 本会话在运行，第 5、10……50 秒照常读列表，本会话那一行用上次的。
   await clock.advance(50_000)
-  expect(calls.filter(tool => tool === 'list_sessions')).toHaveLength(4)
+  expect(calls.filter(tool => tool === 'list_sessions')).toHaveLength(11)
   expect(selfReads()).toBe(1)
-  await clock.advance(15_000)
+  // 第 60 秒那次离上次读本会话还差 1.5 秒，第 65 秒才重读。
+  await clock.advance(10_000)
+  expect(selfReads()).toBe(1)
+  await clock.advance(5_000)
   expect(selfReads()).toBe(2)
 
   await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
@@ -1508,4 +1513,51 @@ test('快照里认不出的行跳过，版本或时间不对的整份不用', ()
   expect(snapshotOf({ version: 1, requestedAt: NOW, writtenAt: NOW, rows: [] })).toBeNull()
   expect(snapshotOf({ version: 2, writtenAt: NOW, rows: [] })).toBeNull()
   expect(snapshotOf('[]')).toBeNull()
+  const withLimit = (listLimit: unknown) => snapshotOf({ version: 2, requestedAt: NOW, writtenAt: NOW, rows: [], listLimit })
+  expect(withLimit(57)?.listLimit).toBe(57)
+  for (const bad of [0, -3, 1.5, '57', null]) expect(withLimit(bad)).not.toHaveProperty('listLimit')
+})
+
+test('有会话在运行时每 5 秒读一次列表，都停下后回到 15 秒一次', async ($, on) => {
+  let sessions = [RUNNING]
+  const { clock, calls, files } = setup(on, () => sessions)
+  files.controls.isWindowOpen = true
+  await startSession($, on)
+  const lists = () => calls.filter(tool => tool === 'list_sessions').length
+
+  await clock.advance(1_500)
+  expect(lists()).toBe(1)
+  // 第 5 秒那次离上次读 3.5 秒，差不到半格，算到时间。
+  await clock.advance(3_500)
+  expect(lists()).toBe(2)
+  await clock.advance(5_000)
+  expect(lists()).toBe(3)
+
+  sessions = [WORKTREE]
+  await clock.advance(5_000)
+  expect(lists()).toBe(4)
+  await clock.advance(10_000)
+  expect(lists()).toBe(4)
+  await clock.advance(5_000)
+  expect(lists()).toBe(5)
+})
+
+test('刚启动的会话照最新快照里写者算好的条数读，不从 40 条试起', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const files = fakeFiles(on, {}, () => clock.now())
+  files.controls.isWindowOpen = true
+  const limits: number[] = []
+  on('mcp.call', (_, e) => {
+    if (e.tool === 'get_session') return result('unknown session self', true)
+    limits.push(Number(e.args?.limit))
+    return result(JSON.stringify([rawOf(WORKTREE)], null, 2))
+  })
+  putSnapshot(files, NOW - MINUTE, [WORKTREE], 57)
+  await startSession($, on)
+  await clock.advance(1_500)
+
+  expect(limits).toEqual([57])
+  // 自己按这次结果的长度算出下次的条数，也写进快照给后启动的会话用。
+  const own = snapshotOf(JSON.parse(files.disk.get('/data/snapshots/id-s1.json') ?? '{}'))
+  expect(own?.listLimit).toBe(100)
 })
