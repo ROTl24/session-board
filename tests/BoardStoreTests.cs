@@ -28,6 +28,7 @@ namespace SessionBoard
                 StopContract(Path.Combine(root, "stop"), args[1]);
                 ParallelStars(Path.Combine(root, "parallel"));
                 HiddenSessionsSurviveRestart(Path.Combine(root, "hidden"));
+                AliveMarker(Path.Combine(root, "alive"));
                 Console.WriteLine("BoardStore: " + assertions + " assertions passed");
                 return 0;
             }
@@ -49,6 +50,25 @@ namespace SessionBoard
             Write(root, "window.json", "{\"mode\":\"island\",\"pinned\":true}");
             settings = Settings.Load(root);
             Check(settings.Mode == "island" && settings.Pinned && settings.IslandHidden.Count == 0, "旧 window.json 没有移除记录时其他偏好照常读取");
+        }
+
+        /// <summary>插件看 window.alive 的修改时间决定读会话列表的频率：开着就有，关掉就删。</summary>
+        static void AliveMarker(string root)
+        {
+            Directory.CreateDirectory(root);
+            string alive = Path.Combine(root, "window.alive");
+            using (new BoardStore(root, Dispatcher.CurrentDispatcher)) { }
+            Check(!File.Exists(alive), "没启动的 BoardStore（离屏渲染）不应写 window.alive");
+            File.WriteAllText(alive, "0");
+            File.SetLastWriteTimeUtc(alive, DateTime.UtcNow.AddMinutes(-5));
+            using (new BoardStore(root, Dispatcher.CurrentDispatcher)) { }
+            Check(File.Exists(alive), "没启动的 BoardStore 不应删掉正开着的窗口的 window.alive");
+            using (BoardStore store = new BoardStore(root, Dispatcher.CurrentDispatcher))
+            {
+                store.Start();
+                Check(File.Exists(alive) && DateTime.UtcNow - File.GetLastWriteTimeUtc(alive) < TimeSpan.FromSeconds(30), "启动后必须马上改写 window.alive");
+            }
+            Check(!File.Exists(alive), "窗口关闭时必须删掉 window.alive");
         }
 
         static void Check(bool ok, string message)

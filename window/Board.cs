@@ -404,10 +404,12 @@ namespace SessionBoard
     /// </summary>
     sealed class BoardStore : IDisposable
     {
-        // 插件每 10 秒写一次；超过一分钟没写，说明没有开着的 Claude 会话在更新它。
+        // 窗口开着时，总有一个会话每 15 秒左右读一次会话列表并写快照；超过一分钟没写，说明没有开着的 Claude 会话在更新它。
         const long StaleAfterMs = 60000;
-        // 插件每次刷新（10 秒）都重写自己的 peers 文件；30 秒没写就当它不在了。
+        // 窗口开着时，各会话至少每 10 秒重写一次自己的 peers 文件；30 秒没写就当它不在了。
         const long PeerAliveMs = 30000;
+        // 窗口开着时每隔这么久改一次 window.alive；插件据此判断要不要常读会话列表、写 peers 文件。
+        static readonly TimeSpan AliveEvery = TimeSpan.FromSeconds(10);
         // 插件 10 秒内没取走的停止请求会作废，按钮也就不再显示“正在停止”。
         const long StopPendingMs = 10000;
 
@@ -426,10 +428,12 @@ namespace SessionBoard
         readonly string snapshotsDir;
         readonly string peersDir;
         readonly string requestsDir;
+        readonly string alivePath;
         readonly Dispatcher dispatcher;
         FileSystemWatcher watcher;
         DispatcherTimer poll;
         DispatcherTimer debounce;
+        DispatcherTimer alive;
         string starsStamp = "";
         HashSet<string> stars;
         sealed class SnapshotFile
@@ -462,6 +466,7 @@ namespace SessionBoard
             snapshotsDir = Path.Combine(dir, "snapshots");
             peersDir = Path.Combine(dir, "peers");
             requestsDir = Path.Combine(dir, "requests-v2");
+            alivePath = Path.Combine(dir, "window.alive");
             Snapshot = new Snapshot();
             Load(Clock.Now());
             shown = Summary(Clock.Now());
@@ -476,6 +481,10 @@ namespace SessionBoard
             // 文件监视偶尔会漏事件（尤其是改名替换），所以再加一个两秒的轮询兜底。
             // 轮询只看文件的修改时间和大小，没变就不读文件。
             poll = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, delegate { CheckForChanges(); }, dispatcher);
+
+            // 不是 .json，不会触发下面的文件监视。
+            TouchAlive();
+            alive = new DispatcherTimer(AliveEvery, DispatcherPriority.Background, delegate { TouchAlive(); }, dispatcher);
 
             try
             {
@@ -494,6 +503,20 @@ namespace SessionBoard
             catch (Exception)
             {
                 watcher = null;
+            }
+        }
+
+        /// <summary>告诉插件窗口还开着：改写 window.alive，插件只看它的修改时间。</summary>
+        void TouchAlive()
+        {
+            try
+            {
+                Directory.CreateDirectory(Dir);
+                File.WriteAllText(alivePath, Clock.Now().ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+            catch (Exception)
+            {
+                // 下一次再写；写不成时插件按窗口关着处理，只是少读几次会话列表。
             }
         }
 
@@ -909,6 +932,11 @@ namespace SessionBoard
             if (watcher != null) watcher.Dispose();
             if (poll != null) poll.Stop();
             if (debounce != null) debounce.Stop();
+            if (alive != null)
+            {
+                alive.Stop();
+                try { File.Delete(alivePath); } catch (Exception) { }
+            }
         }
     }
 
