@@ -1028,6 +1028,8 @@ namespace SessionBoard
         public bool Pinned;
         public bool IdleOpen;
         public bool IslandStarred;
+        /// <summary>浮窗玻璃的通透程度。</summary>
+        public Clarity Glass = Clarity.Regular;
         /// <summary>
         /// 点 × 从浮窗移除的会话：不再出卡片，也不再提醒，直到在完整窗口里放回。
         /// 会话列表只取最近的一批，暂时不在列表里的 ID 也留着，再出现时仍然不打扰。
@@ -1063,6 +1065,11 @@ namespace SessionBoard
                 s.Pinned = Json.Bool(d, "pinned");
                 s.IdleOpen = Json.Bool(d, "idleOpen");
                 s.IslandStarred = Json.Bool(d, "islandStarred");
+                switch (Json.Str(d, "glass"))
+                {
+                    case "clear": s.Glass = Clarity.Clear; break;
+                    case "frosted": s.Glass = Clarity.Frosted; break;
+                }
                 object hidden;
                 if (d.TryGetValue("islandHidden", out hidden) && hidden is List<object>) s.IslandHidden.UnionWith(((List<object>)hidden).OfType<string>());
                 switch (Json.Str(d, "islandDock"))
@@ -1096,6 +1103,7 @@ namespace SessionBoard
             d["pinned"] = Pinned;
             d["idleOpen"] = IdleOpen;
             d["islandStarred"] = IslandStarred;
+            d["glass"] = Glass.ToString().ToLowerInvariant();
             d["islandHidden"] = IslandHidden;
             if (IslandDock != DockEdge.None) d["islandDock"] = IslandDock.ToString().ToLowerInvariant();
             if (!double.IsNaN(FullX)) d["fullX"] = Math.Round(FullX);

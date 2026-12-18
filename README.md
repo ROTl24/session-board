@@ -5,12 +5,12 @@
 <h1>克劳德之窗</h1>
 
 <p>
-  <strong>跨项目的 Claude 桌面端会话看板与 Windows 浮窗</strong><br />
+  <strong>跨项目的 Claude 桌面端会话看板与 Windows 玻璃浮窗</strong><br />
   一眼掌握所有并行会话的真实状态——在等你回复、刚完成、报错还是正在思考——告别侧边栏里反复展开与滚动查找。
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/version-0.2.25-D97757?style=flat-square" alt="Version 0.2.25" />
+  <img src="https://img.shields.io/badge/version-0.2.26-D97757?style=flat-square" alt="Version 0.2.26" />
   <img src="https://img.shields.io/badge/Claude_Desktop-Plugin-1F1E1D?style=flat-square" alt="Claude Desktop Plugin" />
   <img src="https://img.shields.io/badge/platform-Windows_10_%2F_11-2A78D6?style=flat-square" alt="Windows 10 / 11" />
   <img src="https://img.shields.io/badge/UI-WPF_%2B_Composition-2E9E4F?style=flat-square" alt="WPF + Windows.UI.Composition" />
@@ -32,7 +32,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.png" />
-  <img src="docs/images/hero-light.png" alt="session-board 完整窗口与浮窗预览" width="100%" />
+  <img src="docs/images/hero-light.png" alt="session-board 完整窗口与玻璃浮窗预览" width="100%" />
 </picture>
 
 <p>
@@ -52,7 +52,7 @@
 | **优先级自动归类** | 跨所有项目聚合会话，按处理紧急度排序：**等你处理 → 出错 → 完成未读 → 运行中 → 已停下**，一秒聚焦最该处理的任务。 |
 | **双形态无缝协同** | 支持聊天旁的 Claude 内置面板与小组件（`/session-board`），也支持脱离 Claude 独立存在的 Windows 原生窗口与顶置浮窗（`/session-board-window`）。 |
 | **实时进度与一键停止** | 浮窗卡片第二行直出各会话当前动作（`正在思考`、`已搜索“…”`、`已读 README.md` 或回复首行），悬停即可一键关注、跳转或 **远程停止** 当前轮次。 |
-| **简洁界面与物理动效** | 中性灰白的实色界面，卡片靠细描边和浅投影分层，颜色只用在状态上；DWM 垂直同步统一帧时钟、弹簧变形、惯性甩动、三边磁吸胶囊与局部精准刷新。 |
+| **Tone 风格玻璃与物理动效** | 浮窗的工具条和卡片照 [Tone UI](https://tonenote.chendahuang.com/) 复刻浮层玻璃：系统背景模糊、半透明底色、亮边和跟着指针的高光，右键可切换清透 / 标准 / 雾面；完整窗口的托盘和卡片保持实色，颜色只用在状态上；DWM 垂直同步统一帧时钟、弹簧变形、惯性甩动、三边磁吸胶囊与局部精准刷新。 |
 | **多屏混合 DPI 自适应** | 内置 `PerMonitorV2` 声明，在 150% 笔记本屏与 100% 外接屏间自由拖拽不发虚，跨屏磁吸与停靠比例精准换算。 |
 | **零额外依赖、即装即用** | 无需安装额外运行时或预编译二进制；首次打开独立窗口时自动调用 Windows 自带 `.NET Framework 4` 编译器（`csc.exe`）按需编译并缓存。 |
 
@@ -74,7 +74,7 @@
 
 ### 完整窗口：浅色与深色双主题
 
-跟随 Windows 系统浅色 / 深色模式自动切换。会话按分组放在圆角托盘里，一个会话一张卡片；支持「全部 / 关注」快速筛选、悬停一键星标、置顶以及一键收起为浮窗。
+跟随 Windows 系统浅色 / 深色模式自动切换。会话按分组放在圆角托盘里，一个会话一张卡片；支持「全部 / 关注」快速筛选（选中项下面是一颗水滴状的小玻璃）、悬停一键星标、置顶以及一键收起为浮窗。列表往下滚时，标题栏变成一条玻璃，透出底下模糊过的卡片。
 
 <table>
   <tr>
@@ -103,7 +103,21 @@
 
 ### 浮窗：全状态交互
 
-浮窗始终置顶。工具条和卡片是不透明的面板（浅色白底、深色深灰底），一圈细描边加下沿的浅投影，背后桌面再花也看得清。以下预览随 GitHub 主题自动呈现浅色 / 深色效果：
+浮窗始终置顶。工具条和卡片是浮在桌面上的玻璃：背后的桌面经系统模糊，再盖一层半透明底色、从上往下的白色渐变、1px 细边和左上角最亮的亮边；指针移上去，玻璃上跟着亮起一团柔光。在工具条上点右键可以换玻璃的通透程度：
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/island-glass-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/island-glass-light.png" />
+    <img src="docs/images/island-glass-light.png" alt="浮窗玻璃的清透、标准、雾面三档" width="94%" />
+  </picture>
+  <br />
+  <sub><strong>清透</strong> — 底色最薄，背后的颜色透出来 &nbsp;|&nbsp; <strong>标准</strong>（默认） &nbsp;|&nbsp; <strong>雾面</strong> — 底色最厚，背后再花也看得清</sub>
+</div>
+
+<br />
+
+以下预览随 GitHub 主题自动呈现浅色 / 深色效果：
 
 <div align="center">
   <picture>
@@ -289,7 +303,7 @@ flowchart LR
 ```
 
 <details>
-<summary><strong>展开查看技术实现细节（原子文件 IPC、按需编译、实色浮窗与合成层转圈）</strong></summary>
+<summary><strong>展开查看技术实现细节（原子文件 IPC、按需编译、玻璃浮窗与合成层转圈）</strong></summary>
 
 <br />
 
@@ -299,7 +313,8 @@ flowchart LR
 - **实时动态与远程停止**：独立窗口开着时，每个活跃会话独立写入 `peers/<会话 id>.json`（一轮内动态变化约 0.4 秒合并写入一次，至少每 10 秒续写一次，关闭会话自动删除，窗口只认 30 秒内文件）；窗口没开时不写。停止请求写入 `requests-v2/<会话编码>/<轮次编码>.stop`；目标会话每 0.7 秒检查，只有协议、轮次和 10 秒有效期均匹配才中止。下一轮不会消费上一轮的请求。
 - **旧数据与升级**：旧 `board.json` 和 `stars.json` 保留为可读取的兼容数据，新关注记录优先于旧关注列表。启用这一版后需重新打开旧 Claude 会话并重新运行 `/session-board-window`，让插件和窗口都使用新协议；混用旧会话时不保证关注双向同步。缺少轮次身份的旧 peer 仍可展示动态，但不提供停止按钮。
 - **按需编译与自动热替换**：独立窗口源码位于 `window/`（C# 5 + WPF）。首次打开时，插件调用 Windows 自带 `csc.exe`，引用 `System32\WinMetadata` 并嵌入 `window/app.manifest`（`PerMonitorV2`），编译生成 `SessionBoard-<源码哈希>.exe` 缓存于数据目录的 `window/` 下。源码未变直接复用；源码更新后自动重新编译，新实例启动时通知旧版本退出并清理旧 exe，单实例互斥唤醒。
-- **实色浮窗**：浮窗是一个透明的分层窗口，工具条和卡片画成不透明的面板（细描边加下沿投影），形状之外全透明，点击直接穿透到下面的窗口。不用系统模糊，只有一个窗口，拖动时不需要同步别的窗口。
+- **双层窗口的玻璃浮窗**：Windows 的分层透明窗口拿不到只铺在局部圆角形状下的系统模糊，所以浮窗由两层窗口组成：前面是画着色、亮边、高光和文字的分层窗口，正下方是一个用 `Windows.UI.Composition` 宿主背景画刷的模糊层窗口，模糊只铺在每块玻璃的圆角形状下，形状之外点击直接穿透到下面的窗口；拖动时两个窗口在同一次提交里移动。
+- **玻璃配方**：数值照搬 Tone UI 的浮层玻璃（`.tone-glass-floating`）和水滴胶囊（`.tone-glass-pill-active`），清透 / 标准 / 雾面三档对应它的 Clear / Regular / Frosted。系统模糊的强度是固定的（接近雾面），三档的差别在底色的浓淡；Tone 用 CSS `saturate()` 提高背景饱和度，这里没有做。弹出菜单底下没有系统模糊，用同样的画法配不透明底色。
 - **零重绘合成层转圈**：运行中的转圈动画直接托管在顶层 `Windows.UI.Composition` 合成层，由 Windows 系统合成器独立驱动旋转，有会话运行时 WPF 主线程无需每帧重绘。
 
 文件归属、时间字段和两端编码的约定见 [IPC 协议说明](docs/IPC.md)。
@@ -312,9 +327,9 @@ flowchart LR
 
 | 环境条件 | 实际表现 |
 | :--- | :--- |
-| **Windows 11**（推荐） | 完整体验：系统圆角窗口 + 合成层独立转圈 + `PerMonitorV2` 多屏高清 |
-| **Windows 10** | 完整窗口是直角，其余外观和全部交互照常 |
-| **合成层不可用** | 转圈回退由 WPF 绘制，原因记录于数据目录的 `window/window.log` |
+| **Windows 11**（推荐） | 完整体验：系统圆角窗口 + 浮窗背景模糊 + 合成层独立转圈 + `PerMonitorV2` 多屏高清 |
+| **Windows 10** | 完整窗口是直角；系统不支持宿主背景模糊时，浮窗玻璃换成不透明底色，其余外观和全部交互照常 |
+| **系统关闭「透明效果」或合成层不可用** | 浮窗玻璃换成不透明底色，转圈回退由 WPF 绘制，原因记录于数据目录的 `window/window.log` |
 | **运行时依赖** | 仅需 Windows 系统自带的 **.NET Framework 4.x**，无需安装额外软件 |
 
 ---
@@ -342,6 +357,7 @@ session-board/
 │   ├── App.cs               # 入口、单实例控制、控制器与 --render 离屏渲染
 │   ├── Board.cs             # 原子 JSON 读写、文件监听与 peers/requests 同步
 │   ├── IslandWindow.cs      # 浮窗、弹簧动效、惯性拖拽与三边磁吸
+│   ├── Glass.cs             # Tone 风格玻璃面与浮窗背后的模糊层窗口
 │   ├── MainWindow.cs        # 完整窗口
 │   ├── Composition.cs       # Windows.UI.Composition 合成层转圈
 │   ├── Theme.cs             # 浅/深色配色

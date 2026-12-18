@@ -210,7 +210,7 @@ namespace SessionBoard
     /// </summary>
     sealed class SessionCard : Grid
     {
-        public const double Radius = 14;
+        public const double Radius = 16;
 
         public readonly string Id;
         public Row Row;
@@ -227,7 +227,7 @@ namespace SessionBoard
 
         readonly IslandView view;
         readonly Palette p;
-        readonly Sheet sheet;
+        readonly Glass glass;
         readonly Grid face;
         readonly Border statusHost;
         readonly TextBlock title;
@@ -260,8 +260,8 @@ namespace SessionBoard
             RenderTransform = motion;
             RenderTransformOrigin = new Point(0.5, 1);
 
-            sheet = new Sheet(Radius, p.Surface, p.SurfaceRing, view.FloatShadow(), p.FloatShadowInset);
-            sheet.Content.Padding = new Thickness(12, 10, 10, 10);
+            glass = new Glass(view.Glass.Floating, Radius);
+            glass.Content.Padding = new Thickness(12, 10, 10, 10);
             face = new Grid();
             face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
             face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
@@ -313,10 +313,11 @@ namespace SessionBoard
             actions = buttons;
             right.Children.Add(buttons);
             face.Children.Add(right);
-            sheet.Content.Child = face;
+            glass.Content.Child = face;
 
-            open = Ui.Bare(sheet);
+            open = Ui.Bare(glass);
             Ui.Pressable(open);
+            glass.Interactive(open);
             open.Click += (sender, e) =>
             {
                 // 关注、回复和停止各自处理点击，不再顺带打开或展开整张卡片。
@@ -367,7 +368,7 @@ namespace SessionBoard
                 Changed();
             });
             Face = new Spring(1, 0.3, 1.0, 0.004, v => face.Opacity = Math.Max(0, Math.Min(1, v)));
-            Lift = new Spring(1, 0.3, 1.0, 0.004, v => sheet.ShadowLevel = v);
+            Lift = new Spring(1, 0.3, 1.0, 0.004, v => glass.ShadowLevel = v);
             Y.Settled += RaiseRested;
             Scale.Settled += RaiseRested;
             Show.Settled += RaiseRested;
@@ -433,10 +434,11 @@ namespace SessionBoard
             hover.To(on ? 1 : 0);
         }
 
-        /// <summary>离屏渲染用：直接画成指针停在上面的样子。</summary>
-        public void ForceHover()
+        /// <summary>离屏渲染用：直接画成指针停在上面的样子，玻璃上的高光停在 at 处。</summary>
+        public void ForceHover(Point at)
         {
             hover.Snap(1);
+            glass.ShowGlint(at);
         }
 
         public void Update(Row row, long now, bool animate)
@@ -740,18 +742,26 @@ namespace SessionBoard
                 if (c != null && c.Leaving) order.Add(c);
             }
             int n = active.Count;
+            List<Rect> fronts = new List<Rect>();
+            List<double> frontScales = new List<double>();
             for (int k = 0; k < order.Count; k++)
             {
                 SessionCard c = order[k];
                 double h = c.DesiredSize.Height;
+                double top = c.Y.Value;
+                double s = Math.Max(0.01, c.Scale.Value);
                 // 排版位置固定在顶上，纵向位置交给位移变换：排版会对齐到整像素，
                 // 慢慢移的几个像素（指针停到卡片堆上时后面几张往下多露一点、每次移动快停下的那一段）会一格一格地跳。
                 // 停稳时的位置是排版量出来的卡片高度和固定间距相加，本身就对齐整像素。
                 c.Arrange(new Rect(0, 0, w, h));
-                c.Top = c.Y.Value;
+                c.Top = top;
                 int z = c.Leaving ? 0 : n - k + 1;
                 if (GetZIndex(c) != z) SetZIndex(c, z);
+                Rect seen = new Rect(w / 2 - w * s / 2, top + h - h * s, w * s, h * s);
+                c.Clip = c.Leaving ? null : Behind(fronts, frontScales, seen, s, w, h, top);
                 c.IsHitTestVisible = !c.Leaving && (spread || k <= Layers);
+                fronts.Add(seen);
+                frontScales.Add(s);
             }
 
             if (footer != null)
@@ -766,10 +776,36 @@ namespace SessionBoard
             return size;
         }
 
+        /// <summary>
+        /// 后面卡片的裁剪：去掉被前面卡片挡住的部分。玻璃是半透明的，不裁掉的话前面卡片里会透出后面卡片的轮廓。
+        /// 坐标换算到这张卡片自己的坐标系（缩放前，缩放原点在底边中点）。没有重叠时不裁剪。
+        /// </summary>
+        static Geometry Behind(List<Rect> fronts, List<double> frontScales, Rect seen, double s, double w, double h, double top)
+        {
+            GeometryGroup front = null;
+            for (int j = 0; j < fronts.Count; j++)
+            {
+                Rect r = fronts[j];
+                if (!r.IntersectsWith(seen) || r.Width < 1 || r.Height < 1) continue;
+                Rect overlap = Rect.Intersect(r, seen);
+                if (overlap.Width < 0.5 || overlap.Height < 0.5) continue;
+                if (front == null)
+                {
+                    front = new GeometryGroup();
+                    front.FillRule = FillRule.Nonzero;
+                }
+                double x = w / 2 + (r.X - w / 2) / s;
+                double y = h + (r.Y - top - h) / s;
+                double radius = SessionCard.Radius * frontScales[j] / s;
+                front.Children.Add(new RectangleGeometry(new Rect(x, y, r.Width / s, r.Height / s), radius, radius));
+            }
+            if (front == null) return null;
+            return new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(-80, -80, w + 160, h + 160)), front);
+        }
     }
 
     /// <summary>
-    /// 浮窗内容：上面是一条工具条（白色胶囊），下面是会话卡片。
+    /// 浮窗内容：上面是一条工具条（玻璃胶囊），下面是会话卡片。
     /// 平时只有工具条，铃铛上的角标是要你处理的会话数；点铃铛，卡片叠成一摞出现在工具条下面，铃铛变成收起箭头；
     /// 点这摞卡片展开成列表。吸在屏幕顶边或左右边上时，工具条平时缩成边上的一小块，指针移上去再展开；
     /// 吸在左右边上时小块是竖的，状态图标和待处理数上下排，展开的工具条和卡片靠那条边。
@@ -825,10 +861,11 @@ namespace SessionBoard
         readonly IBoardHost host;
         readonly IslandWindow window;
         readonly Palette p;
+        readonly GlassLook glass;
         readonly StackPanel column;
         readonly Grid slot;
         readonly Grid body;
-        readonly Sheet capsule;
+        readonly Glass capsule;
         readonly TranslateTransform capsuleShift = new TranslateTransform();
         readonly Grid compactLayer;
         readonly Grid fullLayer;
@@ -857,7 +894,7 @@ namespace SessionBoard
         readonly Badge compactBadge;
         readonly Badge bellBadge;
         readonly Button bellButton;
-        readonly Border starPressed;
+        readonly Glass starPressed;
         readonly System.Windows.Shapes.Path starGlyph;
         readonly Tray tray;
         readonly TranslateTransform trayShift = new TranslateTransform();
@@ -884,11 +921,13 @@ namespace SessionBoard
         string footerKey;
         string measuredStatus;
 
-        public IslandView(IBoardHost host, IslandWindow window, Palette palette, IslandView previous)
+        /// <param name="blurred">玻璃底下有背景模糊（模糊层开着，或离屏渲染里模拟的）；没有时玻璃用不透明的底色。</param>
+        public IslandView(IBoardHost host, IslandWindow window, Palette palette, bool blurred, IslandView previous)
         {
             this.host = host;
             this.window = window;
             p = palette;
+            glass = Theme.Glass(p, host.Settings.Glass, blurred);
             Width = ViewWidth;
             // 排版对齐到整像素：居中的图标、角标、胶囊不会落在半个像素上发虚。
             UseLayoutRounding = true;
@@ -904,7 +943,7 @@ namespace SessionBoard
             column.Margin = new Thickness(SideMargin, TopMargin, SideMargin, BottomMargin);
             Children.Add(column);
 
-            // ── 工具条胶囊：完整的一条和吸边时的小块是同一块面板，宽度、圆角、位置连续变化。
+            // ── 工具条胶囊：完整的一条和吸边时的小块是同一块玻璃，宽度、圆角、位置连续变化。
             slot = new Grid();
             slot.Height = CapsuleHeight;
             column.Children.Add(slot);
@@ -919,7 +958,8 @@ namespace SessionBoard
             // 胶囊的位置和大小每帧都在变，不让排版把它们取整到整像素：取整后变形慢下来的那一段，
             // 左右两边轮流一格一格地跳，居中的图标跟着左右晃。收起、展开两头的位置由 ShapeAt 对齐到整像素，中间是小数。
             // 里面两层内容各有固定的大小、在胶囊里居中，同样不取整；内容自己（fullRow、compactRow）照常对齐整像素。
-            capsule = new Sheet(FullRadius, p.Surface, p.SurfaceRing, FloatShadow(), p.FloatShadowInset);
+            capsule = new Glass(glass.Floating, FullRadius);
+            capsule.Interactive(capsule);
             capsule.UseLayoutRounding = false;
             capsule.HorizontalAlignment = HorizontalAlignment.Left;
             capsule.VerticalAlignment = VerticalAlignment.Top;
@@ -966,11 +1006,11 @@ namespace SessionBoard
             fullButton.Click += delegate { host.ShowFull(); };
             full.Children.Add(fullButton);
 
-            starPressed = new Border();
-            starPressed.CornerRadius = new CornerRadius(ToolHeight / 2);
-            starPressed.Background = Theme.Solid(p.ToolPress);
+            // 只看关注时按钮底下是一颗水滴状的小玻璃（Tone UI 的 pill-active）。
+            starPressed = new Glass(glass.Pill, ToolHeight / 2);
             starGlyph = Ui.Line(Ui.StarTool, p.Text2, 1.3);
             Button starButton = ToolButton("只看关注", Ui.Glyph(16, 16, starGlyph), starPressed);
+            starPressed.Interactive(starButton);
             starButton.Click += delegate
             {
                 host.Settings.IslandStarred = !host.Settings.IslandStarred;
@@ -1638,7 +1678,7 @@ namespace SessionBoard
                     Open();
                     SpreadStack();
                     SessionCard first = tray.Cards.FirstOrDefault();
-                    if (first != null) first.ForceHover();
+                    if (first != null) first.ForceHover(new Point(CardWidth - 70, 18));
                     break;
                 case "alert":
                     Row done = host.Store.Snapshot.Rows.FirstOrDefault(r => r.Group == Group.Done)
@@ -1871,6 +1911,65 @@ namespace SessionBoard
             bellSwing.Angle = RingAngles[i] + (RingAngles[i + 1] - RingAngles[i]) * ease;
         }
 
+        // ───────────────────────── 玻璃 ─────────────────────────
+
+        /// <summary>
+        /// 各块玻璃相对 root 的位置、圆角，和模糊层在那里该画多浓（玻璃沿途的不透明度）；
+        /// 看不见的、不垫模糊层的不算。一块玻璃里面的小玻璃（工具条里的水滴）跟着外面那块，不单独算。
+        /// </summary>
+        public List<GlassShape> GlassShapes(Visual root)
+        {
+            List<GlassShape> list = new List<GlassShape>();
+            Collect(this, root, list);
+            return list;
+        }
+
+        static void Collect(DependencyObject d, Visual root, List<GlassShape> list)
+        {
+            UIElement u = d as UIElement;
+            if (u != null && (u.Visibility != Visibility.Visible || u.Opacity < 0.01)) return;
+            Glass g = d as Glass;
+            if (g != null)
+            {
+                AddShape(g, root, list);
+                return;
+            }
+            int count = VisualTreeHelper.GetChildrenCount(d);
+            for (int i = 0; i < count; i++) Collect(VisualTreeHelper.GetChild(d, i), root, list);
+        }
+
+        static void AddShape(Glass g, Visual root, List<GlassShape> list)
+        {
+            if (!g.Skin.Backdrop || g.ActualWidth < 1 || g.ActualHeight < 1) return;
+            double opacity;
+            if (!Shown(g, root, out opacity) || opacity < 0.01) return;
+            Rect r = g.TransformToAncestor(root).TransformBounds(new Rect(0, 0, g.ActualWidth, g.ActualHeight));
+            GlassShape shape = new GlassShape();
+            shape.Bounds = r;
+            shape.Radius = Math.Min(g.Radius, Math.Min(g.ActualWidth, g.ActualHeight) / 2) * r.Width / g.ActualWidth;
+            shape.Opacity = Math.Min(1, opacity);
+            list.Add(shape);
+        }
+
+        /// <summary>从元素一直往上到 root 都可见时为 true，并算出沿途不透明度的乘积。</summary>
+        static bool Shown(DependencyObject element, Visual root, out double opacity)
+        {
+            opacity = 1;
+            DependencyObject d = element;
+            while (d != null)
+            {
+                UIElement u = d as UIElement;
+                if (u != null)
+                {
+                    if (u.Visibility != Visibility.Visible) return false;
+                    opacity *= u.Opacity;
+                }
+                if (d == root) return true;
+                d = VisualTreeHelper.GetParent(d);
+            }
+            return false;
+        }
+
         // ───────────────────────── 小部件 ─────────────────────────
 
         /// <summary>卡片第二行：在等你、出错时写状态；运行中写正在做什么；完成了写回复的第一行。</summary>
@@ -1901,28 +2000,19 @@ namespace SessionBoard
             }
         }
 
-        public DropShadowEffect FloatShadow()
+        public GlassLook Glass
         {
-            return Ui.Shadow(p.Shadow, p.FloatShadowOpacity, p.FloatShadowBlur, p.FloatShadowDepth);
-        }
-
-        DropShadowEffect SoftShadow()
-        {
-            return Ui.Shadow(p.Shadow, p.FloatShadowOpacity * 0.6, p.FloatShadowBlur * 0.7, p.FloatShadowDepth * 0.6);
+            get { return glass; }
         }
 
         public Button DismissBadge(string tip)
         {
-            Border surface = new Border();
+            Glass surface = new Glass(glass.Small, 10);
             surface.Width = 20;
             surface.Height = 20;
-            surface.CornerRadius = new CornerRadius(10);
-            surface.Background = p.Surface;
-            surface.BorderBrush = p.SurfaceRing;
-            surface.BorderThickness = new Thickness(1);
-            surface.Effect = Ui.Shadow(p.Shadow, p.Dark ? 0.5 : 0.12, 6, 2);
-            surface.Child = Ui.Glyph(24, 8, Ui.Line(Ui.Cross, p.Text2, 3.4));
+            surface.Content.Child = Ui.Glyph(24, 8, Ui.Line(Ui.Cross, p.Text2, 3.4));
             Button b = Ui.Bare(surface);
+            surface.Interactive(b);
             b.ToolTip = tip;
             b.HorizontalAlignment = HorizontalAlignment.Left;
             b.VerticalAlignment = VerticalAlignment.Top;
@@ -1931,7 +2021,7 @@ namespace SessionBoard
             return b;
         }
 
-        Button ToolButton(string tip, UIElement glyph, Border pressedFill)
+        Button ToolButton(string tip, UIElement glyph, FrameworkElement pressedFill)
         {
             Border surface = new Border();
             surface.Width = ToolWidth;
@@ -1951,7 +2041,7 @@ namespace SessionBoard
 
         UIElement QuietCard(string text, bool stale)
         {
-            Sheet card = new Sheet(SessionCard.Radius, p.Surface, p.SurfaceRing, FloatShadow(), p.FloatShadowInset);
+            Glass card = new Glass(glass.Floating, SessionCard.Radius);
             card.Content.Padding = new Thickness(12, 10, 12, 10);
             Grid row = new Grid();
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1973,7 +2063,7 @@ namespace SessionBoard
 
         UIElement MorePill(int count)
         {
-            Sheet pill = new Sheet(12, p.Surface, p.SurfaceRing, SoftShadow(), p.FloatShadowInset * 0.6);
+            Glass pill = new Glass(glass.Small, 12);
             Border surface = new Border();
             surface.CornerRadius = new CornerRadius(11);
             surface.Height = 24;
@@ -1984,6 +2074,7 @@ namespace SessionBoard
             b.HorizontalAlignment = HorizontalAlignment.Center;
             Ui.Hover(b, surface, p.ToolHover, p.ToolPress);
             Ui.Pressable(b);
+            pill.Interactive(b);
             b.Click += delegate { host.ShowFull(); };
             return b;
         }
@@ -1994,13 +2085,22 @@ namespace SessionBoard
             menu.Items.Add(Ui.MenuEntry("打开完整窗口", delegate { host.ShowFull(); }));
             if (window != null)
             {
+                menu.Items.Add(Ui.MenuDivider(p));
                 foreach (DockEdge edge in new[] { DockEdge.Top, DockEdge.Left, DockEdge.Right })
                 {
                     DockEdge target = edge;
                     string name = edge == DockEdge.Top ? "顶边" : edge == DockEdge.Left ? "左边" : "右边";
                     menu.Items.Add(Ui.MenuEntry((dock == edge ? "离开屏幕" : "吸到屏幕") + name, delegate { window.ToggleDock(target); }));
                 }
+                menu.Items.Add(Ui.MenuDivider(p));
+                foreach (Clarity c in new[] { Clarity.Clear, Clarity.Regular, Clarity.Frosted })
+                {
+                    Clarity target = c;
+                    string name = c == Clarity.Clear ? "清透" : c == Clarity.Regular ? "标准" : "雾面";
+                    menu.Items.Add(Ui.MenuChoice(p, "玻璃" + name, host.Settings.Glass == c, delegate { host.SetGlass(target); }));
+                }
             }
+            menu.Items.Add(Ui.MenuDivider(p));
             menu.Items.Add(Ui.MenuEntry("退出会话看板", delegate { host.Quit(); }));
         }
 
@@ -2069,6 +2169,7 @@ namespace SessionBoard
 
     /// <summary>
     /// 浮窗：始终置顶的透明分层窗口，宽度固定，高度随内容变化，顶边位置不动。
+    /// 背后有一个模糊层窗口（浮窗归它所有，所以总在它上面），两者一起移动。
     /// 拖动时窗口紧跟指针；松手时按指针的速度往前滑一段再停（甩出去），停的地方收进屏幕。
     /// 工具条停在屏幕顶边或左右边附近（包括甩到那里）就吸在那条边上，吸顶边时靠近中间就吸到正中。
     /// 吸着时沿着边拖动；往屏幕里拉先带着阻力跟一点，拉开一段或往里甩就离开那条边。
@@ -2105,6 +2206,8 @@ namespace SessionBoard
         readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         readonly List<Trace> trace = new List<Trace>();
         IslandView view;
+        IGlassPlate plate;
+        bool plateFailed;
         DockEdge dock;
         /// <summary>
         /// 浮窗本来停的纵坐标（物理像素）。卡片区展开、提醒落下时看得见的内容变高，下面出了工作区就往上挪；
@@ -2165,15 +2268,31 @@ namespace SessionBoard
             {
                 Native.MakeToolWindow(this);
                 SpinLayers.Attach(this, Handle, host.Note);
+                // 模糊层跟着浮窗窗口真实的位置和大小走。WPF 的 SizeChanged 在布局时就触发，
+                // 那时窗口还是旧尺寸，跟着它会落后一步。
                 HwndSource.FromHwnd(Handle).AddHook(OnMessage);
                 MoveNow(start.X, start.Y);
                 // 吸边的位置按浮窗所在显示器的工作区算。
                 if (dock != DockEdge.None) Dock(false);
             };
-            // 等这次排版和窗口改完大小再看下面有没有出屏幕。
-            SizeChanged += delegate { Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(FitOnScreen)); };
+            // IsVisibleChanged 在 Show() 建窗口的中途就触发，这时窗口还没定下大小；
+            // 此刻去显示模糊层（浮窗的所有者）会让系统把半成品的浮窗压成模糊层的尺寸。显示等这次 Show 做完，隐藏立刻跟上。
+            IsVisibleChanged += delegate
+            {
+                if (IsVisible) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(ShowPlate));
+                else ShowPlate();
+            };
+            SizeChanged += delegate
+            {
+                SyncGlass();
+                // 等这次排版和窗口改完大小再看下面有没有出屏幕。
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(FitOnScreen));
+            };
+            // 模糊层只在排版之后同步：动画改了玻璃块的位置或透明度时让这一帧排一次版，
+            // 一帧里不管动了多少个弹簧，模糊层都只按排好的结果同步一次。
             LayoutUpdated += delegate
             {
+                SyncGlass();
                 // 打开、收起卡片区，落下、收回提醒都不改窗口大小（见 IslandView），看得见的内容变了也要看看下面出没出屏幕。
                 double bottom = view != null ? view.ContentBottom : 0;
                 if (bottom == contentBottom) return;
@@ -2190,9 +2309,19 @@ namespace SessionBoard
             ApplyTheme();
         }
 
+        bool GlassOn
+        {
+            get { return plate != null && Theme.Transparency; }
+        }
+
         IntPtr Handle
         {
             get { return new WindowInteropHelper(this).Handle; }
+        }
+
+        IntPtr Follower
+        {
+            get { return plate != null && plate.Window.IsVisible ? plate.Handle : IntPtr.Zero; }
         }
 
         double Scale
@@ -2206,11 +2335,65 @@ namespace SessionBoard
 
         public void ApplyTheme()
         {
+            if (Theme.Transparency && plate == null && !plateFailed)
+            {
+                string error;
+                plate = GlassPlates.TryCreate(out error);
+                if (plate == null)
+                {
+                    plateFailed = true;
+                    host.Note("浮窗的背景模糊不可用，改用不透明玻璃：" + error);
+                }
+                else
+                {
+                    // 浮窗归模糊层所有，才能保证一直叠在它上面。设所有者只要求模糊层已有窗口句柄；
+                    // 什么时候显示由 ShowPlate 跟着浮窗决定。
+                    Owner = plate.Window;
+                    HwndSource.FromHwnd(plate.Handle).AddHook(PlateDpi);
+                }
+            }
             IslandView previous = view;
-            view = new IslandView(host, this, Theme.Current, previous);
+            view = new IslandView(host, this, Theme.Current, GlassOn, previous);
             if (previous == null) view.SetDocked(dock, true);
             Content = view;
             view.Refresh();
+            ShowPlate();
+        }
+
+        void ShowPlate()
+        {
+            if (plate == null) return;
+            if (IsVisible && Theme.Transparency)
+            {
+                if (!plate.Window.IsVisible) plate.Window.Show();
+                FollowPlate();
+                SyncGlass();
+            }
+            else if (plate.Window.IsVisible)
+            {
+                plate.Window.Hide();
+            }
+        }
+
+        void FollowPlate()
+        {
+            if (plate == null || !plate.Window.IsVisible || Handle == IntPtr.Zero) return;
+            Native.MatchBounds(plate.Handle, Handle);
+        }
+
+        void SyncGlass()
+        {
+            if (!GlassOn || !IsVisible || view == null) return;
+            PresentationSource source = PresentationSource.FromVisual(this);
+            if (source == null || source.CompositionTarget == null) return;
+            plate.Update(view.GlassShapes(this), source.CompositionTarget.TransformToDevice.M11);
+        }
+
+        /// <summary>模糊层到了缩放比例不同的显示器上：不按系统建议的大小改，和浮窗保持一样的位置和大小。</summary>
+        IntPtr PlateDpi(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == WmDpiChanged && Handle != IntPtr.Zero) Native.WriteRect(lParam, Native.WindowRect(Handle));
+            return IntPtr.Zero;
         }
 
         public void Refresh()
@@ -2236,7 +2419,9 @@ namespace SessionBoard
 
         IntPtr OnMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (msg == WmDpiChanged) Rescale(wParam, lParam);
+            const int WmWindowPosChanged = 0x0047;
+            if (msg == WmWindowPosChanged) FollowPlate();
+            else if (msg == WmDpiChanged) Rescale(wParam, lParam);
             return IntPtr.Zero;
         }
 
@@ -2309,7 +2494,7 @@ namespace SessionBoard
 
         void MoveNow(double x, double y)
         {
-            Native.MoveWindow(Handle, (int)Math.Round(x), (int)Math.Round(y));
+            Native.MoveTogether(Handle, Follower, (int)Math.Round(x), (int)Math.Round(y));
         }
 
         void MoveTo(double x, double y, bool animate)

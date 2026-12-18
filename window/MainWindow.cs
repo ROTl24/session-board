@@ -16,6 +16,8 @@ namespace SessionBoard
     /// <summary>
     /// 完整窗口的内容：标题栏、分组列表、空状态。离屏渲染时不挂在窗口上。
     /// 每组会话放在一个浅灰的托盘里，托盘上面一行组名和数量，下面每个会话一张白卡片。
+    /// 照 Tone UI 的规矩，玻璃只用在浮在内容上面的东西上：列表一直延伸到标题栏底下，
+    /// 列表停在最上面时标题栏和窗口底色连成一片；往下滚后标题栏变成一条玻璃，透出底下模糊过的卡片。
     /// </summary>
     sealed class FullView : Grid
     {
@@ -24,15 +26,24 @@ namespace SessionBoard
         const double RowRadius = 10;
         const double RowGap = 4;
         const double LaneGap = 8;
+        const double HeaderHeight = 46;
+        const double SegHeight = 30;
 
         readonly IBoardHost host;
         readonly Window window;
         readonly Palette p;
+        readonly GlassLook glass;
         readonly StackPanel list;
         readonly ScrollViewer scroller;
+        readonly Border pane;
+        readonly Border unseen;
+        readonly Grid bar;
+        readonly VisualBrush barContent;
+        readonly double barReach;
         readonly Grid emptyHost;
+        bool barShown;
 
-        Border segThumb;
+        Glass segThumb;
         Spring segX;
         Spring segW;
         Button segAll;
@@ -49,30 +60,91 @@ namespace SessionBoard
             this.host = host;
             this.window = window;
             p = palette;
+            glass = Theme.Glass(p, host.Settings.Glass, true);
             TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
             TextElement.SetFontFamily(this, Ui.Font);
             TextElement.SetFontSize(this, 13);
             TextElement.SetForeground(this, p.Text);
 
-            RowDefinitions.Add(new RowDefinition { Height = new GridLength(46) });
+            RowDefinitions.Add(new RowDefinition { Height = new GridLength(HeaderHeight) });
             RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            Children.Add(BuildHeader());
 
-            Grid main = new Grid();
-            SetRow(main, 1);
+            // 列表铺满整个窗口，上面留出标题栏的高度。滚到标题栏底下的部分由 unseen 裁掉：
+            // 这样合成层上的转圈也跟着被裁掉，不会画到标题栏上面；标题栏的玻璃另外按 pane 画出这部分。
             scroller = new ScrollViewer();
+            SetRowSpan(scroller, 2);
             scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
             scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             scroller.Focusable = false;
             list = new StackPanel();
-            list.Margin = new Thickness(10, 2, 10, 12);
-            scroller.Content = list;
-            main.Children.Add(scroller);
-            main.Children.Add(new OverlayScrollBar(scroller, p));
+            pane = new Border();
+            pane.Padding = new Thickness(10, HeaderHeight + 2, 10, 12);
+            pane.Child = list;
+            unseen = new Border();
+            unseen.Child = pane;
+            scroller.Content = unseen;
+            Children.Add(scroller);
+
+            // ── 标题栏的玻璃条：窗口底色上画一份模糊过的列表（多画出一圈，模糊的边缘不发虚），再盖一层半透明底色。
+            barReach = glass.BarBlur * 3;
+            bar = new Grid();
+            bar.IsHitTestVisible = false;
+            bar.ClipToBounds = true;
+            bar.Opacity = 0;
+            bar.Background = p.Window;
+            barContent = new VisualBrush(pane);
+            barContent.ViewboxUnits = BrushMappingMode.Absolute;
+            barContent.ViewportUnits = BrushMappingMode.Absolute;
+            barContent.Stretch = Stretch.None;
+            barContent.AlignmentX = AlignmentX.Left;
+            barContent.AlignmentY = AlignmentY.Top;
+            System.Windows.Shapes.Rectangle blurred = new System.Windows.Shapes.Rectangle();
+            blurred.Fill = barContent;
+            blurred.HorizontalAlignment = HorizontalAlignment.Left;
+            blurred.VerticalAlignment = VerticalAlignment.Top;
+            blurred.Margin = new Thickness(-barReach, -barReach, 0, 0);
+            blurred.Effect = new BlurEffect { Radius = barReach, RenderingBias = RenderingBias.Quality };
+            bar.Children.Add(blurred);
+            bar.Children.Add(new Border { Background = glass.BarTint });
+            bar.Children.Add(new Border { BorderBrush = glass.BarLine, BorderThickness = new Thickness(0, 0, 0, 1) });
+            Children.Add(bar);
+            Children.Add(BuildHeader());
+
+            OverlayScrollBar scroll = new OverlayScrollBar(scroller, p);
+            SetRow(scroll, 1);
+            Children.Add(scroll);
             emptyHost = new Grid();
+            SetRow(emptyHost, 1);
             emptyHost.Visibility = Visibility.Collapsed;
-            main.Children.Add(emptyHost);
-            Children.Add(main);
+            Children.Add(emptyHost);
+
+            scroller.ScrollChanged += delegate { PlaceBar(); };
+            SizeChanged += delegate { PlaceBar(); };
+        }
+
+        /// <summary>按滚动位置重画标题栏底下那一段：裁掉滚到标题栏底下的列表，玻璃条里换成这一段模糊后的样子。</summary>
+        void PlaceBar()
+        {
+            double w = ActualWidth;
+            double top = scroller.VerticalOffset;
+            unseen.Clip = new RectangleGeometry(new Rect(-barReach, top + HeaderHeight, w + 2 * barReach, Math.Max(0, unseen.ActualHeight - top)));
+            Rect area = new Rect(-barReach, top - barReach, w + 2 * barReach, HeaderHeight + 2 * barReach);
+            barContent.Viewbox = area;
+            barContent.Viewport = new Rect(0, 0, area.Width, area.Height);
+            System.Windows.Shapes.Rectangle blurred = (System.Windows.Shapes.Rectangle)bar.Children[0];
+            blurred.Width = area.Width;
+            blurred.Height = area.Height;
+            bool show = top > 0.5;
+            if (show == barShown) return;
+            barShown = show;
+            if (Spring.Instant) Ui.SetOpacity(bar, show ? 1 : 0);
+            else Ui.FadeOpacity(bar, show ? 1 : 0, show ? 180 : 240);
+        }
+
+        /// <summary>离屏渲染用：直接滚到 y，看标题栏的玻璃。</summary>
+        public void ScrollTo(double y)
+        {
+            scroller.ScrollToVerticalOffset(y);
         }
 
         bool StarredView
@@ -200,22 +272,19 @@ namespace SessionBoard
             return b;
         }
 
+        /// <summary>胶囊形的切换：浅灰的槽里一颗水滴状的小玻璃（Tone UI 的 pill-active）滑到选中的那一项下面。</summary>
         UIElement BuildSegmented()
         {
             Border track = new Border();
-            track.CornerRadius = new CornerRadius(9);
+            track.Height = SegHeight;
+            track.CornerRadius = new CornerRadius(SegHeight / 2);
             track.Background = p.SegTrack;
             track.Padding = new Thickness(3);
             track.VerticalAlignment = VerticalAlignment.Center;
 
             Grid inner = new Grid();
-            segThumb = new Border();
-            segThumb.CornerRadius = new CornerRadius(6);
-            segThumb.Background = p.SegThumb;
-            segThumb.BorderBrush = p.SegThumbRing;
-            segThumb.BorderThickness = new Thickness(1);
+            segThumb = new Glass(glass.Pill, (SegHeight - 6) / 2);
             segThumb.HorizontalAlignment = HorizontalAlignment.Left;
-            segThumb.Effect = Ui.Shadow(p.Shadow, p.Dark ? 0.5 : 0.08, 3, 1);
             TranslateTransform shift = new TranslateTransform();
             segThumb.RenderTransform = shift;
             segX = new Spring(0, 0.32, 1.0, 0.05, v => shift.X = v);
@@ -695,7 +764,7 @@ namespace SessionBoard
         }
     }
 
-    /// <summary>完整窗口：实色背景 + 自绘标题栏，圆角和投影由系统画。</summary>
+    /// <summary>完整窗口：实色背景 + 自绘标题栏（列表滚动后变成一条玻璃），圆角和投影由系统画。</summary>
     sealed class MainWindow : Window
     {
         readonly IBoardHost host;

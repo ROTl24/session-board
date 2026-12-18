@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 
 namespace SessionBoard
 {
@@ -14,8 +15,20 @@ namespace SessionBoard
         const int MovefileReplaceExisting = 0x1;
         const int MovefileWriteThrough = 0x8;
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct Margins
+        {
+            public int Left;
+            public int Right;
+            public int Top;
+            public int Bottom;
+        }
+
         [DllImport("dwmapi.dll")]
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+        [DllImport("dwmapi.dll")]
+        static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins margins);
 
         [DllImport("user32.dll")]
         static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -72,6 +85,93 @@ namespace SessionBoard
         {
             public int X;
             public int Y;
+        }
+
+        // ───────────────────────── 浮窗的模糊层 ─────────────────────────
+
+        const long WsExNoActivate = 0x08000000;
+        const int DwmwaTransitionsForceDisabled = 3;
+        const int DwmwaUseHostBackdropBrush = 17;
+        const int DwmwcpDoNotRound = 1;
+        const int RgnOr = 2;
+
+        [DllImport("gdi32.dll")]
+        static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+
+        [DllImport("gdi32.dll")]
+        static extern int CombineRgn(IntPtr destination, IntPtr a, IntPtr b, int mode);
+
+        [DllImport("gdi32.dll")]
+        static extern bool DeleteObject(IntPtr handle);
+
+        [DllImport("user32.dll")]
+        static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr BeginDeferWindowPos(int count);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr DeferWindowPos(IntPtr info, IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        [DllImport("user32.dll")]
+        static extern bool EndDeferWindowPos(IntPtr info);
+
+        /// <summary>
+        /// 模糊层窗口：不进任务栏和 Alt+Tab、点了也不激活，背景透明，
+        /// 允许用 Windows.UI.Composition 的宿主背景画刷（画出窗口背后桌面的模糊）。
+        /// 一开始窗口区域为空，什么都不显示。系统不支持宿主背景画刷（Windows 11 起才有）时返回 false。
+        /// </summary>
+        public static bool PrepareGlassPlate(IntPtr hwnd)
+        {
+            long ex = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64();
+            SetWindowLongPtr(hwnd, GwlExStyle, new IntPtr(ex | WsExToolWindow | WsExNoActivate));
+            HwndSource source = HwndSource.FromHwnd(hwnd);
+            if (source != null) source.CompositionTarget.BackgroundColor = Colors.Transparent;
+            Margins margins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+            DwmExtendFrameIntoClientArea(hwnd, ref margins);
+            int on = 1;
+            if (DwmSetWindowAttribute(hwnd, DwmwaUseHostBackdropBrush, ref on, sizeof(int)) != 0) return false;
+            // 浮窗本身没有系统的显示/隐藏动画，模糊层也不要，否则两者会错开。
+            DwmSetWindowAttribute(hwnd, DwmwaTransitionsForceDisabled, ref on, sizeof(int));
+            int corner = DwmwcpDoNotRound;
+            DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref corner, sizeof(int));
+            SetWindowRgn(hwnd, CreateRectRgn(0, 0, 0, 0), true);
+            return true;
+        }
+
+        /// <summary>把窗口区域设成这些矩形的并集（窗口坐标，物理像素）。区域外的部分不显示，点击直接穿过。</summary>
+        public static void SetRegion(IntPtr hwnd, NativeRect[] rects)
+        {
+            IntPtr region = CreateRectRgn(0, 0, 0, 0);
+            foreach (NativeRect r in rects)
+            {
+                IntPtr one = CreateRectRgn(r.Left, r.Top, r.Right, r.Bottom);
+                CombineRgn(region, region, one, RgnOr);
+                DeleteObject(one);
+            }
+            // 不让系统重画窗口：模糊层的内容在合成层上，区域一改系统合成时就按新形状裁；
+            // 要重画的话每次都会让 WPF 把这个窗口整个重新渲染一遍，动画里每帧都改区域，开销很大。
+            // 设置成功后区域归系统所有，不能再删。
+            if (SetWindowRgn(hwnd, region, false) == 0) DeleteObject(region);
+        }
+
+        /// <summary>让 follower 和 leader 的位置、大小完全一致，不改叠放次序。</summary>
+        public static void MatchBounds(IntPtr follower, IntPtr leader)
+        {
+            NativeRect r;
+            if (!GetWindowRect(leader, out r)) return;
+            SetWindowPos(follower, IntPtr.Zero, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, SwpNoZOrder | SwpNoActivate);
+        }
+
+        /// <summary>同一次提交里移动两个窗口（物理像素），拖动浮窗时模糊层不会落后一帧。</summary>
+        public static void MoveTogether(IntPtr first, IntPtr second, int x, int y)
+        {
+            const uint flags = SwpNoSize | SwpNoZOrder | SwpNoActivate;
+            IntPtr info = BeginDeferWindowPos(second == IntPtr.Zero ? 1 : 2);
+            if (info == IntPtr.Zero) return;
+            info = DeferWindowPos(info, first, IntPtr.Zero, x, y, 0, 0, flags);
+            if (info != IntPtr.Zero && second != IntPtr.Zero) info = DeferWindowPos(info, second, IntPtr.Zero, x, y, 0, 0, flags);
+            if (info != IntPtr.Zero) EndDeferWindowPos(info);
         }
 
         [DllImport("user32.dll")]

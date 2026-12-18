@@ -38,6 +38,8 @@ namespace SessionBoard
         {
             public ControlTemplate Menu;
             public Style Item;
+            public ControlTemplate Divider;
+            public Brush Check;
         }
 
         public static TextBlock Text(string text, double size, Brush color, FontWeight weight)
@@ -286,54 +288,79 @@ namespace SessionBoard
             return fx;
         }
 
+        /// <summary>
+        /// 右键菜单，画成 Tone UI 的浮层玻璃：弹出菜单底下没有背景模糊，所以底色不透明，
+        /// 其余照玻璃的画法：从上往下的白色渐变、1px 描边、内侧淡白环、顶边高光、135° 亮边和浮层投影。
+        /// </summary>
         public static ContextMenu Menu(Palette p)
         {
             MenuLook look = Look(p);
             ContextMenu menu = new ContextMenu();
             menu.Template = look.Menu;
             menu.HasDropShadow = false;
-            menu.Background = p.MenuBackground;
-            menu.BorderBrush = p.MenuBorder;
             menu.Foreground = p.Text;
             menu.FontFamily = Font;
             menu.FontSize = 13;
+            // 模板四周给投影留了边，菜单往回挪同样的距离，左上角仍落在指针处。
+            menu.HorizontalOffset = -MenuMargin.Left;
+            menu.VerticalOffset = -MenuMargin.Top;
             TextOptions.SetTextFormattingMode(menu, TextFormattingMode.Display);
             menu.Resources.Add(typeof(MenuItem), look.Item);
             return menu;
         }
 
+        static readonly Thickness MenuMargin = new Thickness(14, 6, 14, 26);
+        const double MenuRadius = 12;
+
         static MenuLook Look(Palette p)
         {
             MenuLook look;
             if (menuLooks.TryGetValue(p, out look)) return look;
+            GlassSkin skin = Theme.Glass(p, Clarity.Regular, false).Floating;
 
-            FrameworkElementFactory frame = new FrameworkElementFactory(typeof(Border));
-            frame.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
-            frame.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
-            frame.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-            frame.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
-            frame.SetValue(Border.PaddingProperty, new Thickness(4));
-            frame.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 10, 12));
-            DropShadowEffect shadow = new DropShadowEffect();
-            shadow.BlurRadius = 16;
-            shadow.ShadowDepth = 4;
-            shadow.Direction = 270;
-            shadow.Opacity = p.Dark ? 0.5 : 0.12;
-            shadow.Freeze();
-            frame.SetValue(UIElement.EffectProperty, shadow);
+            FrameworkElementFactory frame = new FrameworkElementFactory(typeof(Grid));
+            frame.SetValue(FrameworkElement.MarginProperty, MenuMargin);
+            foreach (ShadowSpec spec in skin.Shadows)
+            {
+                FrameworkElementFactory caster = new FrameworkElementFactory(typeof(Border));
+                caster.SetValue(Border.BackgroundProperty, Brushes.Black);
+                caster.SetValue(Border.CornerRadiusProperty, new CornerRadius(Math.Max(0, MenuRadius - spec.Spread)));
+                caster.SetValue(FrameworkElement.MarginProperty, new Thickness(spec.Spread));
+                DropShadowEffect shadow = Shadow(skin.ShadowColor, spec.Opacity, spec.Blur, spec.Depth);
+                shadow.Freeze();
+                caster.SetValue(UIElement.EffectProperty, shadow);
+                frame.AppendChild(caster);
+            }
+            frame.AppendChild(MenuLayer(0, skin.Background, null, new Thickness(0)));
+            frame.AppendChild(MenuLayer(0, skin.Fill, null, new Thickness(0)));
+            FrameworkElementFactory body = MenuLayer(0, null, skin.Border, new Thickness(1));
+            body.SetValue(Border.PaddingProperty, new Thickness(4));
             FrameworkElementFactory items = new FrameworkElementFactory(typeof(StackPanel));
             items.SetValue(Panel.IsItemsHostProperty, true);
             items.SetValue(KeyboardNavigation.DirectionalNavigationProperty, KeyboardNavigationMode.Cycle);
-            frame.AppendChild(items);
+            body.AppendChild(items);
+            frame.AppendChild(body);
+            frame.AppendChild(MenuLayer(1, null, skin.InnerRing, new Thickness(1)));
+            frame.AppendChild(MenuLayer(1, null, skin.TopLine, new Thickness(0, 1, 0, 0)));
+            // 菜单大小不定，亮边的渐变按比例从左上角到右下角，和固定 135° 差得不多。
+            LinearGradientBrush rim = new LinearGradientBrush();
+            rim.StartPoint = new Point(0, 0);
+            rim.EndPoint = new Point(1, 1);
+            rim.GradientStops.Add(new GradientStop(skin.Spec, 0));
+            rim.GradientStops.Add(new GradientStop(skin.SpecMid, 0.34));
+            rim.GradientStops.Add(new GradientStop(Theme.Clear(skin.SpecMid), 0.54));
+            rim.GradientStops.Add(new GradientStop(skin.SpecBottom, 1));
+            rim.Freeze();
+            frame.AppendChild(MenuLayer(1, null, rim, new Thickness(1)));
             ControlTemplate menu = new ControlTemplate(typeof(ContextMenu));
             menu.VisualTree = frame;
             menu.Seal();
 
             FrameworkElementFactory row = new FrameworkElementFactory(typeof(Border), "Bd");
             row.SetValue(Border.BackgroundProperty, Brushes.Transparent);
-            row.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
-            row.SetValue(Border.PaddingProperty, new Thickness(10, 6, 22, 6));
-            row.SetValue(FrameworkElement.MinWidthProperty, 120.0);
+            row.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+            row.SetValue(Border.PaddingProperty, new Thickness(10, 6, 12, 6));
+            row.SetValue(FrameworkElement.MinWidthProperty, 150.0);
             FrameworkElementFactory header = new FrameworkElementFactory(typeof(ContentPresenter));
             header.SetValue(ContentPresenter.ContentProperty, new TemplateBindingExtension(HeaderedItemsControl.HeaderProperty));
             header.SetValue(ContentPresenter.RecognizesAccessKeyProperty, true);
@@ -351,11 +378,36 @@ namespace SessionBoard
             style.Setters.Add(new Setter(FrameworkElement.CursorProperty, Cursors.Hand));
             style.Seal();
 
+            FrameworkElementFactory line = new FrameworkElementFactory(typeof(Border));
+            line.SetValue(FrameworkElement.HeightProperty, 1.0);
+            line.SetValue(FrameworkElement.MarginProperty, new Thickness(10, 4, 10, 4));
+            line.SetValue(Border.BackgroundProperty, p.Separator);
+            ControlTemplate divider = new ControlTemplate(typeof(Separator));
+            divider.VisualTree = line;
+            divider.Seal();
+
             look = new MenuLook();
             look.Menu = menu;
             look.Item = style;
+            look.Divider = divider;
+            look.Check = p.Text;
             menuLooks[p] = look;
             return look;
+        }
+
+        static FrameworkElementFactory MenuLayer(double inset, Brush background, Brush border, Thickness thickness)
+        {
+            FrameworkElementFactory b = new FrameworkElementFactory(typeof(Border));
+            b.SetValue(FrameworkElement.MarginProperty, new Thickness(inset));
+            b.SetValue(Border.CornerRadiusProperty, new CornerRadius(MenuRadius - inset));
+            if (background != null) b.SetValue(Border.BackgroundProperty, background);
+            if (border != null)
+            {
+                b.SetValue(Border.BorderBrushProperty, border);
+                b.SetValue(Border.BorderThicknessProperty, thickness);
+                b.SetValue(UIElement.IsHitTestVisibleProperty, false);
+            }
+            return b;
         }
 
         public static MenuItem MenuEntry(string header, Action action)
@@ -364,6 +416,30 @@ namespace SessionBoard
             item.Header = header;
             item.Click += delegate { action(); };
             return item;
+        }
+
+        /// <summary>几个里选一个的菜单项：选中的那个右边带对勾。</summary>
+        public static MenuItem MenuChoice(Palette p, string header, bool chosen, Action action)
+        {
+            DockPanel row = new DockPanel();
+            FrameworkElement check = Glyph(24, 12, Line("M5 12.5l4.5 4.5L19 7.5", Look(p).Check, 2.4));
+            check.Margin = new Thickness(16, 0, 0, 0);
+            check.Visibility = chosen ? Visibility.Visible : Visibility.Hidden;
+            DockPanel.SetDock(check, Dock.Right);
+            row.Children.Add(check);
+            row.Children.Add(new TextBlock { Text = header });
+            MenuItem item = new MenuItem();
+            item.Header = row;
+            item.Click += delegate { action(); };
+            return item;
+        }
+
+        public static Separator MenuDivider(Palette p)
+        {
+            Separator line = new Separator();
+            line.Template = Look(p).Divider;
+            line.Focusable = false;
+            return line;
         }
     }
 

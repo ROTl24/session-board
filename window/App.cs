@@ -25,6 +25,8 @@ namespace SessionBoard
         void StopSession(Row row);
         void ShowFull();
         void ShowIsland();
+        /// <summary>换玻璃的通透程度：存下来，两个窗口都按新的配方重建。</summary>
+        void SetGlass(Clarity clarity);
         void Quit();
 
         /// <summary>记一行日志（window.log），给排查问题用。</summary>
@@ -41,6 +43,9 @@ namespace SessionBoard
         public string Island = "open";
         public string View = "all";
         public bool IdleOpen;
+        public Clarity Glass = Clarity.Regular;
+        /// <summary>完整窗口的列表往下滚多少（DIP），看标题栏的玻璃。</summary>
+        public double Scroll;
         public double Scale = 2;
         public double Height = 440;
 
@@ -61,8 +66,10 @@ namespace SessionBoard
                     case "--theme": o.Dark = next == "dark"; i++; break;
                     case "--island": o.Island = next; i++; break;
                     case "--view": o.View = next; i++; break;
+                    case "--glass": o.Glass = next == "clear" ? Clarity.Clear : next == "frosted" ? Clarity.Frosted : Clarity.Regular; i++; break;
                     case "--scale": o.Scale = double.Parse(next, System.Globalization.CultureInfo.InvariantCulture); i++; break;
                     case "--height": o.Height = double.Parse(next, System.Globalization.CultureInfo.InvariantCulture); i++; break;
+                    case "--scroll": o.Scroll = double.Parse(next, System.Globalization.CultureInfo.InvariantCulture); i++; break;
                 }
             }
             if (string.IsNullOrEmpty(o.Data))
@@ -292,6 +299,15 @@ namespace SessionBoard
             settings.Save();
         }
 
+        public void SetGlass(Clarity clarity)
+        {
+            if (settings.Glass == clarity) return;
+            settings.Glass = clarity;
+            SaveSettings();
+            if (full != null) full.ApplyTheme();
+            if (island != null) island.ApplyTheme();
+        }
+
         public void Note(string text)
         {
             Log.Write(data, text);
@@ -346,7 +362,10 @@ namespace SessionBoard
         }
     }
 
-    /// <summary>离屏渲染：把界面画在设计稿同款的纯色桌面上存成 PNG，用来自查布局。</summary>
+    /// <summary>
+    /// 离屏渲染：把界面画在设计稿同款的桌面上存成 PNG，用来自查布局。完整窗口放在纯色桌面上；
+    /// 浮窗放在有条纹、色块、代码编辑器和文档的桌面上，每块玻璃底下垫一块模糊过的桌面，模拟系统的模糊层。
+    /// </summary>
     static class Render
     {
         sealed class Host : IBoardHost
@@ -369,6 +388,7 @@ namespace SessionBoard
             public void StopSession(Row row) { }
             public void ShowFull() { }
             public void ShowIsland() { }
+            public void SetGlass(Clarity clarity) { }
             public void Quit() { }
             public void Note(string text) { Console.Error.WriteLine(text); }
         }
@@ -385,6 +405,7 @@ namespace SessionBoard
                 settings.View = o.View;
                 settings.IdleOpen = o.IdleOpen;
                 settings.IslandStarred = o.View == "starred";
+                settings.Glass = o.Glass;
                 Host host = new Host(store, settings);
 
                 double width = 460;
@@ -395,9 +416,11 @@ namespace SessionBoard
                 scene.Background = Theme.Solid(Theme.Hex(p.Dark ? "#0B0B0C" : "#EDEDEF"));
 
                 IslandView island = null;
+                FullView full = null;
                 if (o.Mode == "island")
                 {
-                    island = new IslandView(host, null, p, null);
+                    scene.Children.Add(Desk(p.Dark, width, height));
+                    island = new IslandView(host, null, p, true, null);
                     island.Refresh();
                     island.Preview(o.Island);
                     // 场景的边就是屏幕的边：吸边时浮窗窗口有一截在屏幕外面，和真实窗口吸边时的位置一样。
@@ -440,8 +463,8 @@ namespace SessionBoard
                     window.Height = frame.Height;
                     window.Background = p.Window;
                     window.Clip = new RectangleGeometry(new Rect(0, 0, frame.Width, frame.Height), 8, 8);
-                    FullView view = new FullView(host, null, p);
-                    window.Children.Add(view);
+                    full = new FullView(host, null, p);
+                    window.Children.Add(full);
                     Border rim = new Border();
                     rim.CornerRadius = new CornerRadius(8);
                     rim.BorderThickness = new Thickness(1);
@@ -451,11 +474,30 @@ namespace SessionBoard
                     Canvas.SetLeft(window, frame.X);
                     Canvas.SetTop(window, frame.Y);
                     scene.Children.Add(window);
-                    view.Refresh();
+                    full.Refresh();
                 }
 
                 Size size = new Size(width, height);
                 Layout(scene, size);
+                if (full != null && o.Scroll > 0)
+                {
+                    full.ScrollTo(o.Scroll);
+                    Layout(scene, size);
+                }
+                if (island != null)
+                {
+                    // 系统模糊层的强度是固定的，几档通透度只差在玻璃底色的浓淡，这里也一样。
+                    int at = scene.Children.IndexOf(island);
+                    foreach (GlassShape shape in island.GlassShapes(scene))
+                    {
+                        Canvas blurred = Desk(p.Dark, width, height);
+                        blurred.Effect = new BlurEffect { Radius = 60, RenderingBias = RenderingBias.Quality };
+                        blurred.Clip = new RectangleGeometry(shape.Bounds, shape.Radius, shape.Radius);
+                        blurred.Opacity = shape.Opacity;
+                        scene.Children.Insert(at++, blurred);
+                    }
+                    Layout(scene, size);
+                }
 
                 RenderTargetBitmap bitmap = new RenderTargetBitmap((int)(width * o.Scale), (int)(height * o.Scale), 96 * o.Scale, 96 * o.Scale, PixelFormats.Pbgra32);
                 bitmap.Render(scene);
@@ -484,6 +526,132 @@ namespace SessionBoard
                 scene.UpdateLayout();
                 Flush();
             }
+        }
+
+        /// <summary>浮窗截图的桌面，和设计稿玻璃画板的背景一样：渐变壁纸上一排黑白条纹、两个色块、一个代码编辑器和一篇文档。</summary>
+        static Canvas Desk(bool dark, double width, double height)
+        {
+            Canvas c = new Canvas();
+            c.Width = width;
+            c.Height = height;
+            c.ClipToBounds = true;
+            LinearGradientBrush wall = new LinearGradientBrush();
+            wall.StartPoint = new Point(0.33, 0);
+            wall.EndPoint = new Point(0.67, 1);
+            wall.GradientStops.Add(new GradientStop(Theme.Hex(dark ? "#2B2140" : "#F4D9CB"), 0));
+            wall.GradientStops.Add(new GradientStop(Theme.Hex(dark ? "#1A2238" : "#E7E1F3"), dark ? 0.55 : 0.5));
+            wall.GradientStops.Add(new GradientStop(Theme.Hex(dark ? "#0F2A33" : "#CFE2F1"), 1));
+            c.Background = wall;
+
+            for (int i = 0; i < 9; i++) Place(c, Block(i % 2 == 0 ? "#131315" : "#F6F5F2", 24, 262, 0), 128 + i * 24, 0);
+            Place(c, Block("#D97757", 124, 124, 62), 318, 46);
+            Place(c, Block("#2F6FEB", 74, 74, 18), 22, 70);
+
+            Border code = Block("#1C1C20", 262, 330, 10);
+            code.Effect = Ui.Shadow(Colors.Black, 0.25, 30, 12);
+            Grid editor = new Grid();
+            StackPanel dots = new StackPanel();
+            dots.Orientation = Orientation.Horizontal;
+            dots.Margin = new Thickness(12, 11, 0, 0);
+            foreach (string dot in new[] { "#FF5F57", "#FEBC2E", "#28C840" })
+            {
+                Border b = Block(dot, 9, 9, 4.5);
+                b.Margin = new Thickness(0, 0, 6, 0);
+                dots.Children.Add(b);
+            }
+            editor.Children.Add(dots);
+            StackPanel lines = new StackPanel();
+            lines.Margin = new Thickness(16, 34, 0, 0);
+            string[][] source =
+            {
+                new[] { "#C586C0", "export", "#569CD6", " async function ", "#DCDCAA", "verify", "#D4D4D8", "(req) {" },
+                new[] { "#569CD6", "  const", "#D4D4D8", " key = req.", "#9CDCFE", "headers", "#D4D4D8", "[", "#CE9178", "'idem-key'", "#D4D4D8", "]" },
+                new[] { "#C586C0", "  if", "#D4D4D8", " (!key) ", "#C586C0", "throw ", "#4EC9B0", "Error", "#D4D4D8", "(", "#CE9178", "'missing'", "#D4D4D8", ")" },
+                new[] { "#569CD6", "  const", "#D4D4D8", " hit = ", "#C586C0", "await", "#D4D4D8", " cache.", "#DCDCAA", "get", "#D4D4D8", "(key)" },
+                new[] { "#C586C0", "  if", "#D4D4D8", " (hit) ", "#C586C0", "return", "#D4D4D8", " hit.", "#9CDCFE", "result" },
+                new[] { "#6A9955", "  // 第一次处理这笔回调" },
+                new[] { "#569CD6", "  const", "#D4D4D8", " out = ", "#C586C0", "await ", "#DCDCAA", "apply", "#D4D4D8", "(req)" },
+                new[] { "#C586C0", "  await", "#D4D4D8", " cache.", "#DCDCAA", "set", "#D4D4D8", "(key, out, ", "#B5CEA8", "86400", "#D4D4D8", ")" },
+                new[] { "#C586C0", "  return", "#D4D4D8", " out" },
+                new[] { "#D4D4D8", "}" },
+            };
+            foreach (string[] parts in source)
+            {
+                TextBlock line = new TextBlock();
+                line.FontFamily = new FontFamily("Consolas, Cascadia Mono, Microsoft YaHei UI");
+                line.FontSize = 12;
+                line.LineHeight = 22;
+                line.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+                for (int i = 0; i < parts.Length; i += 2) line.Inlines.Add(new System.Windows.Documents.Run(parts[i + 1]) { Foreground = Theme.Solid(Theme.Hex(parts[i])) });
+                lines.Children.Add(line);
+            }
+            foreach (string[] bars in new[] { new[] { "#569CD6", "60", "#4EC9B0", "96", "#CE9178", "40" }, new[] { "#C586C0", "90", "#9CDCFE", "54" } })
+            {
+                StackPanel row = new StackPanel();
+                row.Orientation = Orientation.Horizontal;
+                row.Height = 22;
+                for (int i = 0; i < bars.Length; i += 2)
+                {
+                    Border bar = Block(bars[i], double.Parse(bars[i + 1]), 7, 3.5);
+                    bar.Margin = new Thickness(0, 0, 6, 0);
+                    row.Children.Add(bar);
+                }
+                lines.Children.Add(row);
+            }
+            editor.Children.Add(lines);
+            code.Child = editor;
+            Place(c, code, 16, 214);
+
+            Border doc = Block(dark ? "#26262A" : "#FFFFFF", 232, 246, 10);
+            doc.Effect = Ui.Shadow(Colors.Black, 0.18, 30, 12);
+            doc.Padding = new Thickness(18, 18, 18, 0);
+            StackPanel text = new StackPanel();
+            System.Windows.Documents.TextElement.SetFontFamily(text, Ui.Font);
+            text.Children.Add(Ui.Text("v2.4 发版计划", 20, Theme.Solid(Theme.Hex(dark ? "#EDEDEF" : "#1C1C1F")), FontWeights.Bold));
+            TextBlock body = Ui.Text("支付回调改为幂等处理，重复通知直接返回首次结果。订单表补齐 created_at 索引，慢查询从 1.8 秒降到 40 毫秒。",
+                12.5, Theme.Solid(Theme.Hex(dark ? "#A1A1AA" : "#5B5B63")), FontWeights.Normal);
+            body.TextWrapping = TextWrapping.Wrap;
+            body.TextTrimming = TextTrimming.None;
+            body.LineHeight = 20;
+            body.Margin = new Thickness(0, 8, 0, 0);
+            text.Children.Add(body);
+            StackPanel tags = new StackPanel();
+            tags.Orientation = Orientation.Horizontal;
+            tags.Margin = new Thickness(0, 10, 0, 0);
+            tags.Children.Add(Tag("已合并", "#12A08A", "#FFFFFF"));
+            tags.Children.Add(Tag("待验证", "#F0A020", "#1C1C1F"));
+            text.Children.Add(tags);
+            doc.Child = text;
+            Place(c, doc, 214, 300);
+            return c;
+        }
+
+        static Border Block(string color, double width, double height, double radius)
+        {
+            Border b = new Border();
+            b.Width = width;
+            b.Height = height;
+            b.CornerRadius = new CornerRadius(radius);
+            b.Background = Theme.Solid(Theme.Hex(color));
+            return b;
+        }
+
+        static Border Tag(string text, string background, string foreground)
+        {
+            Border b = new Border();
+            b.CornerRadius = new CornerRadius(6);
+            b.Padding = new Thickness(8, 2, 8, 2);
+            b.Margin = new Thickness(0, 0, 6, 0);
+            b.Background = Theme.Solid(Theme.Hex(background));
+            b.Child = Ui.Text(text, 11.5, Theme.Solid(Theme.Hex(foreground)), FontWeights.Normal);
+            return b;
+        }
+
+        static void Place(Canvas c, UIElement e, double x, double y)
+        {
+            Canvas.SetLeft(e, x);
+            Canvas.SetTop(e, y);
+            c.Children.Add(e);
         }
 
         static void Flush()

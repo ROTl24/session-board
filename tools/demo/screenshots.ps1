@@ -5,7 +5,8 @@
   [double]$Scale = 1.5
 )
 # 用模拟数据（data.js）把完整窗口和浮窗的各个状态离屏渲染成 PNG，再拼成 README 用的图。
-# 渲染走窗口程序自己的 --render：画的是真实界面，背后是一块和设计稿一样的纯色桌面。需要 Node.js。
+# 渲染走窗口程序自己的 --render：画的是真实界面。完整窗口背后是纯色桌面；浮窗背后是和设计稿一样的桌面
+# （条纹、色块、代码编辑器、文档），每块玻璃底下垫一块模糊过的桌面，模拟系统的背景模糊。需要 Node.js。
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 $work = New-DemoWork
@@ -110,6 +111,8 @@ $renders = @(
   @{ Name = 'dock-pop'; Scenario = 'main';    Args = '--mode', 'island', '--island', 'docked-open', '--height', '128' }
   @{ Name = 'dock-l';   Scenario = 'main';    Args = '--mode', 'island', '--island', 'docked-left', '--height', '128' }
   @{ Name = 'dock-r';   Scenario = 'main';    Args = '--mode', 'island', '--island', 'docked-right', '--height', '128' }
+  @{ Name = 'g-clear';  Scenario = 'main';    Args = '--mode', 'island', '--island', 'alert', '--height', '150', '--glass', 'clear' }
+  @{ Name = 'g-frost';  Scenario = 'main';    Args = '--mode', 'island', '--island', 'alert', '--height', '150', '--glass', 'frosted' }
 )
 
 # 拼图：输出名、画布大小（DIP），每块是 渲染名、裁剪 x y 宽 高、摆放 x y。
@@ -127,6 +130,8 @@ $boards = @(
   @{ Name = 'island-dock';    Size = (460 + $col), (128 * 2 + $gap); Parts = @(
       @('dock-top', 0, 0, 460, 128, 0, 0), @('dock-pop', 0, 0, 460, 128, $col, 0),
       @('dock-l', 0, 0, 460, 128, 0, (128 + $gap)), @('dock-r', 0, 0, 460, 128, $col, (128 + $gap))) }
+  @{ Name = 'island-glass';   Size = (340 * 3 + $gap * 2), 150; Parts = @(
+      @('g-clear', 60, 0, 340, 150, 0, 0), @('alert', 60, 0, 340, 150, (340 + $gap), 0), @('g-frost', 60, 0, 340, 150, (680 + $gap * 2), 0)) }
   @{ Name = 'hero';           Size = (460 + $col), 800;     Parts = @(
       @('full', 0, 0, 460, 800, 0, 0), @('alert', 0, 0, 460, 150, $col, 0), @('spread', 0, 0, 460, (800 - 150 - $gap), $col, (150 + $gap))) }
 )
