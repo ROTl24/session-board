@@ -236,7 +236,7 @@ namespace SessionBoard
         readonly TextBlock time;
         readonly FrameworkElement actions;
         readonly Button follow;
-        readonly System.Windows.Shapes.Path followGlyph;
+        readonly GlyphPart followGlyph;
         readonly Button open;
         readonly Button stop;
         readonly Button dismiss;
@@ -895,7 +895,7 @@ namespace SessionBoard
         readonly Badge bellBadge;
         readonly Button bellButton;
         readonly Glass starPressed;
-        readonly System.Windows.Shapes.Path starGlyph;
+        readonly GlyphPart starGlyph;
         readonly Tray tray;
         readonly TranslateTransform trayShift = new TranslateTransform();
         readonly Spring awake;

@@ -248,9 +248,8 @@ namespace SessionBoard
         Button CaptionButton(string data, string tip, bool isClose)
         {
             SolidColorBrush ink = new SolidColorBrush(((SolidColorBrush)p.Text2).Color);
-            System.Windows.Shapes.Path path = Ui.Line(data, ink, 1);
-            path.StrokeStartLineCap = PenLineCap.Flat;
-            path.StrokeEndLineCap = PenLineCap.Flat;
+            GlyphPart path = Ui.Line(data, ink, 1);
+            path.Cap = PenLineCap.Flat;
             Border surface = new Border();
             surface.Width = isClose ? 46 : 44;
             surface.Child = Ui.Glyph(10, 10, path);
@@ -618,7 +617,7 @@ namespace SessionBoard
         /// <summary>关注按钮：没关注时是空心星，关注了是实心的关注色。</summary>
         Button StarButton(Row row)
         {
-            System.Windows.Shapes.Path glyph = Ui.Line(Ui.StarTool, row.Starred ? p.Star : p.Text2, 1.3);
+            GlyphPart glyph = Ui.Line(Ui.StarTool, row.Starred ? p.Star : p.Text2, 1.3);
             if (row.Starred) glyph.Fill = p.Star;
             Border disk = new Border();
             disk.Width = 24;

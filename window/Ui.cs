@@ -63,29 +63,23 @@ namespace SessionBoard
             return t;
         }
 
-        public static Path Line(Geometry geometry, Brush stroke, double width)
+        public static GlyphPart Line(Geometry geometry, Brush stroke, double width)
         {
-            Path path = new Path();
-            path.Data = geometry;
-            path.Stroke = stroke;
-            path.StrokeThickness = width;
-            path.StrokeStartLineCap = PenLineCap.Round;
-            path.StrokeEndLineCap = PenLineCap.Round;
-            path.StrokeLineJoin = PenLineJoin.Round;
-            return path;
+            GlyphPart part = new GlyphPart(geometry, width);
+            part.Stroke = stroke;
+            return part;
         }
 
-        public static Path Line(string data, Brush stroke, double width)
+        public static GlyphPart Line(string data, Brush stroke, double width)
         {
             return Line(Geometry.Parse(data), stroke, width);
         }
 
-        public static Path Fill(Geometry geometry, Brush fill)
+        public static GlyphPart Fill(Geometry geometry, Brush fill)
         {
-            Path path = new Path();
-            path.Data = geometry;
-            path.Fill = fill;
-            return path;
+            GlyphPart part = new GlyphPart(geometry, 0);
+            part.Fill = fill;
+            return part;
         }
 
         public static Geometry RoundRect(double x, double y, double w, double h, double r)
@@ -93,21 +87,10 @@ namespace SessionBoard
             return new RectangleGeometry(new Rect(x, y, w, h), r, r);
         }
 
-        /// <summary>把按 SVG viewBox 画的图形缩放到指定像素尺寸，线宽一起缩放，和 SVG 一致。</summary>
-        public static FrameworkElement Glyph(double box, double size, params UIElement[] parts)
+        /// <summary>把按 SVG viewBox 画的图形缩放到指定像素尺寸，线宽一起缩放，并对齐到屏幕像素（见 GlyphView）。</summary>
+        public static FrameworkElement Glyph(double box, double size, params GlyphPart[] parts)
         {
-            Canvas canvas = new Canvas();
-            canvas.Width = box;
-            canvas.Height = box;
-            foreach (UIElement part in parts) canvas.Children.Add(part);
-            Viewbox view = new Viewbox();
-            view.Width = size;
-            view.Height = size;
-            view.Stretch = Stretch.Uniform;
-            view.Child = canvas;
-            view.VerticalAlignment = VerticalAlignment.Center;
-            view.HorizontalAlignment = HorizontalAlignment.Center;
-            return view;
+            return new GlyphView(size / box, size, parts);
         }
 
         public static FrameworkElement Spark(Brush color, double size, double width)
@@ -143,8 +126,8 @@ namespace SessionBoard
         public static FrameworkElement StaleClock(Brush color)
         {
             return Glyph(16, 16,
-                Line(new EllipseGeometry(new Point(8, 8), 6.4, 6.4), color, 1.5),
-                Line("M8 4.8V8l2.2 1.4", color, 1.5));
+                Line(new EllipseGeometry(new Point(8, 8), 6.4, 6.4), color, 1.4),
+                Line("M8 4.8V8l2.2 1.4", color, 1.4));
         }
 
         public static FrameworkElement Spinner(Palette p, bool island)
@@ -562,7 +545,14 @@ namespace SessionBoard
             ring.Stroke = Theme.Solid(Track);
             ring.StrokeThickness = 2.4;
             drawing.Children.Add(ring);
-            drawing.Children.Add(Ui.Line("M10 2.4a7.6 7.6 0 0 1 7.6 7.6", Theme.Solid(Arc), 2.4));
+            // 转圈一直在旋转，不用按像素对齐，直接用 Path 画。
+            System.Windows.Shapes.Path arc = new System.Windows.Shapes.Path();
+            arc.Data = Geometry.Parse("M10 2.4a7.6 7.6 0 0 1 7.6 7.6");
+            arc.Stroke = Theme.Solid(Arc);
+            arc.StrokeThickness = 2.4;
+            arc.StrokeStartLineCap = PenLineCap.Round;
+            arc.StrokeEndLineCap = PenLineCap.Round;
+            drawing.Children.Add(arc);
             drawing.RenderTransform = WpfSpin.Transform(island);
             Child = drawing;
             IsVisibleChanged += delegate { Refresh(); };
@@ -850,6 +840,120 @@ namespace SessionBoard
     /// 弹簧动画（阻尼比 + 响应时间），每帧从当前值出发，随时可以改目标，
     /// 不会因为中途打断而跳一下。
     /// </summary>
+    /// <summary>图标的一笔：线（Stroke，线宽按 viewBox 单位）或面（Fill），也可以两样都有。换颜色后所在的图标会重画。</summary>
+    sealed class GlyphPart
+    {
+        public readonly Geometry Shape;
+        public readonly double Width;
+        public PenLineCap Cap = PenLineCap.Round;
+        Brush stroke;
+        Brush fill;
+
+        public event Action Changed;
+
+        public GlyphPart(Geometry shape, double width)
+        {
+            Shape = shape;
+            Width = width;
+        }
+
+        public Brush Stroke
+        {
+            get { return stroke; }
+            set { stroke = value; if (Changed != null) Changed(); }
+        }
+
+        public Brush Fill
+        {
+            get { return fill; }
+            set { fill = value; if (Changed != null) Changed(); }
+        }
+    }
+
+    /// <summary>
+    /// 小图标按屏幕像素对齐着画。按 24 格画的图标缩到 16px，线宽只剩 1.1 像素多，位置又落在半个像素上，
+    /// 抗锯齿把一条线摊成两行浅灰，100% 缩放的屏幕上尤其发虚。这里把线宽取整到整像素，
+    /// 横线和竖线的两条边各放一条对齐线，让它们贴着像素边画；斜线和圆弧照常抗锯齿。
+    /// </summary>
+    sealed class GlyphView : FrameworkElement
+    {
+        /// <summary>短于这个长度（设备像素）的横竖小段不对齐：圆角拐弯处的碎段对齐了反而变形。</summary>
+        const double MinGuideLength = 2.5;
+
+        readonly double scale;
+        readonly GlyphPart[] parts;
+
+        public GlyphView(double scale, double size, GlyphPart[] parts)
+        {
+            this.scale = scale;
+            this.parts = parts;
+            Width = size;
+            Height = size;
+            VerticalAlignment = VerticalAlignment.Center;
+            HorizontalAlignment = HorizontalAlignment.Center;
+            foreach (GlyphPart part in parts) part.Changed += InvalidateVisual;
+        }
+
+        protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+        {
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            double device = VisualTreeHelper.GetDpi(this).DpiScaleX;
+            List<double> xs = new List<double>();
+            List<double> ys = new List<double>();
+            Geometry[] shapes = new Geometry[parts.Length];
+            Pen[] pens = new Pen[parts.Length];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                GlyphPart part = parts[i];
+                Geometry shape = part.Shape.Clone();
+                shape.Transform = new ScaleTransform(scale, scale);
+                shapes[i] = shape;
+                double half = 0;
+                if (part.Stroke != null && part.Width > 0)
+                {
+                    double thickness = Math.Max(1, Math.Round(part.Width * scale * device)) / device;
+                    Pen pen = new Pen(part.Stroke, thickness);
+                    pen.StartLineCap = part.Cap;
+                    pen.EndLineCap = part.Cap;
+                    pen.LineJoin = PenLineJoin.Round;
+                    pens[i] = pen;
+                    half = thickness / 2;
+                }
+                foreach (PathFigure figure in shape.GetFlattenedPathGeometry(0.05, ToleranceType.Absolute).Figures)
+                {
+                    Point from = figure.StartPoint;
+                    foreach (PathSegment segment in figure.Segments)
+                    {
+                        PolyLineSegment poly = segment as PolyLineSegment;
+                        LineSegment line = segment as LineSegment;
+                        IList<Point> points = poly != null ? (IList<Point>)poly.Points : line != null ? new[] { line.Point } : new Point[0];
+                        foreach (Point to in points)
+                        {
+                            if (Math.Abs(to.Y - from.Y) < 0.01 && Math.Abs(to.X - from.X) * device >= MinGuideLength)
+                            {
+                                ys.Add(from.Y - half);
+                                ys.Add(from.Y + half);
+                            }
+                            else if (Math.Abs(to.X - from.X) < 0.01 && Math.Abs(to.Y - from.Y) * device >= MinGuideLength)
+                            {
+                                xs.Add(from.X - half);
+                                xs.Add(from.X + half);
+                            }
+                            from = to;
+                        }
+                    }
+                }
+            }
+            dc.PushGuidelineSet(new GuidelineSet(xs.ToArray(), ys.ToArray()));
+            for (int i = 0; i < parts.Length; i++) dc.DrawGeometry(parts[i].Fill, pens[i], shapes[i]);
+            dc.Pop();
+        }
+    }
+
     sealed class Spring : IAnimated
     {
         /// <summary>离屏渲染时没有帧循环，所有弹簧直接到终点。</summary>
