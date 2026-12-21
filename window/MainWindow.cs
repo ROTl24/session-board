@@ -287,7 +287,8 @@ namespace SessionBoard
             segThumb.HorizontalAlignment = HorizontalAlignment.Left;
             TranslateTransform shift = new TranslateTransform();
             segThumb.RenderTransform = shift;
-            segX = new Spring(0, 0.32, 1.0, 0.05, v => shift.X = v);
+            // 水滴横向滑过去时略微冲过头再回来（阻尼 0.72，约 4%）；宽度不回弹，回弹的宽度看起来像被拉伸。
+            segX = new Spring(0, 0.32, 0.72, 0.05, v => shift.X = v);
             segW = new Spring(50, 0.32, 1.0, 0.05, v => segThumb.Width = v);
             inner.Children.Add(segThumb);
 
@@ -706,6 +707,7 @@ namespace SessionBoard
             surface.Child = label;
             Button toggle = Ui.Bare(surface);
             Ui.Hover(toggle, surface, p.ToolHover, p.ToolPress);
+            Ui.Pressable(toggle);
 
             StackPanel stack = new StackPanel();
             foreach (Row r in rows) AddRow(stack, StoppedRow(r, now));
