@@ -900,9 +900,12 @@ namespace SessionBoard
         const double BellBadgeGap = 1.5;
         const double ToolbarEnd = 6;
         /// <summary>
-        /// 工具条上状态图标后面的字：行高，用量和“停在……”各自离图标多远，它们右边到分隔线留多少；没有字时分隔线离图标 WordsNone。
+        /// 工具条上状态图标后面的字和转速表：字的行高，表的半径、离字多远，用量和“停在……”各自离图标多远，
+        /// 它们右边到分隔线留多少；什么都没有时分隔线离图标 WordsNone。表宽是单数，正中的刻度和指针落在整像素上。
         /// </summary>
         const double WordsHeight = 16;
+        const double TachRadius = 14.5;
+        const double TachGap = 8;
         const double UsageLeft = 7;
         const double UsageRight = 9;
         const double StatusLeft = 6;
@@ -945,10 +948,10 @@ namespace SessionBoard
         /// <summary>工具条的左半：状态图标和它后面的字。</summary>
         readonly StackPanel statusArea;
         readonly TranslateTransform statusShift = new TranslateTransform();
-        /// <summary>状态图标后面的字：平时是 token 用量，数据停了时写停在什么时候。</summary>
+        /// <summary>状态图标后面：平时是今天的 token 用量和转速表，数据停了时写停在什么时候。</summary>
         readonly Canvas words;
         readonly RectangleGeometry wordsClip = new RectangleGeometry();
-        /// <summary>露出来的字有多宽，分隔线就在它的右边。</summary>
+        /// <summary>这一截露出来多宽，分隔线就在它的右边。</summary>
         readonly Spring wordsWidth;
         /// <summary>工具条的右半：分隔线和按钮。</summary>
         readonly StackPanel tools;
@@ -956,7 +959,7 @@ namespace SessionBoard
         readonly TextSwap statusLabel;
         readonly StackPanel usageRow;
         readonly TextBlock usageTotal;
-        readonly TextBlock usageRate;
+        readonly Tach tach;
         readonly UsageTip usageTip;
         readonly Grid alertSlot;
         readonly TranslateTransform alertShift = new TranslateTransform();
@@ -1004,7 +1007,6 @@ namespace SessionBoard
         /// <summary>工具条上现在写着的字；没有的是空的。</summary>
         string statusText;
         string totalText = "";
-        string rateText = "";
 
         /// <param name="blurred">玻璃底下有背景模糊（模糊层开着，或离屏渲染里模拟的）；没有时玻璃用不透明的底色。</param>
         public IslandView(IBoardHost host, IslandWindow window, Palette palette, bool blurred, IslandView previous)
@@ -1072,9 +1074,9 @@ namespace SessionBoard
             ToolTipService.SetInitialShowDelay(statusArea, 250);
             fullIndicator = CalmIndicator();
             statusArea.Children.Add(fullIndicator);
-            // 字放在 Canvas 上，占多宽由 FitToolbar 定：正在淡出的旧字还画着，但不占位置。
+            // 字和表放在 Canvas 上，占多宽由 FitToolbar 定：正在淡出的还画着，但不占位置。
             words = new Canvas();
-            words.Height = WordsHeight;
+            words.Height = 2 * TachRadius;
             words.Clip = wordsClip;
             statusArea.Children.Add(words);
             usageRow = new StackPanel();
@@ -1084,21 +1086,17 @@ namespace SessionBoard
             usageTotal = Ui.Numeric("", 12, p.Text);
             Ui.LineHeight(usageTotal, WordsHeight);
             usageRow.Children.Add(usageTotal);
-            usageRate = Ui.Numeric("", 12, p.Text2);
-            Ui.LineHeight(usageRate, WordsHeight);
-            // 至少留三位数的宽度，靠右写：速度一直在变，位数变了右边的按钮也不跟着动。
-            usageRate.TextAlignment = TextAlignment.Right;
-            usageRate.MinWidth = Math.Ceiling(WidthOf(Ui.Numeric(TokenText.Rate(9990000), 12, p.Text2)));
-            usageRate.Margin = new Thickness(10, 0, 0, 0);
-            usageRow.Children.Add(usageRate);
-            usageTip = new UsageTip(p);
-            // 从字的下沿到工具条的下沿还有 10。
-            usageTip.Attach(usageRow, false, 0, 16);
+            tach = new Tach(p, TachRadius, false, true);
+            tach.Margin = new Thickness(TachGap, 0, 0, 0);
+            usageRow.Children.Add(tach);
+            usageTip = new UsageTip(p, true);
+            // 离工具条的下沿 6。
+            usageTip.Attach(usageRow, false, 0, CapsuleHeight / 2 - TachRadius + 6);
             Ui.Show(usageRow, false, false);
-            Ui.Show(usageRate, false, false);
             words.Children.Add(usageRow);
             statusLabel = new TextSwap(12, WordsHeight, p.Text2);
             Canvas.SetLeft(statusLabel, StatusLeft);
+            Canvas.SetTop(statusLabel, TachRadius - WordsHeight / 2);
             words.Children.Add(statusLabel);
             full.Children.Add(statusArea);
             tools = new StackPanel();
@@ -1925,23 +1923,21 @@ namespace SessionBoard
         }
 
         /// <summary>
-        /// 换上最新的 token 用量。数字直接换，不做动画；速度在有请求时才出现。数据停了时这里写着停在什么时候，不显示用量。
+        /// 换上最新的 token 用量。数字直接换，不做动画；速度由转速表的指针走过去。数据停了时这里写着停在什么时候，不显示用量。
         /// </summary>
         public void ShowUsage()
         {
             Usage usage = host.Usage.GetValueOrDefault();
+            bool animate = Animating;
             usageTip.Show(usage);
+            // 工具条收成小块时看不见表，指针直接到位，不走针。
+            tach.Show(usage.PerMinute, animate && awake.Value > 0.5);
             string total = statusText.Length == 0 && usage.Total > 0 ? TokenText.Short(usage.Total) : "";
-            string rate = total.Length > 0 && usage.PerMinute > 0 ? TokenText.Rate(usage.PerMinute) : "";
-            if (total == totalText && rate == rateText) return;
+            if (total == totalText) return;
             totalText = total;
-            rateText = rate;
             // 没有了的数字不擦掉，让它淡出去。
             if (total.Length > 0) usageTotal.Text = total;
-            if (rate.Length > 0) usageRate.Text = rate;
-            bool animate = Animating;
             Ui.Show(usageRow, total.Length > 0, animate);
-            Ui.Show(usageRate, rate.Length > 0, animate);
             FitToolbar(animate);
         }
 
@@ -1954,7 +1950,7 @@ namespace SessionBoard
             return text.DesiredSize.Width;
         }
 
-        /// <summary>按状态图标后面的字和铃铛角标量出工具条的宽度，宽度变了就弹过去。</summary>
+        /// <summary>按状态图标后面的内容和铃铛角标量出工具条的宽度，宽度变了就弹过去。</summary>
         void FitToolbar(bool animate)
         {
             Size any = new Size(double.PositiveInfinity, double.PositiveInfinity);
@@ -1964,8 +1960,7 @@ namespace SessionBoard
             else if (totalText.Length > 0)
             {
                 usageTotal.Measure(any);
-                usageRate.Measure(any);
-                wide = UsageLeft + usageTotal.DesiredSize.Width + (rateText.Length > 0 ? usageRate.DesiredSize.Width : 0) + UsageRight;
+                wide = UsageLeft + usageTotal.DesiredSize.Width + TachGap + 2 * TachRadius + UsageRight;
             }
             words.Width = PxUp(wide);
             // 里面的大小变了，外面一层才会重新量，所以从里往外量。
@@ -1985,15 +1980,15 @@ namespace SessionBoard
         }
 
         /// <summary>
-        /// 工具条的宽度还没到位时，左右两半各自该在哪里：状态图标贴着胶囊的左端，分隔线和按钮跟着露出来的字的宽度走。
-        /// 分隔线滑开多少，字就露出来多少；图标和按钮一直在胶囊里，不会被裁掉。
+        /// 工具条的宽度还没到位时，左右两半各自该在哪里：状态图标贴着胶囊的左端，分隔线和按钮跟着中间露出来的宽度走。
+        /// 分隔线滑开多少，中间就露出来多少；图标和按钮一直在胶囊里，不会被裁掉。
         /// </summary>
         void PlaceTools()
         {
             double lag = fullWidth.Target - fullWidth.Value;
             statusShift.X = lag / 2;
             toolsShift.X = lag / 2 - (wordsWidth.Target - wordsWidth.Value);
-            wordsClip.Rect = new Rect(0, 0, wordsWidth.Value, WordsHeight);
+            wordsClip.Rect = new Rect(0, 0, wordsWidth.Value, 2 * TachRadius);
         }
 
         void UpdateTray(List<Row> rows, Snapshot snap, bool stale, long now, bool animate)

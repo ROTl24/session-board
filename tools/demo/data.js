@@ -83,9 +83,9 @@ const SESSIONS = [
   },
 ]
 
-/** 今天早些时候用掉的 token，和有会话在运行时刚刚用掉的一次（窗口按最近 3 分钟平均成每分钟的速度）。 */
+/** 今天早些时候用掉的 token，和有会话在运行时刚刚用掉的（窗口按最近 2 分钟的请求算速度，越近的算得越重）。 */
 const USED = { input_tokens: 3_180, cache_creation_input_tokens: 11_640_000, cache_read_input_tokens: 268_300_000, output_tokens: 2_150_000 }
-const USED_NOW = { input_tokens: 40, cache_creation_input_tokens: 140_000, cache_read_input_tokens: 3_360_000, output_tokens: 43_000 }
+const USED_NOW = { input_tokens: 40, cache_creation_input_tokens: 210_000, cache_read_input_tokens: 4_960_000, output_tokens: 64_000 }
 
 const pick = (...ids) => SESSIONS.filter(s => ids.includes(s.id))
 const stop = s => ({ ...s, mark: 'idle', isRunning: false, peer: s.peer && { ...s.peer, running: false } })

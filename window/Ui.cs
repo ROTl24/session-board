@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Input;
@@ -18,6 +17,8 @@ namespace SessionBoard
     static class Ui
     {
         public static readonly FontFamily Font = new FontFamily("Segoe UI, Microsoft YaHei UI");
+        /// <summary>仪表上的数字：系统自带的 DIN 字体，和汽车表盘上的一样。</summary>
+        public static readonly FontFamily Figures = new FontFamily("Bahnschrift, Segoe UI");
 
         /// <summary>
         /// 火花：从中心出发的 11 道光，角度和长短都略有出入，像 Claude 的标志那样是手画出来的。
@@ -60,6 +61,16 @@ namespace SessionBoard
         public static TextBlock Numeric(string text, double size, Brush color)
         {
             TextBlock t = Text(text, size, color, FontWeights.Normal);
+            Typography.SetNumeralAlignment(t, FontNumeralAlignment.Tabular);
+            t.TextTrimming = TextTrimming.None;
+            return t;
+        }
+
+        /// <summary>仪表盘上的数字。每个数字一样宽，读数一直在变也不左右跳。</summary>
+        public static TextBlock Figure(string text, double size, Brush color)
+        {
+            TextBlock t = Text(text, size, color, FontWeights.SemiBold);
+            t.FontFamily = Figures;
             Typography.SetNumeralAlignment(t, FontNumeralAlignment.Tabular);
             t.TextTrimming = TextTrimming.None;
             return t;
@@ -1258,80 +1269,6 @@ namespace SessionBoard
             ReleaseMouseCapture();
             Restyle();
             ScheduleHide();
-        }
-    }
-
-    /// <summary>token 用量的明细，放在提示框里：今天一共多少、分成哪四种，以及速度是怎么算的。</summary>
-    sealed class UsageTip : Grid
-    {
-        readonly TextBlock[] values = new TextBlock[6];
-
-        public UsageTip(Palette p)
-        {
-            Margin = new Thickness(2, 2, 2, 2);
-            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            string[] labels = { "今日 token", "缓存读取", "缓存写入", "输出", "输入", "每分钟（最近 " + UsageMeter.RateMinutes + " 分钟平均）" };
-            for (int i = 0; i < labels.Length; i++)
-            {
-                RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                // 四种用量是总数的细目，字浅一级。
-                Brush ink = i == 0 || i == labels.Length - 1 ? p.Text : p.Text2;
-                TextBlock label = Ui.Text(labels[i], 12, ink, FontWeights.Normal);
-                Ui.LineHeight(label, 20);
-                TextBlock value = Ui.Numeric("", 12, ink);
-                Ui.LineHeight(value, 20);
-                value.HorizontalAlignment = HorizontalAlignment.Right;
-                value.Margin = new Thickness(28, 0, 0, 0);
-                if (i == labels.Length - 1)
-                {
-                    Border line = new Border();
-                    line.Height = 1;
-                    line.Background = p.Separator;
-                    line.VerticalAlignment = VerticalAlignment.Top;
-                    line.Margin = new Thickness(0, 5, 0, 0);
-                    SetRow(line, i);
-                    SetColumnSpan(line, 2);
-                    Children.Add(line);
-                    label.Margin = new Thickness(0, 11, 0, 0);
-                    value.Margin = new Thickness(28, 11, 0, 0);
-                }
-                SetRow(label, i);
-                SetRow(value, i);
-                SetColumn(value, 1);
-                Children.Add(label);
-                Children.Add(value);
-                values[i] = value;
-            }
-        }
-
-        /// <summary>挂到 owner 上：出现在它的上边或下边（那边放不下就换另一边），离它 gap，字从 owner 左边往里 x 的地方开始。</summary>
-        public void Attach(FrameworkElement owner, bool above, double x, double gap)
-        {
-            ToolTip tip = new ToolTip();
-            tip.Content = this;
-            // 位置自己算：别的摆法在系统设成惯用右手时会变成右边对齐。这里给的大小和要还回去的位置都是物理像素。
-            tip.Placement = PlacementMode.Custom;
-            tip.HorizontalOffset = 0;
-            tip.VerticalOffset = 0;
-            tip.CustomPopupPlacementCallback = (popup, target, offset) =>
-            {
-                double scale = VisualTreeHelper.GetDpi(owner).DpiScaleX;
-                // 提示框四周有留给投影的边，字的左边还有描边、内边距和这里的 Margin，一共 13。
-                double left = (x - Ui.PopupMargin.Left - 13) * scale;
-                CustomPopupPlacement over = new CustomPopupPlacement(new Point(left, (Ui.PopupMargin.Bottom - gap) * scale - popup.Height), PopupPrimaryAxis.Horizontal);
-                CustomPopupPlacement under = new CustomPopupPlacement(new Point(left, target.Height + (gap - Ui.PopupMargin.Top) * scale), PopupPrimaryAxis.Horizontal);
-                return above ? new[] { over, under } : new[] { under, over };
-            };
-            owner.ToolTip = tip;
-            ToolTipService.SetInitialShowDelay(owner, 250);
-            ToolTipService.SetShowDuration(owner, 60000);
-        }
-
-        public void Show(Usage usage)
-        {
-            long[] numbers = { usage.Total, usage.CacheRead, usage.CacheWrite, usage.Output, usage.Input, usage.PerMinute };
-            for (int i = 0; i < numbers.Length; i++) values[i].Text = TokenText.Short(numbers[i]);
         }
     }
 }

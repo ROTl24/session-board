@@ -15,7 +15,7 @@ using System.Windows.Threading;
 namespace SessionBoard
 {
     /// <summary>
-    /// 完整窗口的内容：标题栏、会话列表、空状态，最下面一行是今天的 token 用量。离屏渲染时不挂在窗口上。
+    /// 完整窗口的内容：标题栏、会话列表、空状态，最下面是 token 用量的仪表盘。离屏渲染时不挂在窗口上。
     /// 玻璃只用在浮在内容上面的东西上：列表一直延伸到标题栏底下，停在最上面时标题栏和窗口底色连成一片；
     /// 往下滚后标题栏变成一条玻璃，透出底下模糊过的行。
     /// 标题栏里的火花对齐列表的图标列，切换的水滴左边对齐列表的文字列。
@@ -23,7 +23,8 @@ namespace SessionBoard
     sealed class FullView : Grid
     {
         const double HeaderHeight = 46;
-        const double FooterHeight = 36;
+        const double FooterHeight = 100;
+        const double TachRadius = 44;
         const double SegHeight = 26;
 
         readonly IBoardHost host;
@@ -43,8 +44,9 @@ namespace SessionBoard
 
         Border footerLine;
         Grid usageRow;
-        Run usageTotal;
-        TextBlock usageRate;
+        Run usageDigits;
+        Run usageScale;
+        Tach tach;
         UsageTip usageTip;
         bool footerLineShown;
 
@@ -75,7 +77,7 @@ namespace SessionBoard
             RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             RowDefinitions.Add(new RowDefinition { Height = new GridLength(FooterHeight) });
 
-            // 列表从窗口顶边铺到最下面那一行，上面留出标题栏的高度。滚到标题栏底下的部分由 unseen 裁掉：
+            // 列表从窗口顶边铺到仪表盘上边，上面留出标题栏的高度。滚到标题栏底下的部分由 unseen 裁掉：
             // 这样合成层上的转圈也跟着被裁掉，不会画到标题栏上面；标题栏的玻璃另外按 pane 画出这部分。
             scroller = new ScrollViewer();
             SetRowSpan(scroller, 2);
@@ -375,7 +377,7 @@ namespace SessionBoard
 
         // ───────────────────────── token 用量 ─────────────────────────
 
-        /// <summary>窗口最下面一行：左边是今天用掉的 token，对齐列表的文字；右边是现在每分钟用多少，对齐列表的时间。</summary>
+        /// <summary>窗口最下面的仪表盘：左边是今天用掉的 token，对齐列表的文字；右边的转速表是现在每分钟用多少，对齐列表的时间。</summary>
         UIElement BuildFooter()
         {
             Grid footer = new Grid();
@@ -388,39 +390,47 @@ namespace SessionBoard
             usageRow = new Grid();
             usageRow.Background = Brushes.Transparent;
             footer.Children.Add(usageRow);
-            usageTotal = new Run();
-            usageTotal.Foreground = p.Text2;
-            TextBlock left = Ui.Numeric("", 12, p.Text3);
-            left.Inlines.Add(new Run("今日 "));
-            left.Inlines.Add(usageTotal);
-            left.Inlines.Add(new Run(" token"));
-            left.HorizontalAlignment = HorizontalAlignment.Left;
-            left.Margin = new Thickness(BoardRow.TextX, 0, 0, 0);
-            usageRow.Children.Add(left);
-            usageRate = Ui.Numeric("", 12, p.Text2);
-            usageRate.HorizontalAlignment = HorizontalAlignment.Right;
-            usageRate.Margin = new Thickness(0, 0, BoardRow.End, 0);
-            usageRow.Children.Add(usageRate);
-            usageTip = new UsageTip(p);
+            StackPanel today = new StackPanel();
+            today.HorizontalAlignment = HorizontalAlignment.Left;
+            today.VerticalAlignment = VerticalAlignment.Center;
+            // 往下错开一点，总数和表盘里的读数写在同一条线上。
+            today.Margin = new Thickness(BoardRow.TextX, 18, 0, 0);
+            TextBlock label = Ui.Text("今日 token", 12, p.Text3, FontWeights.Normal);
+            Ui.LineHeight(label, 16);
+            today.Children.Add(label);
+            TextBlock total = Ui.Figure("", 24, p.Text);
+            Ui.LineHeight(total, 30);
+            usageDigits = new Run();
+            usageScale = new Run { FontFamily = Ui.Font, FontSize = 13, FontWeight = FontWeights.Normal, Foreground = p.Text2 };
+            total.Inlines.Add(usageDigits);
+            total.Inlines.Add(usageScale);
+            today.Children.Add(total);
+            usageRow.Children.Add(today);
+            tach = new Tach(p, TachRadius, true, true);
+            tach.HorizontalAlignment = HorizontalAlignment.Right;
+            tach.VerticalAlignment = VerticalAlignment.Center;
+            tach.Margin = new Thickness(0, 0, BoardRow.End, 0);
+            usageRow.Children.Add(tach);
+            usageTip = new UsageTip(p, false);
             usageTip.Attach(usageRow, true, BoardRow.TextX, 4);
             // 第一遍还没数完，或者这台电脑上没有会话记录时，什么都不写。
             Ui.Show(usageRow, false, false);
-            Ui.Show(usageRate, false, false);
             return footer;
         }
 
-        /// <summary>换上最新的用量。数字直接换，不做动画；速度在有请求时才出现。</summary>
+        /// <summary>换上最新的用量。数字直接换，不做动画；速度由转速表的指针走过去。</summary>
         public void ShowUsage()
         {
             if (!host.Usage.HasValue) return;
             Usage usage = host.Usage.Value;
             bool animate = window != null && window.IsVisible;
             usageTip.Show(usage);
-            usageTotal.Text = TokenText.Short(usage.Total);
-            // 速度没有了时不擦掉数字，让它淡出去。
-            if (usage.PerMinute > 0) usageRate.Text = TokenText.Rate(usage.PerMinute);
+            string digits, scale;
+            TokenText.Split(usage.Total, out digits, out scale);
+            usageDigits.Text = digits;
+            usageScale.Text = scale.Length > 0 ? " " + scale : "";
+            tach.Show(usage.PerMinute, animate);
             Ui.Show(usageRow, true, animate);
-            Ui.Show(usageRate, usage.PerMinute > 0, animate);
         }
 
         // ───────────────────────── 列表 ─────────────────────────
@@ -453,7 +463,7 @@ namespace SessionBoard
             StackPanel panel = new StackPanel();
             panel.HorizontalAlignment = HorizontalAlignment.Center;
             panel.VerticalAlignment = VerticalAlignment.Center;
-            // 标题栏比最下面一行高，往上提一点，正好在整个窗口的中间。
+            // 标题栏和最下面的仪表盘不一样高，补上差的这一截，正好在整个窗口的中间。
             panel.Margin = new Thickness(20, 0, 20, HeaderHeight - FooterHeight);
             FrameworkElement spark = Ui.Spark(p.Clay, 33);
             spark.Margin = new Thickness(0, 0, 0, 16);

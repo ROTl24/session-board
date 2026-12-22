@@ -13,7 +13,7 @@ namespace SessionBoard
     struct Usage
     {
         public long Input, CacheWrite, CacheRead, Output;
-        /// <summary>最近 UsageMeter.RateMinutes 分钟平均每分钟用掉多少。</summary>
+        /// <summary>现在每分钟用掉多少，按最近 UsageMeter.RateMinutes 分钟算。</summary>
         public long PerMinute;
 
         public long Total
@@ -27,11 +27,20 @@ namespace SessionBoard
         /// <summary>“3260”“8.5 万”“137 万”“4.04 亿”。多出来的位数舍去，不进位。</summary>
         public static string Short(long n)
         {
-            if (n < 10000) return n.ToString(CultureInfo.InvariantCulture);
-            if (n < 100000) return (n / 1000 / 10m).ToString("0.0", CultureInfo.InvariantCulture) + " 万";
-            if (n < 100000000) return n / 10000 + " 万";
-            if (n < 1000000000) return (n / 1000000 / 100m).ToString("0.00", CultureInfo.InvariantCulture) + " 亿";
-            return (n / 10000000 / 10m).ToString("0.0", CultureInfo.InvariantCulture) + " 亿";
+            string digits, scale;
+            Split(n, out digits, out scale);
+            return scale.Length > 0 ? digits + " " + scale : digits;
+        }
+
+        /// <summary>数字和后面的“万”“亿”分开给，两样要写成不同大小时用；不到一万时没有后面的字。</summary>
+        public static void Split(long n, out string digits, out string scale)
+        {
+            scale = n < 10000 ? "" : n < 100000000 ? "万" : "亿";
+            if (n < 10000) digits = n.ToString(CultureInfo.InvariantCulture);
+            else if (n < 100000) digits = (n / 1000 / 10m).ToString("0.0", CultureInfo.InvariantCulture);
+            else if (n < 100000000) digits = (n / 10000).ToString(CultureInfo.InvariantCulture);
+            else if (n < 1000000000) digits = (n / 1000000 / 100m).ToString("0.00", CultureInfo.InvariantCulture);
+            else digits = (n / 10000000 / 10m).ToString("0.0", CultureInfo.InvariantCulture);
         }
 
         public static string Rate(long perMinute)
@@ -51,12 +60,12 @@ namespace SessionBoard
     sealed class UsageMeter : IDisposable
     {
         /// <summary>
-        /// 速度按最近这么多分钟平均。一次请求就是几十万 token，取短了数字忽高忽低；取长了全停下以后很久还不归零。
-        /// 一个会话干活时，相邻两次请求很少隔得比这更久。
+        /// 速度按最近这么多分钟算，越近的请求算得越重，到头时正好减到零：一次请求做完，转速表的指针马上往上跳，
+        /// 之后慢慢落回来，不会无缘无故突然往下掉。取短了，一个会话干活时指针会反复落到零；取长了指针反应慢，全停下以后很久还不归零。
         /// </summary>
-        public const int RateMinutes = 3;
-        /// <summary>隔这么久读一次新增的记录；出错以后隔 RetryAfter 再试。测试里调短。</summary>
-        public static TimeSpan Every = TimeSpan.FromSeconds(5);
+        public const int RateMinutes = 2;
+        /// <summary>有请求的时候隔这么久数一次；出错以后隔 RetryAfter 再试。测试里调短。</summary>
+        public static TimeSpan Every = TimeSpan.FromSeconds(1);
         public static TimeSpan RetryAfter = TimeSpan.FromMinutes(1);
         const int Block = 1 << 20;
 
@@ -77,6 +86,8 @@ namespace SessionBoard
         readonly Dispatcher dispatcher;
         readonly Action<string> note;
         readonly ManualResetEvent stop = new ManualResetEvent(false);
+        /// <summary>有文件变动。</summary>
+        readonly AutoResetEvent wake = new AutoResetEvent(false);
         FileSystemWatcher watcher;
 
         /// <summary>系统通知改过、还没读的文件。监视线程往里加，计数线程取走。</summary>
@@ -114,11 +125,19 @@ namespace SessionBoard
             watcher.IncludeSubdirectories = true;
             watcher.InternalBufferSize = 65536;
             watcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size;
-            FileSystemEventHandler handler = (sender, e) => { lock (changed) changed.Add(LongPath(e.FullPath)); };
+            FileSystemEventHandler handler = (sender, e) =>
+            {
+                lock (changed) changed.Add(LongPath(e.FullPath));
+                wake.Set();
+            };
             watcher.Changed += handler;
             watcher.Created += handler;
             // 一下子改的文件太多，通知放不下了。
-            watcher.Error += delegate { rescan = true; };
+            watcher.Error += delegate
+            {
+                rescan = true;
+                wake.Set();
+            };
             watcher.EnableRaisingEvents = true;
 
             Thread thread = new Thread(Run);
@@ -135,18 +154,22 @@ namespace SessionBoard
 
         void Run()
         {
+            WaitHandle[] either = { stop, wake };
             Usage? last = null;
             string failure = null;
-            TimeSpan pause;
-            do
+            while (true)
             {
-                pause = Every;
+                TimeSpan pause = Every;
+                bool idle = false;
                 try
                 {
                     Usage now = Count(DateTime.Now);
-                    if (last.HasValue && now.Equals(last.Value)) continue;
-                    last = now;
-                    dispatcher.BeginInvoke(new Action(() => Publish(now)));
+                    idle = now.PerMinute == 0;
+                    if (!last.HasValue || !now.Equals(last.Value))
+                    {
+                        last = now;
+                        dispatcher.BeginInvoke(new Action(() => Publish(now)));
+                    }
                 }
                 catch (Exception e)
                 {
@@ -156,8 +179,10 @@ namespace SessionBoard
                     if (e.Message != failure) note("数 token 用量时出错：" + e);
                     failure = e.Message;
                 }
+                if (stop.WaitOne(pause)) return;
+                // 没有请求的时候等有文件变动再数；每分钟也数一次，过了零点今天的用量要归零。
+                if (idle && WaitHandle.WaitAny(either, TimeSpan.FromMinutes(1)) == 0) return;
             }
-            while (!stop.WaitOne(pause));
         }
 
         void Publish(Usage usage)
@@ -194,7 +219,8 @@ namespace SessionBoard
 
             DateTime from = now.AddMinutes(-RateMinutes);
             recent.RemoveAll(r => r.Key <= from);
-            today.PerMinute = recent.Sum(r => r.Value) / RateMinutes;
+            // 刚做完的请求按平均的两倍算，匀速减到零，前后加起来正好是它用掉的那么多。
+            today.PerMinute = (long)recent.Sum(r => r.Value * 2 * (r.Key - from).TotalMinutes / RateMinutes / RateMinutes);
             return today;
         }
 

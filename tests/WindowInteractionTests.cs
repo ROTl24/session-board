@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace SessionBoard
@@ -282,7 +283,7 @@ namespace SessionBoard
             Check(glass.ActualWidth == 300, "玻璃从很窄变宽时投影都画得出来");
         }
 
-        /// <summary>今天的 token 用量和现在的速度：完整窗口写在最下面一行，浮窗写在工具条上。</summary>
+        /// <summary>今天的 token 用量写成数字，现在的速度由转速表指着：完整窗口放在最下面，浮窗放在工具条上。</summary>
         static void TokenUsage()
         {
             FakeHost host = new FakeHost(Session("usage", Group.Running));
@@ -290,7 +291,9 @@ namespace SessionBoard
             IslandView island = new IslandView(host, null, Theme.Current, false, null);
             full.Refresh();
             double bare = island.ToolbarWidth;
-            Check(!Shows(full, "token") && !Shows(island, "/分"), "还没数出用量时两边都不写");
+            Tach large = Descendants(full).OfType<Tach>().Single();
+            Tach small = Descendants(island).OfType<Tach>().Single();
+            Check(!Shows(full, "token") && !Shown(large) && !Shown(small), "还没数出用量时两边都不写，也没有表");
 
             Action<long, long> use = (total, rate) =>
             {
@@ -300,34 +303,47 @@ namespace SessionBoard
             };
             use(285000000, 1180000);
             double wide = island.ToolbarWidth;
-            Check(Shows(full, "今日 2.85 亿 token") && Shows(full, "118 万/分"), "完整窗口写今日用量和速度");
-            Check(Shows(island, "2.85 亿") && Shows(island, "118 万/分") && wide > bare, "浮窗工具条加宽，写今日用量和速度");
+            Check(Shows(full, "今日 token") && Shows(full, "2.85 亿") && Shown(large), "完整窗口写今日用量，旁边是转速表");
+            Check(Shows(island, "2.85 亿") && Shown(small) && wide > bare, "浮窗工具条加宽，写今日用量，旁边是转速表");
+            Check(Points(large, 1.18) && Points(small, 1.18) && Shows(large, "118"), "指针指着现在的速度，大表里写着数字");
             use(286000000, 85000);
-            Check(Shows(island, "2.86 亿") && Shows(island, "8.5 万/分") && island.ToolbarWidth == wide, "速度的位数变了，工具条不跟着变宽变窄");
+            Check(Points(large, 0.085) && Points(small, 0.085) && Shows(large, "8.5") && island.ToolbarWidth == wide, "速度变了指针跟着走，工具条不变宽变窄");
+            use(286000000, 23450000);
+            Check(Points(large, 8.2) && Points(small, 8.2) && Shows(large, "2345"), "速度超出表盘时指针顶在头上，数字照实写");
 
             use(286000000, 0);
-            double idle = island.ToolbarWidth;
-            Check(Shows(full, "2.86 亿") && !Shows(full, "/分"), "没有请求时完整窗口只写今日用量");
-            Check(Shows(island, "2.86 亿") && !Shows(island, "/分") && bare < idle && idle < wide, "没有请求时工具条收窄，只写今日用量");
+            Check(Points(large, 0) && Points(small, 0) && large.Opacity < 1 && small.Opacity < 1, "没有请求时指针回到 0，表暗下去");
+            Check(Shows(full, "2.86 亿") && Shows(island, "2.86 亿") && island.ToolbarWidth == wide, "没有请求时今日用量照常写，工具条宽度不变");
 
             use(286000000, 1180000);
             host.Store.Snapshot.WrittenAt = Clock.Now() - 10 * 60000;
             full.Refresh();
             island.Refresh();
-            Check(Shows(island, "停在") && !Shows(island, "2.86 亿") && !Shows(island, "/分"), "看板停更时，工具条改写停在什么时候");
-            Check(Shows(full, "2.86 亿"), "看板停更不影响用量，完整窗口照常写");
+            Check(Shows(island, "停在") && !Shows(island, "2.86 亿") && !Shown(small), "看板停更时，工具条改写停在什么时候");
+            Check(Shows(full, "2.86 亿") && Points(large, 1.18), "看板停更不影响用量，完整窗口照常写");
             use(287000000, 1180000);
             Check(Shows(island, "停在") && !Shows(island, "2.87 亿"), "停更时用量有变化，工具条上的字也不换");
             host.Store.Snapshot.WrittenAt = Clock.Now();
             island.Refresh();
-            Check(Shows(island, "2.87 亿") && Shows(island, "118 万/分") && !Shows(island, "停在") && island.ToolbarWidth == wide, "恢复更新后换回最新的用量");
+            Check(Shows(island, "2.87 亿") && Shown(small) && Points(small, 1.18) && !Shows(island, "停在") && island.ToolbarWidth == wide, "恢复更新后换回最新的用量");
+        }
+
+        /// <summary>指针指着表盘上的第几格：0 在 8 点钟方向，一格 30 度。</summary>
+        static bool Points(Tach tach, double mark)
+        {
+            double angle = tach.Children.Cast<UIElement>().Select(part => part.RenderTransform).OfType<RotateTransform>().Single().Angle;
+            return Math.Abs(angle - (30 * mark - 120)) < 0.01;
         }
 
         static bool Shows(DependencyObject root, string text)
         {
             // 一行里有几种颜色时字写在几个 Run 里，TextBlock.Text 是空的，要从内容里取。
-            return Descendants(root).OfType<TextBlock>().Any(block => new TextRange(block.ContentStart, block.ContentEnd).Text.Contains(text) &&
-                new[] { block }.Concat(Ancestors(block)).OfType<UIElement>().All(part => part.Visibility == Visibility.Visible));
+            return Descendants(root).OfType<TextBlock>().Any(block => new TextRange(block.ContentStart, block.ContentEnd).Text.Contains(text) && Shown(block));
+        }
+
+        static bool Shown(DependencyObject element)
+        {
+            return new[] { element }.Concat(Ancestors(element)).OfType<UIElement>().All(part => part.Visibility == Visibility.Visible);
         }
 
         static int Spinners(DependencyObject root)

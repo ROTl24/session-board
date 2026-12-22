@@ -33,7 +33,7 @@ namespace SessionBoard
                 ReadsOnlyWhatWasAdded(Path.Combine(root, "added"));
                 ReadsLongFiles(Path.Combine(root, "long"));
                 StartsOverAtMidnight(Path.Combine(root, "midnight"));
-                AveragesRecentMinutes(Path.Combine(root, "rate"));
+                WeighsRecentRequests(Path.Combine(root, "rate"));
                 FollowsFiles(Path.Combine(root, "live"));
                 Console.WriteLine("UsageMeter: " + assertions + " assertions passed");
                 return 0;
@@ -151,18 +151,18 @@ namespace SessionBoard
             Equal(before.Total, 3000, "零点前算在昨天");
             Usage after = Again(meter, today.AddSeconds(30));
             Equal(after.Total, 0, "过了零点从 0 开始");
-            Equal(after.PerMinute, 1000, "速度不受零点影响");
+            Equal(after.PerMinute, 750, "速度不受零点影响");
             File.AppendAllText(path, Reply("late", today.AddMinutes(-1), 0, 0, 3000, 0) + Reply("early", today.AddSeconds(40), 0, 0, 50, 0));
             Equal(Again(meter, today.AddMinutes(1)).Total, 50, "过了零点再抄来的昨天的请求不算");
         }
 
-        static void AveragesRecentMinutes(string root)
+        static void WeighsRecentRequests(string root)
         {
-            Write(root, "s.jsonl", Reply("a", noon.AddSeconds(-181), 0, 0, 900000, 0) + Reply("b", noon.AddSeconds(-179), 0, 0, 30000, 0) + Reply("c", noon, 0, 0, 60000, 0));
+            Write(root, "s.jsonl", Reply("a", noon.AddSeconds(-121), 0, 0, 900000, 0) + Reply("b", noon.AddSeconds(-60), 0, 0, 30000, 0) + Reply("c", noon, 0, 0, 60000, 0));
             UsageMeter meter = Meter(root);
-            Equal(meter.Count(noon).PerMinute, 30000, "速度是最近 3 分钟的平均");
-            Equal(meter.Count(noon.AddSeconds(5)).PerMinute, 20000, "没有新请求时，过了 3 分钟的退出平均");
-            Equal(meter.Count(noon.AddMinutes(3)).PerMinute, 0, "3 分钟没有请求，速度归零");
+            Equal(meter.Count(noon).PerMinute, 75000, "刚做完的请求算得最重，一分钟前的只算一半，两分钟前的不算");
+            Equal(meter.Count(noon.AddSeconds(30)).PerMinute, 52500, "没有新请求时速度匀着往下落");
+            Equal(meter.Count(noon.AddMinutes(2)).PerMinute, 0, "2 分钟没有请求，速度归零");
         }
 
         /// <summary>从 Start 到界面线程上的通知走一遍：系统通知、新目录、文件被占用时的重试、停下。</summary>
@@ -208,6 +208,20 @@ namespace SessionBoard
             File.AppendAllText(path, Reply("e", now, 50000, 0, 0, 0));
             Pump(200);
             Equal(meter.Current.Value.Total, 4321, "关掉以后不再数");
+
+            // 没有请求的时候不再定时去数，等文件有变动。
+            string quiet = Path.Combine(root, "quiet");
+            DateTime earlier = DateTime.Now.AddMinutes(-5) > today ? DateTime.Now.AddMinutes(-5) : today;
+            string resumed = Write(quiet, "s.jsonl", Reply("a", earlier, 1, 0, 0, 0));
+            using (UsageMeter waiting = Meter(quiet))
+            {
+                waiting.Start();
+                Until(() => waiting.Current.HasValue, "没有请求时也数出今天已有的");
+                Pump(150);
+                File.AppendAllText(resumed, Reply("b", DateTime.Now, 20, 0, 0, 0));
+                Until(() => waiting.Current.Value.Total == 21, "又有请求时马上接着数");
+                Check(waiting.Current.Value.PerMinute > 0, "又有请求时速度也跟上");
+            }
         }
 
         static UsageMeter Meter(string root)

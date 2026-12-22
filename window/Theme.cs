@@ -81,6 +81,8 @@ namespace SessionBoard
         public Color Failed, Done;
         /// <summary>转圈的弧和底下那一圈；压在陶土色上时用另一对。</summary>
         public Color Spin, SpinTrack, SpinOnLamp, SpinTrackOnLamp;
+        /// <summary>转速表：盘面、盘边的一圈、表心的盖子，和指针、红区的红。</summary>
+        public Brush Dial, DialRing, DialCap, Redline;
         /// <summary>出错、完成角标上的数字。</summary>
         public Color BadgeInk;
 
@@ -298,6 +300,10 @@ namespace SessionBoard
             p.Done = Hex("#1A8259");
             p.Spin = Hex("#6B6862");
             p.SpinTrack = Shade(0.14);
+            p.Dial = Solid(Rgba(255, 255, 255, 0.9));
+            p.DialRing = Vertical(Shade(0.12), 0, Shade(0.2), 1);
+            p.DialCap = Solid(Hex("#2A2825"));
+            p.Redline = Solid(Hex("#DC3226"));
             p.BadgeInk = Hex("#FFFFFF");
 
             p.ThumbScroll = Shade(0.22);
@@ -327,6 +333,10 @@ namespace SessionBoard
             p.Done = Hex("#62C392");
             p.Spin = Hex("#D8D5CC");
             p.SpinTrack = Light(0.17);
+            p.Dial = Solid(Rgba(0, 0, 0, 0.36));
+            p.DialRing = Vertical(Light(0.28), 0, Light(0.09), 1);
+            p.DialCap = Solid(Hex("#2E2C2A"));
+            p.Redline = Solid(Hex("#FF5B4A"));
             p.BadgeInk = Hex("#1F1E1D");
 
             p.ThumbScroll = Light(0.22);

@@ -453,6 +453,7 @@ const SOURCES = [
   'App.cs',
   'Board.cs',
   'Usage.cs',
+  'Tach.cs',
   'Theme.cs',
   'Native.cs',
   'Ui.cs',
