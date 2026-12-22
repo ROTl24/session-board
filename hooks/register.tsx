@@ -103,7 +103,7 @@ const COMPILE_TIMEOUT_MS = 90_000
 const LAUNCH_TIMEOUT_MS = 15_000
 const WINDOW_OPENED = '会话看板独立窗口已打开。'
 
-export const GROUP_ORDER: readonly BoardGroup[] = ['waiting', 'failed', 'running', 'done', 'stopped']
+export const GROUP_ORDER: readonly BoardGroup[] = ['waiting', 'failed', 'done', 'running', 'stopped']
 const MARKS: readonly SessionMark[] = ['needs_input', 'failed', 'working', 'unread', 'idle']
 
 // 存储结构变了就改 shape 标签：旧版本存下的值会被当作初始值丢弃。
@@ -278,8 +278,15 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/**
+ * 会话第一次被看到在运行时的最后活动时间。运行中的会话一直有新动静，按最后活动时间排会隔几秒互换位置，
+ * 所以按开始运行的先后排；独立窗口也是这样排的。
+ */
+const runningSince = new Map<string, number>()
+
 function byRecent(a: BoardRow, b: BoardRow): number {
-  return b.lastActivityAt - a.lastActivityAt
+  const at = (row: BoardRow) => runningSince.get(row.id) ?? row.lastActivityAt
+  return at(b) - at(a)
 }
 
 function idsOf(value: unknown): string[] {
@@ -606,6 +613,13 @@ function field(e: object, key: string): string {
   return typeof value === 'string' ? value : ''
 }
 
+/** AskUserQuestion 问的第一个问题。 */
+function firstQuestion(e: object): string {
+  const { questions } = e as { questions?: unknown }
+  const first: unknown = Array.isArray(questions) ? questions[0] : undefined
+  return typeof first === 'object' && first !== null ? oneLine(field(first, 'question')) : ''
+}
+
 function baseName(path: string): string {
   return path.split(/[\\/]/).filter(part => part !== '').pop() ?? ''
 }
@@ -654,6 +668,11 @@ export function describeTool(e: { readonly tool: string }, done: boolean): strin
       return colon('正在交给子代理', '子代理已完成', oneLine(field(e, 'description'), 60))
     case 'Skill':
       return spaced('正在使用技能', '已使用技能', field(e, 'skill'))
+    // 停下来等人的两种：直接写它在问什么、等什么。
+    case 'AskUserQuestion':
+      return head(firstQuestion(e) || '有问题要问你', '你已经回答了')
+    case 'ExitPlanMode':
+      return head('计划写好了，等你确认', '计划已确认')
     case 'TodoWrite':
     case 'ToolSearch':
       return null
@@ -757,6 +776,10 @@ async function applyRows(
   const groupBefore = new Map(before.rows.map(row => [row.id, groupOf(row)] as const))
   const starred = await loadStars($)
   appliedRequestedAt = requestedAt
+  for (const row of rows) {
+    if (groupOf(row) !== 'running') runningSince.delete(row.id)
+    else if (!runningSince.has(row.id)) runningSince.set(row.id, row.lastActivityAt)
+  }
   await update($, stars, () => starred)
   await update($, data, () => ({ rows, fetchedAt, error: null }))
   if (before.fetchedAt !== 0) {
@@ -1237,6 +1260,8 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       live.turnId = e.turnId
       live.activity = '正在思考'
+      // 上一轮的回复到这里为止：这一轮要是没说话就结束了（出错、被停下），不能把旧的那句当成这一轮的结果。
+      live.answer = ''
       publishSoon($)
       stopPoller?.cancel()
       stopPoller = $.clock.every(STOP_POLL_MS, () => void takeStopRequest($))
@@ -1276,8 +1301,7 @@ export const register: Register = on => {
     if (e.agentId === undefined && e.turnId === live.turnId) {
       live.turnId = null
       live.activity = ''
-      const answer = oneLine(e.answer)
-      if (answer !== '') live.answer = answer
+      live.answer = oneLine(e.answer)
       stopPoller?.cancel()
       stopPoller = undefined
       publishSoon($)

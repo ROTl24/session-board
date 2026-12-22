@@ -363,7 +363,7 @@ namespace SessionBoard
     }
 
     /// <summary>
-    /// 离屏渲染：把界面画在设计稿同款的桌面上存成 PNG，用来自查布局。完整窗口放在纯色桌面上；
+    /// 离屏渲染：把界面画在模拟的桌面上存成 PNG，用来自查布局。完整窗口放在纯色桌面上；
     /// 浮窗放在有条纹、色块、代码编辑器和文档的桌面上，每块玻璃底下垫一块模糊过的桌面，模拟系统的模糊层。
     /// </summary>
     static class Render
@@ -528,7 +528,10 @@ namespace SessionBoard
             }
         }
 
-        /// <summary>浮窗截图的桌面，和设计稿玻璃画板的背景一样：渐变壁纸上一排黑白条纹、两个色块、一个代码编辑器和一篇文档。</summary>
+        /// <summary>
+        /// 浮窗截图的桌面：渐变壁纸上一排黑白条纹、两个色块、一个代码编辑器和一篇文档。
+        /// 色块不用陶土色，免得和点亮的会话分不清。
+        /// </summary>
         static Canvas Desk(bool dark, double width, double height)
         {
             Canvas c = new Canvas();
@@ -544,7 +547,7 @@ namespace SessionBoard
             c.Background = wall;
 
             for (int i = 0; i < 9; i++) Place(c, Block(i % 2 == 0 ? "#131315" : "#F6F5F2", 24, 262, 0), 128 + i * 24, 0);
-            Place(c, Block("#D97757", 124, 124, 62), 318, 46);
+            Place(c, Block("#7C5CDB", 124, 124, 62), 318, 46);
             Place(c, Block("#2F6FEB", 74, 74, 18), 22, 70);
 
             Border code = Block("#1C1C20", 262, 330, 10);
@@ -552,6 +555,8 @@ namespace SessionBoard
             Grid editor = new Grid();
             StackPanel dots = new StackPanel();
             dots.Orientation = Orientation.Horizontal;
+            dots.HorizontalAlignment = HorizontalAlignment.Left;
+            dots.VerticalAlignment = VerticalAlignment.Top;
             dots.Margin = new Thickness(12, 11, 0, 0);
             foreach (string dot in new[] { "#FF5F57", "#FEBC2E", "#28C840" })
             {

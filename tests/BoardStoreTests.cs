@@ -25,6 +25,7 @@ namespace SessionBoard
                 Directory.CreateDirectory(root);
                 LegacyAndReadLock(Path.Combine(root, "legacy"));
                 LatestSnapshot(Path.Combine(root, "snapshots"));
+                RunningOrder(Path.Combine(root, "order"));
                 StopContract(Path.Combine(root, "stop"), args[1]);
                 ParallelStars(Path.Combine(root, "parallel"));
                 HiddenSessionsSurviveRestart(Path.Combine(root, "hidden"));
@@ -159,6 +160,36 @@ namespace SessionBoard
             {
                 Check(restarted.Snapshot.Rows[0].Title == "A", "结束并重新读取不能丢最后成功快照");
             }
+        }
+
+        /// <summary>运行中的会话按开始运行的先后排：最后活动时间一直在变，不能跟着换位置。</summary>
+        static void RunningOrder(string root)
+        {
+            WriteOrder(root, 1, "working", 200, "working", 100);
+            using (BoardStore store = new BoardStore(root, Dispatcher.CurrentDispatcher))
+            {
+                Check(Running(store) == "a,b", "第一次读到时，运行中的按最后活动时间从新到旧排");
+                WriteOrder(root, 2, "working", 200, "working", 300);
+                Reload(store);
+                Check(Running(store) == "a,b", "运行中的会话有新动静时不能换位置");
+                WriteOrder(root, 3, "working", 200, "needs_input", 400);
+                Reload(store);
+                WriteOrder(root, 4, "working", 500, "working", 450);
+                Reload(store);
+                Check(Running(store) == "b,a", "停下来等过人、又跑起来的会话排到最前面");
+            }
+        }
+
+        static void WriteOrder(string root, long written, string markA, long activityA, string markB, long activityB)
+        {
+            Write(root, "board.json", "{\"version\":1,\"writtenAt\":" + written + ",\"rows\":["
+                + "{\"id\":\"a\",\"mark\":\"" + markA + "\",\"lastActivityAt\":" + activityA + "},"
+                + "{\"id\":\"b\",\"mark\":\"" + markB + "\",\"lastActivityAt\":" + activityB + "}]}");
+        }
+
+        static string Running(BoardStore store)
+        {
+            return string.Join(",", BoardView.Build(store.Snapshot, false, 1000).Running.Select(row => row.Id));
         }
 
         static void StopContract(string root, string fixturePath)

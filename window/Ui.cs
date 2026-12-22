@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -17,16 +19,15 @@ namespace SessionBoard
         public static readonly FontFamily Font = new FontFamily("Segoe UI, Microsoft YaHei UI");
 
         /// <summary>
-        /// 火花：从中心出发的 8 道光，横竖四道长、斜的四道短。小到 13px 也分得清每一道，不糊成一团；
-        /// 横竖的光正好落在像素上，画的尺寸用奇数，中心落在像素正中。
+        /// 火花：从中心出发的 11 道光，角度和长短都略有出入，像 Claude 的标志那样是手画出来的。
+        /// 画的尺寸用奇数（15、17），中心落在像素正中，小到 15px 每一道仍然分得开。
         /// </summary>
-        public const string SparkPath = "M12 12V2.2M12 12L17.09 6.91M12 12H21.8M12 12L17.09 17.09M12 12V21.8M12 12L6.91 17.09M12 12H2.2M12 12L6.91 6.91";
+        public const string SparkPath = "M12 12L12.73 1.63M12 12L17.53 4.40M12 12L21.68 7.69M12 12L21.53 13.17M12 12L19.70 18.69M12 12L14.75 20.99M12 12L9.80 22.37M12 12L4.95 18.81M12 12L1.76 13.81M12 12L3.22 8.63M12 12L6.44 3.45";
         public const string StarSmall = "M8 1.2l2.1 4.3 4.7.7-3.4 3.3.8 4.7L8 12l-4.2 2.2.8-4.7L1.2 6.2l4.7-.7z";
         public const string StarTool = "M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z";
         public const string Cross = "M6 6l12 12M18 6L6 18";
 
         // 状态符号按 16×16 的 viewBox 画。
-        const string MarkWaiting = "M8 4.5v4.3M8 11.3h.01";
         const string MarkFailed = "M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4";
         const string MarkCheck = "M3.3 8.5l3 3 6.4-6.6";
 
@@ -63,6 +64,13 @@ namespace SessionBoard
             return t;
         }
 
+        /// <summary>固定行高：中文和英文的字体行高不同，不固定的话换一段内容，这一行就上下跳一两个像素。</summary>
+        public static void LineHeight(TextBlock text, double height)
+        {
+            text.LineHeight = height;
+            text.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        }
+
         public static GlyphPart Line(Geometry geometry, Brush stroke, double width)
         {
             GlyphPart part = new GlyphPart(geometry, width);
@@ -93,9 +101,9 @@ namespace SessionBoard
             return new GlyphView(size / box, size, parts);
         }
 
-        public static FrameworkElement Spark(Brush color, double size, double width)
+        public static FrameworkElement Spark(Brush color, double size)
         {
-            FrameworkElement glyph = Glyph(24, size, Line(SparkPath, color, width));
+            FrameworkElement glyph = Glyph(24, size, Line(SparkPath, color, 2.1));
             glyph.UseLayoutRounding = true;
             return glyph;
         }
@@ -106,33 +114,35 @@ namespace SessionBoard
         }
 
         /// <summary>
-        /// 状态符号，16px：要你处理的（等你、出错）是实心圆加白色记号，最显眼；完成和停下只有一个对勾，
-        /// 停下的用灰色；运行中是转圈。
+        /// 会话状态的符号：在等你的是压在陶土色上的深色火花，出错是实心的红圈，做完了是一个对勾，
+        /// 运行中是转圈。停下的不画。
         /// </summary>
-        public static FrameworkElement Status(Group group, Palette p, bool island)
+        public static FrameworkElement Status(Group group, bool wasRunning, Palette p, bool island)
         {
-            if (group == Group.Running) return Spinner(p, island);
-            Brush color = Theme.Solid(p.StatusColor(group));
-            if (group == Group.Waiting || group == Group.Failed)
+            switch (group)
             {
-                return Glyph(16, 16,
-                    Fill(new EllipseGeometry(new Point(8, 8), 7, 7), color),
-                    Line(group == Group.Waiting ? MarkWaiting : MarkFailed, Brushes.White, group == Group.Waiting ? 1.8 : 1.7));
+                case Group.Waiting: return Spark(Theme.Solid(p.Ink), 17);
+                case Group.Failed:
+                    return Glyph(16, 17,
+                        Fill(new EllipseGeometry(new Point(8, 8), 7, 7), Theme.Solid(p.Failed)),
+                        Line(MarkFailed, Theme.Solid(p.BadgeInk), 1.7));
+                case Group.Done: return Check(Theme.Solid(p.Done));
+                case Group.Running: return wasRunning ? StaleClock(p.Text2) : new Spinner(p.Spin, p.SpinTrack, island);
+                default: return null;
             }
-            return Glyph(16, 16, Line(MarkCheck, color, 1.9));
+        }
+
+        public static FrameworkElement Check(Brush color)
+        {
+            return Glyph(16, 17, Line(MarkCheck, color, 1.9));
         }
 
         /// <summary>数据停了：一个空心的钟。</summary>
         public static FrameworkElement StaleClock(Brush color)
         {
-            return Glyph(16, 16,
+            return Glyph(16, 17,
                 Line(new EllipseGeometry(new Point(8, 8), 6.4, 6.4), color, 1.4),
                 Line("M8 4.8V8l2.2 1.4", color, 1.4));
-        }
-
-        public static FrameworkElement Spinner(Palette p, bool island)
-        {
-            return new Spinner(p, island);
         }
 
         /// <summary>只显示内容的按钮：保留按下、松开才触发的点击语义，不带系统外观。</summary>
@@ -149,6 +159,8 @@ namespace SessionBoard
             b.Content = content;
             b.Focusable = false;
             b.Cursor = Cursors.Hand;
+            // 读屏软件念的名字：只有图标的按钮用它的提示文字，写着字的另外指定。
+            b.SetBinding(AutomationProperties.NameProperty, new Binding("ToolTip") { RelativeSource = RelativeSource.Self });
             return b;
         }
 
@@ -166,6 +178,8 @@ namespace SessionBoard
         {
             public double From;
             public double To;
+            /// <summary>全程里真正在淡的那一段占多少，前面是等着的。</summary>
+            public double Share;
             public Action Done;
             public Tween Tween;
         }
@@ -182,7 +196,8 @@ namespace SessionBoard
             return 1 - r * r * r;
         }
 
-        static Color Mix(Color a, Color b, double t)
+        /// <summary>两种颜色之间、离 a 有 t（0 到 1）那么远的颜色。</summary>
+        public static Color Mix(Color a, Color b, double t)
         {
             return Color.FromArgb(
                 (byte)Math.Round(a.A + (b.A - a.A) * t),
@@ -199,6 +214,8 @@ namespace SessionBoard
                 f.Tween = new Tween(t => b.Color = Mix(f.From, f.To, EaseOut(t)));
                 return f;
             });
+            // 已经是这个颜色，或者正在变成它：不用从头再来一遍。
+            if (ms > 0 && (fade.Tween.IsRunning ? fade.To : brush.Color) == to) return;
             fade.From = brush.Color;
             fade.To = to;
             fade.Tween.Play(ms);
@@ -206,23 +223,26 @@ namespace SessionBoard
 
         public static void FadeOpacity(UIElement el, double to, double ms)
         {
-            FadeOpacity(el, to, ms, null);
+            FadeOpacity(el, to, ms, 0, null);
         }
 
-        /// <summary>淡入淡出；done 在淡完时调用（被新的淡入淡出接替时不调用）。</summary>
-        public static void FadeOpacity(UIElement el, double to, double ms, Action done)
+        /// <summary>晚 delay 毫秒开始的淡入淡出；done 在淡完时调用（被新的淡入淡出接替时不调用）。</summary>
+        public static void FadeOpacity(UIElement el, double to, double ms, double delay, Action done)
         {
             OpacityFade fade = opacityFades.GetValue(el, e =>
             {
                 OpacityFade f = new OpacityFade();
-                f.Tween = new Tween(t => e.Opacity = f.From + (f.To - f.From) * EaseOut(t));
+                f.Tween = new Tween(t => e.Opacity = f.From + (f.To - f.From) * EaseOut(Math.Max(0, 1 - (1 - t) / f.Share)));
                 f.Tween.Done += delegate { if (f.Done != null) f.Done(); };
                 return f;
             });
+            fade.Done = done;
+            if (ms > 0 && fade.Tween.IsRunning && fade.To == to) return;
             fade.From = el.Opacity;
             fade.To = to;
-            fade.Done = done;
-            fade.Tween.Play(ms);
+            fade.Share = ms > 0 ? ms / (delay + ms) : 1;
+            // 已经是这个值：直接算淡完。
+            fade.Tween.Play(el.Opacity == to ? 0 : delay + ms);
         }
 
         /// <summary>直接改不透明度：正在淡入淡出的就地停下。</summary>
@@ -272,8 +292,7 @@ namespace SessionBoard
         }
 
         /// <summary>
-        /// 右键菜单，画成 Tone UI 的浮层玻璃：弹出菜单底下没有背景模糊，所以底色不透明，
-        /// 其余照玻璃的画法：从上往下的白色渐变、1px 描边、内侧淡白环、顶边高光、135° 亮边和浮层投影。
+        /// 右键菜单，和浮窗是同一种玻璃；弹出菜单底下没有背景模糊，所以底色不透明。
         /// </summary>
         public static ContextMenu Menu(Palette p)
         {
@@ -314,27 +333,15 @@ namespace SessionBoard
                 caster.SetValue(UIElement.EffectProperty, shadow);
                 frame.AppendChild(caster);
             }
-            frame.AppendChild(MenuLayer(0, skin.Background, null, new Thickness(0)));
-            frame.AppendChild(MenuLayer(0, skin.Fill, null, new Thickness(0)));
-            FrameworkElementFactory body = MenuLayer(0, null, skin.Border, new Thickness(1));
+            frame.AppendChild(MenuLayer(skin.Background, null));
+            frame.AppendChild(MenuLayer(skin.Fill, null));
+            FrameworkElementFactory body = MenuLayer(null, skin.Ring);
             body.SetValue(Border.PaddingProperty, new Thickness(4));
             FrameworkElementFactory items = new FrameworkElementFactory(typeof(StackPanel));
             items.SetValue(Panel.IsItemsHostProperty, true);
             items.SetValue(KeyboardNavigation.DirectionalNavigationProperty, KeyboardNavigationMode.Cycle);
             body.AppendChild(items);
             frame.AppendChild(body);
-            frame.AppendChild(MenuLayer(1, null, skin.InnerRing, new Thickness(1)));
-            frame.AppendChild(MenuLayer(1, null, skin.TopLine, new Thickness(0, 1, 0, 0)));
-            // 菜单大小不定，亮边的渐变按比例从左上角到右下角，和固定 135° 差得不多。
-            LinearGradientBrush rim = new LinearGradientBrush();
-            rim.StartPoint = new Point(0, 0);
-            rim.EndPoint = new Point(1, 1);
-            rim.GradientStops.Add(new GradientStop(skin.Spec, 0));
-            rim.GradientStops.Add(new GradientStop(skin.SpecMid, 0.34));
-            rim.GradientStops.Add(new GradientStop(Theme.Clear(skin.SpecMid), 0.54));
-            rim.GradientStops.Add(new GradientStop(skin.SpecBottom, 1));
-            rim.Freeze();
-            frame.AppendChild(MenuLayer(1, null, rim, new Thickness(1)));
             ControlTemplate menu = new ControlTemplate(typeof(ContextMenu));
             menu.VisualTree = frame;
             menu.Seal();
@@ -378,17 +385,15 @@ namespace SessionBoard
             return look;
         }
 
-        static FrameworkElementFactory MenuLayer(double inset, Brush background, Brush border, Thickness thickness)
+        static FrameworkElementFactory MenuLayer(Brush background, Brush border)
         {
             FrameworkElementFactory b = new FrameworkElementFactory(typeof(Border));
-            b.SetValue(FrameworkElement.MarginProperty, new Thickness(inset));
-            b.SetValue(Border.CornerRadiusProperty, new CornerRadius(MenuRadius - inset));
+            b.SetValue(Border.CornerRadiusProperty, new CornerRadius(MenuRadius));
             if (background != null) b.SetValue(Border.BackgroundProperty, background);
             if (border != null)
             {
                 b.SetValue(Border.BorderBrushProperty, border);
-                b.SetValue(Border.BorderThicknessProperty, thickness);
-                b.SetValue(UIElement.IsHitTestVisibleProperty, false);
+                b.SetValue(Border.BorderThicknessProperty, new Thickness(1));
             }
             return b;
         }
@@ -427,95 +432,6 @@ namespace SessionBoard
     }
 
     /// <summary>
-    /// 一块实色面板：最底下一层投影，上面是底色、内容，最上面一圈细描边。
-    /// 投影源比形状往里收一截，投影集中在下沿；底色不透明，所以投影只在形状外面看得见。
-    /// 圆角可以随时改（浮窗工具条变形时用）。
-    /// </summary>
-    sealed class Sheet : Grid
-    {
-        readonly Grid shadowHost;
-        readonly Border caster;
-        readonly Border fill;
-        readonly Border ring;
-        public readonly Border Content;
-        readonly double inset;
-        double radius;
-        bool clipContent;
-
-        public Sheet(double radius, Brush background, Brush ringBrush, DropShadowEffect shadow, double shadowInset)
-        {
-            inset = shadowInset;
-            shadowHost = new Grid();
-            shadowHost.IsHitTestVisible = false;
-            caster = new Border();
-            caster.Background = Brushes.Black;
-            caster.Margin = new Thickness(inset);
-            // 面板自己不对齐整像素时（变形中的胶囊），投影的位置照常对齐，和别的面板一样。
-            caster.UseLayoutRounding = true;
-            caster.Effect = shadow;
-            if (shadow == null) shadowHost.Visibility = Visibility.Collapsed;
-            shadowHost.Children.Add(caster);
-            Children.Add(shadowHost);
-
-            fill = new Border();
-            fill.Background = background;
-            Children.Add(fill);
-
-            Content = new Border();
-            Children.Add(Content);
-
-            ring = new Border();
-            ring.BorderBrush = ringBrush;
-            ring.BorderThickness = new Thickness(1);
-            ring.IsHitTestVisible = false;
-            Children.Add(ring);
-
-            SizeChanged += delegate { Reshape(); };
-            SetRadius(radius);
-        }
-
-        public double Radius
-        {
-            get { return radius; }
-            set { if (value != radius) SetRadius(value); }
-        }
-
-        /// <summary>投影深浅，0 到 1。叠起时前面的卡片投影要淡，不然后面那张露出的边会被压成一道灰条。</summary>
-        public double ShadowLevel
-        {
-            set { shadowHost.Opacity = Math.Max(0, Math.Min(1, value)); }
-        }
-
-        /// <summary>内容按圆角裁剪：胶囊变窄时，里面放不下的部分不露出去。</summary>
-        public bool ClipContent
-        {
-            set
-            {
-                clipContent = value;
-                Reshape();
-            }
-        }
-
-        void SetRadius(double r)
-        {
-            radius = r;
-            caster.CornerRadius = new CornerRadius(Math.Max(0, r - inset));
-            fill.CornerRadius = new CornerRadius(r);
-            ring.CornerRadius = new CornerRadius(r);
-            Reshape();
-        }
-
-        void Reshape()
-        {
-            double w = ActualWidth;
-            double h = ActualHeight;
-            if (w <= 0 || h <= 0) return;
-            double r = Math.Min(radius, Math.Min(w, h) / 2);
-            Content.Clip = clipContent ? new RectangleGeometry(new Rect(0, 0, w, h), r, r) : null;
-        }
-    }
-
-    /// <summary>
     /// 运行中的转圈（20×20 的 viewBox 缩放到占位大小）。所在窗口有合成层时，这里只占位置，
     /// 转圈由合成层画、系统合成器旋转，进程每帧不用做事；没有合成层时（离屏渲染、系统不支持）自己画，
     /// 用 WPF 动画旋转，而且只在看得见时转。
@@ -529,13 +445,13 @@ namespace SessionBoard
         ISpinLayer layer;
         bool spinning;
 
-        public Spinner(Palette p, bool island)
+        public Spinner(Color arc, Color track, bool island)
         {
-            Arc = p.Running;
-            Track = p.RunningTrack;
+            Arc = arc;
+            Track = track;
             this.island = island;
-            Width = 16;
-            Height = 16;
+            Width = 17;
+            Height = 17;
             VerticalAlignment = VerticalAlignment.Center;
             drawing = new Canvas();
             drawing.Width = 20;
@@ -546,13 +462,13 @@ namespace SessionBoard
             ring.StrokeThickness = 2.4;
             drawing.Children.Add(ring);
             // 转圈一直在旋转，不用按像素对齐，直接用 Path 画。
-            System.Windows.Shapes.Path arc = new System.Windows.Shapes.Path();
-            arc.Data = Geometry.Parse("M10 2.4a7.6 7.6 0 0 1 7.6 7.6");
-            arc.Stroke = Theme.Solid(Arc);
-            arc.StrokeThickness = 2.4;
-            arc.StrokeStartLineCap = PenLineCap.Round;
-            arc.StrokeEndLineCap = PenLineCap.Round;
-            drawing.Children.Add(arc);
+            System.Windows.Shapes.Path sweep = new System.Windows.Shapes.Path();
+            sweep.Data = Geometry.Parse("M10 2.4a7.6 7.6 0 0 1 7.6 7.6");
+            sweep.Stroke = Theme.Solid(Arc);
+            sweep.StrokeThickness = 2.4;
+            sweep.StrokeStartLineCap = PenLineCap.Round;
+            sweep.StrokeEndLineCap = PenLineCap.Round;
+            drawing.Children.Add(sweep);
             drawing.RenderTransform = WpfSpin.Transform(island);
             Child = drawing;
             IsVisibleChanged += delegate { Refresh(); };
@@ -836,10 +752,6 @@ namespace SessionBoard
         }
     }
 
-    /// <summary>
-    /// 弹簧动画（阻尼比 + 响应时间），每帧从当前值出发，随时可以改目标，
-    /// 不会因为中途打断而跳一下。
-    /// </summary>
     /// <summary>图标的一笔：线（Stroke，线宽按 viewBox 单位）或面（Fill），也可以两样都有。换颜色后所在的图标会重画。</summary>
     sealed class GlyphPart
     {
@@ -954,6 +866,10 @@ namespace SessionBoard
         }
     }
 
+    /// <summary>
+    /// 弹簧动画（阻尼比 + 响应时间），每帧从当前值出发，随时可以改目标，
+    /// 不会因为中途打断而跳一下。
+    /// </summary>
     sealed class Spring : IAnimated
     {
         /// <summary>离屏渲染时没有帧循环，所有弹簧直接到终点。</summary>
@@ -1090,13 +1006,12 @@ namespace SessionBoard
     }
 
     /// <summary>
-    /// 一行里“可截断的文字 + 紧跟其后的小元素”（标题后面的星标、标题后面的项目名）：
+    /// 一行里“可截断的文字 + 紧跟其后的小元素”（标题后面的星标）：
     /// 先量后面的元素，剩下的宽度给文字，文字太长时截断文字而不是挤掉后面的元素。
     /// </summary>
     sealed class TrailPanel : Panel
     {
-        public double Gap = 5;
-        public bool AlignBottom;
+        const double Gap = 5;
 
         protected override Size MeasureOverride(Size available)
         {
@@ -1127,8 +1042,7 @@ namespace SessionBoard
             if (trailWidth > 0)
             {
                 Size t = trail.DesiredSize;
-                double y = AlignBottom ? final.Height - t.Height : (final.Height - t.Height) / 2;
-                trail.Arrange(new Rect(width + Gap, y, t.Width, t.Height));
+                trail.Arrange(new Rect(width + Gap, (final.Height - t.Height) / 2, t.Width, t.Height));
             }
             return final;
         }

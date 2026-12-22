@@ -5,7 +5,7 @@ using Microsoft.Win32;
 
 namespace SessionBoard
 {
-    /// <summary>玻璃的通透程度，对应 Tone UI 的清透、标准、雾面三档。</summary>
+    /// <summary>玻璃的通透程度：清透、标准、雾面。</summary>
     enum Clarity { Clear, Regular, Frosted }
 
     /// <summary>CSS 的一层外投影：不透明度、模糊半径、往下偏多少、往里收多少（负扩散）。</summary>
@@ -23,13 +23,13 @@ namespace SessionBoard
     }
 
     /// <summary>
-    /// 一种玻璃面的画法，照搬 Tone UI 的浮层玻璃：半透明底色、从上往下的白色渐变、1px 描边、
-    /// 内侧一圈淡白环和顶边一道高光、135° 方向的亮边（左上最亮、右下回光）、跟着指针的高光，以及形状外面的投影。
+    /// 一种玻璃面的画法：半透明底色、上沿往下淡出的一层柔光、一圈细环、跟着指针的高光，以及形状外面的投影。
+    /// 细环上亮下暗，最暗处在纯黑的桌面上也看得见。Lamp 是点亮时盖上去的陶土色，LampRing、LampGlint 是那时的细环和高光。
     /// </summary>
     sealed class GlassSkin
     {
-        public Brush Background, Fill, Border, InnerRing, TopLine;
-        public Color Spec, SpecMid, SpecBottom, Glint, PressGlow;
+        public Brush Background, Fill, Ring, Lamp, LampRing;
+        public Color Glint, PressGlow, LampGlint;
         public double GlintRadius;
         public Color ShadowColor;
         public ShadowSpec[] Shadows;
@@ -47,9 +47,6 @@ namespace SessionBoard
     /// <summary>一套配色和通透档位下的全部玻璃：浮层、压在浮层或实色面上的水滴胶囊，以及完整窗口顶上的玻璃条。</summary>
     sealed class GlassLook
     {
-        public Clarity Clarity;
-        /// <summary>底下真有背景模糊（系统模糊层，或离屏渲染里模拟的）；没有时玻璃底色换成不透明的。</summary>
-        public bool Blurred;
         public GlassSkin Floating, Small, Pill;
         /// <summary>完整窗口标题栏的玻璃条：底色、背后内容的模糊半径、滚动后出现的底边线。</summary>
         public Brush BarTint, BarLine;
@@ -57,54 +54,39 @@ namespace SessionBoard
     }
 
     /// <summary>
-    /// 一套配色：中性灰白的实色底，卡片靠一圈细描边和很浅的投影分出层次，颜色只用在状态上。
-    /// 浮层（浮窗、菜单、顶上的玻璃条）用 GlassLook 的玻璃。
+    /// 一套配色。底和字是偏暖的中性色，和 Claude 桌面端一致。整个界面只有一处大面积的颜色：
+    /// 在等你的会话用 Claude 的陶土色点亮（Lamp），上面压深色字（Ink），深浅两套配色用同一个陶土色。
+    /// 出错、完成只在符号上用一点颜色，运行中和停下的都是中性色。
     /// </summary>
     sealed class Palette
     {
         public bool Dark;
 
         public Brush Text, Text2, Text3;
-        /// <summary>完整窗口：窗口底色、每组会话的托盘、托盘里一行一张的卡片和它的描边。</summary>
-        public Brush Window, Lane, Card, CardRing;
-        /// <summary>数量标签、浮窗卡片上操作按钮的底。</summary>
-        public Brush Chip;
+        public Brush Window;
+        /// <summary>点亮的底：上浅下深一点点的陶土色。</summary>
+        public Brush Lamp, LampRing;
+        /// <summary>陶土色上的字：标题和内容用 Ink，时间和项目用 Ink2。</summary>
+        public Color Ink, Ink2;
+        /// <summary>浮窗卡片上操作按钮的底，和它压在陶土色上时的底。</summary>
+        public Color Chip, ChipOnLamp;
         public Brush Separator;
-        /// <summary>卡片行悬停、按下时叠上去的颜色。</summary>
-        public Color RowHover, RowPress;
+        /// <summary>一行悬停、按下时叠上去的颜色。</summary>
+        public Color RowHover, RowPress, LampHover, LampPress;
         /// <summary>工具按钮悬停、按下时的底。</summary>
         public Color ToolHover, ToolPress;
-        public Brush SegTrack;
         public Brush Clay, Star;
-        public Color Focus, CloseHover;
+        public Color CloseHover;
 
-        public Color Waiting, Failed, Done, Idle, Running, RunningTrack;
-        public Color WaitingText, FailedText, DoneText;
-        /// <summary>数据过期提示条的底色和描边。</summary>
-        public Brush WarnBg, WarnRing;
-        /// <summary>铃铛上的待处理数：深底白字（深色界面里反过来）。</summary>
-        public Brush Badge, BadgeText;
+        public Color Failed, Done;
+        /// <summary>转圈的弧和底下那一圈；压在陶土色上时用另一对。</summary>
+        public Color Spin, SpinTrack, SpinOnLamp, SpinTrackOnLamp;
+        /// <summary>出错、完成角标上的数字。</summary>
+        public Color BadgeInk;
 
         public Color ThumbScroll, ThumbHover, ThumbDrag;
         public Brush ScrollLane;
-
-        public Color Shadow;
-        /// <summary>完整窗口里卡片底下那道很浅的投影。</summary>
-        public double CardShadowOpacity;
-
         public Color MenuHover;
-
-        public Color StatusColor(Group g)
-        {
-            switch (g)
-            {
-                case Group.Waiting: return Waiting;
-                case Group.Failed: return Failed;
-                case Group.Done: return Done;
-                case Group.Running: return Running;
-                default: return Idle;
-            }
-        }
     }
 
     static class Theme
@@ -183,6 +165,17 @@ namespace SessionBoard
             return Color.FromArgb((byte)Math.Round(a * 255), r, g, b);
         }
 
+        /// <summary>偏暖的白、偏暖的黑，叠在底色上分层次用。</summary>
+        static Color Light(double a)
+        {
+            return Rgba(255, 250, 240, a);
+        }
+
+        static Color Shade(double a)
+        {
+            return Rgba(38, 30, 20, a);
+        }
+
         public static SolidColorBrush Solid(Color c)
         {
             SolidColorBrush brush = new SolidColorBrush(c);
@@ -197,90 +190,81 @@ namespace SessionBoard
 
         public static Palette For(bool dark)
         {
-            return dark ? DarkPalette() : LightPalette();
+            Palette p = dark ? DarkPalette() : LightPalette();
+            p.Dark = dark;
+            p.Clay = Solid(Hex("#D97757"));
+            p.Lamp = Vertical(Hex("#E28A6E"), 0, Hex("#D97757"), 1);
+            p.LampRing = Vertical(Rgba(255, 255, 255, 0.34), 0, Rgba(255, 255, 255, 0.10), 1);
+            p.Ink = Hex("#1D120D");
+            p.Ink2 = Hex("#44210F");
+            p.ChipOnLamp = Rgba(29, 18, 13, 0.14);
+            p.LampHover = Rgba(255, 255, 255, 0.12);
+            p.LampPress = Rgba(29, 18, 13, 0.10);
+            p.SpinOnLamp = p.Ink;
+            p.SpinTrackOnLamp = Rgba(29, 18, 13, 0.24);
+            p.CloseHover = Hex("#C42B1C");
+            return p;
         }
 
         /// <summary>
-        /// 玻璃配方，数值照搬 Tone UI（.tone-glass-floating、.tone-glass-pill-active、.tone-glass-bar 和三档通透度）。
-        /// 浮窗的投影按浮窗窗口留的边缩小了一些：原样的对话框投影往下拖得太长，会被窗口边裁出一道直线。
-        /// blurred 为 false 时底下没有背景模糊，底色换成不透明的（Tone 的实色回退）。
+        /// 玻璃配方。三档只差底色的浓淡：系统模糊层的强度是固定的，都整块垫满，清透靠更薄的底色让背后的颜色透出来；
+        /// 不垫满的话会透出一层没模糊的桌面，背后的字像重影一样压在卡片的字上。
+        /// blurred 为 false 时底下没有背景模糊，底色换成不透明的。
         /// </summary>
         public static GlassLook Glass(Palette p, Clarity clarity, bool blurred)
         {
             GlassLook g = new GlassLook();
-            g.Clarity = clarity;
-            g.Blurred = blurred;
             int k = (int)clarity;
             GlassSkin f = new GlassSkin();
             GlassSkin pill = new GlassSkin();
             if (!p.Dark)
             {
-                double[] alpha = { 0.34, 0.88, 0.91 };
-                f.Background = Solid(blurred ? Rgba(255, 255, 255, alpha[k]) : Hex("#FFFFFF"));
-                f.Fill = Vertical(Rgba(255, 255, 255, 0.42), 0, Rgba(255, 255, 255, 0.08), 0.44, Rgba(255, 255, 255, 0), 0.76, Rgba(255, 255, 255, 0.18), 1);
-                f.Border = Solid(Rgba(9, 9, 11, 0.08));
-                f.InnerRing = Solid(Rgba(255, 255, 255, 0.28));
-                f.TopLine = Solid(Rgba(255, 255, 255, 0.72));
-                f.Spec = Rgba(255, 255, 255, 0.92);
-                f.SpecMid = Rgba(255, 255, 255, 0.22);
-                f.SpecBottom = Rgba(255, 255, 255, 0.62);
+                f.Background = Solid(blurred ? Rgba(255, 255, 255, new[] { 0.42, 0.82, 0.93 }[k]) : Hex("#FFFFFF"));
+                f.Fill = Vertical(Rgba(255, 255, 255, 0.5), 0, Rgba(255, 255, 255, 0), 0.6);
+                f.Ring = Solid(Shade(0.09));
                 f.Glint = Rgba(255, 255, 255, 0.56);
                 f.PressGlow = Rgba(255, 255, 255, 0.72);
-                f.ShadowColor = Color.FromRgb(9, 9, 11);
-                f.Shadows = new[] { new ShadowSpec(0.12, 30, 12, 8), new ShadowSpec(0.05, 9, 3, 2) };
+                f.ShadowColor = Hex("#1A130B");
+                f.Shadows = new[] { new ShadowSpec(0.16, 28, 10, 8), new ShadowSpec(0.07, 9, 3, 2) };
 
-                pill.Background = Solid(Rgba(255, 255, 255, 0.72));
-                pill.Fill = Vertical(Rgba(255, 255, 255, 0.82), 0, Rgba(255, 255, 255, 0.18), 0.46, Rgba(255, 255, 255, 0.06), 0.76, Rgba(255, 255, 255, 0.34), 1);
-                pill.Border = Solid(Rgba(9, 9, 11, 0.075));
-                pill.TopLine = Solid(Rgba(255, 255, 255, 0.96));
-                pill.Shadows = new[] { new ShadowSpec(0.06, 3.5, 1, 0), new ShadowSpec(0.03, 1.5, 1, 0) };
+                pill.Background = Solid(Hex("#FFFFFF"));
+                pill.Ring = Solid(Shade(0.08));
+                pill.Shadows = new[] { new ShadowSpec(0.08, 4, 1, 0) };
 
-                g.BarTint = Solid(Rgba(251, 251, 251, new[] { 0.34, 0.84, 0.76 }[k]));
-                g.BarLine = Solid(Rgba(9, 9, 11, 0.07));
+                g.BarTint = Solid(Rgba(250, 249, 247, new[] { 0.5, 0.8, 0.88 }[k]));
+                g.BarLine = Solid(Shade(0.07));
             }
             else
             {
-                Color[] tint = { Rgba(22, 22, 25, 0.36), Rgba(24, 24, 27, 0.9), Rgba(24, 24, 27, 0.93) };
-                f.Background = Solid(blurred ? tint[k] : Hex("#1C1C1F"));
-                f.Fill = Vertical(Rgba(255, 255, 255, 0.035), 0, Rgba(255, 255, 255, 0.008), 0.38, Rgba(255, 255, 255, 0), 1);
-                f.Border = Solid(Rgba(0, 0, 0, 0.28));
-                f.InnerRing = Solid(Rgba(255, 255, 255, 0.05));
-                f.TopLine = Solid(Rgba(255, 255, 255, 0.10));
-                f.Spec = Rgba(255, 255, 255, 0.24);
-                f.SpecMid = Rgba(255, 255, 255, 0.06);
-                f.SpecBottom = Rgba(255, 255, 255, 0.10);
-                f.Glint = Rgba(255, 255, 255, 0.12);
-                f.PressGlow = Rgba(255, 255, 255, 0.16);
+                f.Background = Solid(blurred ? Rgba(33, 32, 30, new[] { 0.46, 0.82, 0.93 }[k]) : Hex("#2B2A28"));
+                f.Fill = Vertical(Light(0.06), 0, Light(0), 0.6);
+                f.Ring = Vertical(Light(0.22), 0, Light(0.11), 0.5, Light(0.09), 1);
+                f.Glint = Light(0.10);
+                f.PressGlow = Light(0.14);
                 f.ShadowColor = Colors.Black;
-                f.Shadows = new[] { new ShadowSpec(0.48, 32, 12, 8), new ShadowSpec(0.28, 13, 4, 2) };
+                f.Shadows = new[] { new ShadowSpec(0.44, 28, 10, 8), new ShadowSpec(0.28, 10, 3, 2) };
 
-                pill.Background = Solid(Rgba(255, 255, 255, 0.10));
-                pill.Fill = Vertical(Rgba(255, 255, 255, 0.055), 0, Rgba(255, 255, 255, 0.014), 0.46, Rgba(0, 0, 0, 0.12), 1);
-                pill.Border = Solid(Rgba(255, 255, 255, 0.14));
-                pill.TopLine = Solid(Rgba(255, 255, 255, 0.20));
-                pill.Shadows = new[] { new ShadowSpec(0.52, 14, 4, 5), new ShadowSpec(0.32, 3.5, 1, 0) };
+                pill.Background = Solid(Light(0.12));
+                pill.Ring = Vertical(Light(0.14), 0, Light(0.04), 1);
+                pill.Shadows = new ShadowSpec[0];
 
-                g.BarTint = Solid(Rgba(21, 21, 22, new[] { 0.38, 0.82, 0.76 }[k]));
-                g.BarLine = Solid(Rgba(255, 255, 255, 0.08));
+                g.BarTint = Solid(Rgba(31, 30, 29, new[] { 0.5, 0.8, 0.88 }[k]));
+                g.BarLine = Solid(Light(0.08));
             }
             g.BarBlur = new[] { 10.0, 18, 24 }[k];
 
-            pill.Spec = f.Spec;
-            pill.SpecMid = f.SpecMid;
-            pill.SpecBottom = f.SpecBottom;
+            f.Lamp = p.Lamp;
+            f.LampRing = p.LampRing;
+            f.LampGlint = Rgba(255, 255, 255, 0.2);
+            f.GlintRadius = 170;
+            f.Backdrop = true;
             pill.Glint = f.Glint;
             pill.PressGlow = f.PressGlow;
             pill.GlintRadius = 110;
             pill.ShadowColor = f.ShadowColor;
-            f.GlintRadius = 170;
-            // 系统模糊层的强度是固定的（和雾面差不多），三档都整块垫满；清透靠更薄的底色让背后的颜色透出来。
-            // 不垫满的话清透档会透出一层没模糊的桌面，背后的字像重影一样压在卡片的字上。
-            f.Backdrop = true;
 
             g.Floating = f;
-            g.Small = f.With(p.Dark
-                ? new[] { new ShadowSpec(0.45, 8, 2, 0) }
-                : new[] { new ShadowSpec(0.12, 7, 2, 0) });
+            g.Small = f.With(new[] { new ShadowSpec(p.Dark ? 0.42 : 0.14, 7, 2, 0) });
             g.Pill = pill;
             return g;
         }
@@ -298,98 +282,58 @@ namespace SessionBoard
         static Palette LightPalette()
         {
             Palette p = new Palette();
-            p.Dark = false;
-            p.Text = Solid(Hex("#1C1C1F"));
-            p.Text2 = Solid(Hex("#5B5B63"));
-            p.Text3 = Solid(Hex("#8B8B93"));
-            p.Window = Solid(Hex("#FBFBFB"));
-            p.Lane = Solid(Hex("#F2F2F3"));
-            p.Card = Solid(Hex("#FFFFFF"));
-            p.CardRing = Solid(Hex("#E6E6E9"));
-            p.Chip = Solid(Rgba(0, 0, 0, 0.05));
-            p.Separator = Solid(Rgba(0, 0, 0, 0.10));
-            p.RowHover = Rgba(0, 0, 0, 0.022);
-            p.RowPress = Rgba(0, 0, 0, 0.05);
-            p.ToolHover = Rgba(0, 0, 0, 0.05);
-            p.ToolPress = Rgba(0, 0, 0, 0.08);
-            p.SegTrack = Solid(Hex("#EEEEF0"));
-            p.Clay = Solid(Hex("#D97757"));
-            p.Star = Solid(Hex("#F0A020"));
-            p.Focus = Hex("#2F6FEB");
-            p.CloseHover = Hex("#C42B1C");
+            p.Text = Solid(Hex("#1C1B19"));
+            p.Text2 = Solid(Hex("#57554F"));
+            p.Text3 = Solid(Hex("#75726B"));
+            p.Window = Solid(Hex("#FAF9F7"));
+            p.Chip = Shade(0.07);
+            p.Separator = Solid(Shade(0.12));
+            p.RowHover = Shade(0.04);
+            p.RowPress = Shade(0.08);
+            p.ToolHover = Shade(0.06);
+            p.ToolPress = Shade(0.10);
+            p.Star = Solid(Hex("#C27F16"));
 
-            p.Waiting = Hex("#E5602A");
-            p.Failed = Hex("#E5484D");
-            p.Done = Hex("#12A08A");
-            p.Idle = Hex("#B4B4BB");
-            p.Running = Hex("#2F6FEB");
-            p.RunningTrack = Rgba(47, 111, 235, 0.16);
-            p.WaitingText = Hex("#C9501E");
-            p.FailedText = Hex("#C93A3F");
-            p.DoneText = Hex("#0E8A76");
-            p.WarnBg = Solid(Rgba(229, 96, 42, 0.06));
-            p.WarnRing = Solid(Rgba(229, 96, 42, 0.18));
-            p.Badge = Solid(Hex("#1C1C1F"));
-            p.BadgeText = Solid(Hex("#FFFFFF"));
+            p.Failed = Hex("#CC3842");
+            p.Done = Hex("#1A8259");
+            p.Spin = Hex("#6B6862");
+            p.SpinTrack = Shade(0.14);
+            p.BadgeInk = Hex("#FFFFFF");
 
-            p.ThumbScroll = Rgba(0, 0, 0, 0.22);
-            p.ThumbHover = Rgba(0, 0, 0, 0.38);
-            p.ThumbDrag = Rgba(47, 111, 235, 0.85);
-            p.ScrollLane = Solid(Rgba(0, 0, 0, 0.03));
-
-            p.Shadow = Hex("#000000");
-            p.CardShadowOpacity = 0.06;
-
-            p.MenuHover = Rgba(0, 0, 0, 0.05);
+            p.ThumbScroll = Shade(0.22);
+            p.ThumbHover = Shade(0.38);
+            p.ThumbDrag = Shade(0.52);
+            p.ScrollLane = Solid(Shade(0.04));
+            p.MenuHover = Shade(0.06);
             return p;
         }
 
         static Palette DarkPalette()
         {
             Palette p = new Palette();
-            p.Dark = true;
-            p.Text = Solid(Hex("#EDEDEF"));
-            p.Text2 = Solid(Hex("#A1A1AA"));
-            p.Text3 = Solid(Hex("#7C7C85"));
-            p.Window = Solid(Hex("#151516"));
-            p.Lane = Solid(Hex("#1C1C1E"));
-            p.Card = Solid(Hex("#232326"));
-            p.CardRing = Solid(Rgba(255, 255, 255, 0.07));
-            p.Chip = Solid(Rgba(255, 255, 255, 0.08));
-            p.Separator = Solid(Rgba(255, 255, 255, 0.12));
-            p.RowHover = Rgba(255, 255, 255, 0.025);
-            p.RowPress = Rgba(255, 255, 255, 0.05);
-            p.ToolHover = Rgba(255, 255, 255, 0.08);
-            p.ToolPress = Rgba(255, 255, 255, 0.12);
-            p.SegTrack = Solid(Hex("#1F1F22"));
-            p.Clay = Solid(Hex("#D97757"));
-            p.Star = Solid(Hex("#F5B83D"));
-            p.Focus = Hex("#5B93FF");
-            p.CloseHover = Hex("#C42B1C");
+            p.Text = Solid(Hex("#F5F4EF"));
+            p.Text2 = Solid(Hex("#B8B5AC"));
+            p.Text3 = Solid(Hex("#8F8C83"));
+            p.Window = Solid(Hex("#1F1E1D"));
+            p.Chip = Light(0.11);
+            p.Separator = Solid(Light(0.13));
+            p.RowHover = Light(0.05);
+            p.RowPress = Light(0.09);
+            p.ToolHover = Light(0.08);
+            p.ToolPress = Light(0.13);
+            p.Star = Solid(Hex("#EDBB57"));
 
-            p.Waiting = Hex("#F2804A");
-            p.Failed = Hex("#F2555A");
-            p.Done = Hex("#2EC4A5");
-            p.Idle = Hex("#6B6B73");
-            p.Running = Hex("#5B93FF");
-            p.RunningTrack = Rgba(91, 147, 255, 0.20);
-            p.WaitingText = Hex("#F59A6E");
-            p.FailedText = Hex("#F57A7E");
-            p.DoneText = Hex("#4FD1B5");
-            p.WarnBg = Solid(Rgba(242, 128, 74, 0.08));
-            p.WarnRing = Solid(Rgba(242, 128, 74, 0.22));
-            p.Badge = Solid(Hex("#EDEDEF"));
-            p.BadgeText = Solid(Hex("#151516"));
+            p.Failed = Hex("#F0626B");
+            p.Done = Hex("#62C392");
+            p.Spin = Hex("#D8D5CC");
+            p.SpinTrack = Light(0.17);
+            p.BadgeInk = Hex("#1F1E1D");
 
-            p.ThumbScroll = Rgba(255, 255, 255, 0.22);
-            p.ThumbHover = Rgba(255, 255, 255, 0.38);
-            p.ThumbDrag = Rgba(91, 147, 255, 0.85);
-            p.ScrollLane = Solid(Rgba(255, 255, 255, 0.04));
-
-            p.Shadow = Hex("#000000");
-            p.CardShadowOpacity = 0.30;
-
-            p.MenuHover = Rgba(255, 255, 255, 0.07);
+            p.ThumbScroll = Light(0.22);
+            p.ThumbHover = Light(0.38);
+            p.ThumbDrag = Light(0.52);
+            p.ScrollLane = Solid(Light(0.04));
+            p.MenuHover = Light(0.08);
             return p;
         }
     }

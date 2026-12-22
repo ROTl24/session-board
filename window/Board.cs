@@ -39,10 +39,46 @@ namespace SessionBoard
         public string Answer = "";
         /// <summary>已经从窗口发出停止请求，插件还没报告这一轮结束。</summary>
         public bool Stopping;
+        /// <summary>窗口第一次看到它在运行时，它的最后活动时间；不在运行时是 0。</summary>
+        public long RunningSince;
+
+        /// <summary>
+        /// 同一组里按它从新到旧排。运行中的会话一直有新动静，按最后活动时间排会隔几秒互换一次位置，
+        /// 所以按开始运行的先后排。
+        /// </summary>
+        public long OrderAt
+        {
+            get { return RunningSince > 0 ? RunningSince : LastActivityAt; }
+        }
 
         public bool CanStop
         {
             get { return PeerAlive && TurnRunning && !string.IsNullOrEmpty(TurnId) && !Stopping; }
+        }
+
+        /// <summary>
+        /// 只知道它停更前在运行：会话列表已经没人更新（stale），它自己的插件也没说还在跑。
+        /// 界面这时不能再画成转圈。
+        /// </summary>
+        public bool WasRunning(bool stale)
+        {
+            return stale && Group == Group.Running && !TurnRunning;
+        }
+
+        /// <summary>
+        /// 这个会话现在最值得看的一句话：在等你的是它问什么、想做什么，运行中的是正在做什么，
+        /// 其余的是最近一轮回复的第一行。没有内容（会话没装插件、刚开始想）时是空的。
+        /// </summary>
+        public string Says
+        {
+            get
+            {
+                if (Group == Group.Running) return Stopping ? "正在停止…" : Activity;
+                if (Group != Group.Waiting || !TurnRunning) return Answer;
+                // 轮次没结束却在等你：停在要你批准的那一步上，“正在运行命令”其实是“想运行命令”。
+                if (Activity == "正在思考") return "";
+                return Activity.StartsWith("正在", StringComparison.Ordinal) ? "想" + Activity.Substring(2) : Activity;
+            }
         }
     }
 
@@ -69,13 +105,18 @@ namespace SessionBoard
         public string Error;
         public List<Row> Rows = new List<Row>();
 
-        /// <summary>数据过期时说明为什么：有会话在读但读不到，写原因；否则是没有开着的会话在更新。</summary>
+        /// <summary>数据为什么停了：有会话在读但读不到，写原因；否则是没有开着的会话在更新。</summary>
+        public string StaleCause(long now)
+        {
+            if (!Exists || WrittenAt == 0) return "新开或重新打开一个 Claude 会话后就有了";
+            if (!string.IsNullOrEmpty(Error) && now - CheckedAt < 60000) return "读不到会话列表：" + Error;
+            return "没有开着的 Claude 会话在更新";
+        }
+
+        /// <summary>停在什么时候，加上原因。</summary>
         public string StaleReason(long now)
         {
-            if (!Exists || WrittenAt == 0) return "还没有会话数据。新开或重新打开一个 Claude 会话后就有了";
-            string head = "数据停在 " + TimeText.Ago(WrittenAt, now);
-            if (!string.IsNullOrEmpty(Error) && now - CheckedAt < 60000) return head + "，读不到会话列表：" + Error;
-            return head + "，现在没有开着的 Claude 会话在更新";
+            return (!Exists || WrittenAt == 0 ? "还没有会话数据，" : "数据停在 " + TimeText.Ago(WrittenAt, now) + "，") + StaleCause(now);
         }
     }
 
@@ -450,6 +491,8 @@ namespace SessionBoard
             public string TurnId;
         }
         readonly Dictionary<string, PendingStop> stopping = new Dictionary<string, PendingStop>();
+        /// <summary>正在运行的会话各自的 Row.RunningSince，跨快照记着。</summary>
+        readonly Dictionary<string, long> runningSince = new Dictionary<string, long>();
         /// <summary>上次通知界面时，界面要显示的内容的摘要。</summary>
         string shown = "";
 
@@ -785,6 +828,10 @@ namespace SessionBoard
                 Group group = GroupOf(row.Mark, row.IsRunning);
                 if (row.TurnRunning && (group == Group.Done || group == Group.Stopped)) group = Group.Running;
                 row.Group = group;
+                long since = 0;
+                if (group != Group.Running) runningSince.Remove(row.Id);
+                else if (!runningSince.TryGetValue(row.Id, out since)) runningSince[row.Id] = since = row.LastActivityAt;
+                row.RunningSince = since;
             }
         }
 
@@ -979,7 +1026,7 @@ namespace SessionBoard
             }
             foreach (List<Row> list in new[] { view.Waiting, view.Failed, view.Done, view.Running, view.Stopped })
             {
-                list.Sort((a, b) => b.LastActivityAt.CompareTo(a.LastActivityAt));
+                list.Sort((a, b) => b.OrderAt.CompareTo(a.OrderAt));
             }
             return view;
         }

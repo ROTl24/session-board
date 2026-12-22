@@ -106,9 +106,9 @@ function Click {
   [DemoInput]::Up()
 }
 
-# 假壁纸：盖住整个主显示器并置顶，之后打开的浮窗在它上面。配色和 --render 的壁纸一致，圆斑按录屏区域摆。
-$palette = if ($Theme -eq 'light') { '#EFE9DD', '#E59A7C', '#D58FA8', '#8DB5DD', '#A3B587' }
-           else { '#121211', '#8A4630', '#7A3F57', '#2F4F72', '#4A5A36' }
+# 假壁纸：盖住整个主显示器并置顶，之后打开的浮窗在它上面。圆斑按录屏区域摆，不用陶土色，免得和点亮的会话分不清。
+$palette = if ($Theme -eq 'light') { '#EFE9DD', '#B7A3E6', '#D58FA8', '#8DB5DD', '#A3B587' }
+           else { '#121211', '#4B3B82', '#7A3F57', '#2F4F72', '#4A5A36' }
 $ox = $regionX / $s
 $blobs = @(
   @($palette[1], ($ox - 170), -170, 480),

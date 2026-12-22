@@ -12,8 +12,8 @@ using WinComp = Windows.UI.Composition;
 namespace SessionBoard
 {
     /// <summary>
-    /// 一块玻璃，按 Tone UI 的浮层玻璃一层层画：形状外面的投影，半透明底色，从上往下的白色渐变，
-    /// 跟着指针的高光，内容，最上面是 1px 描边、内侧淡白环、顶边高光和 135° 方向的亮边。
+    /// 一块玻璃，从下往上：形状外面的投影，半透明底色，上沿淡出的柔光，点亮时的陶土色，
+    /// 跟着指针的高光，内容，最上面是一圈 1px 的细环。
     /// 背景模糊不在这里：浮窗底下的模糊层按这些块的位置、圆角画出背后桌面的模糊（见 IGlassPlate）。
     /// 圆角可以随时改，浮窗工具条变形时用。
     /// </summary>
@@ -24,15 +24,13 @@ namespace SessionBoard
         readonly Border[] casters;
         readonly Border tint;
         readonly Border fill;
+        readonly Border lamp;
         readonly Border glint;
         readonly Border press;
         readonly RadialGradientBrush glintBrush;
         readonly RadialGradientBrush pressBrush;
-        readonly Border line;
         readonly Border ring;
-        readonly Border top;
-        readonly Border rim;
-        readonly LinearGradientBrush rimBrush;
+        readonly Border lampRing;
         public readonly Border Content;
         double radius;
         bool clipContent;
@@ -60,37 +58,26 @@ namespace SessionBoard
             }
             Children.Add(shadowHost);
 
-            tint = new Border();
-            tint.Background = skin.Background;
-            Children.Add(tint);
-            fill = new Border();
-            fill.Background = skin.Fill;
-            fill.IsHitTestVisible = false;
-            Children.Add(fill);
-
+            tint = Layer(skin.Background, 1);
+            tint.IsHitTestVisible = true;
+            fill = Layer(skin.Fill, 1);
+            lamp = Layer(skin.Lamp, 0);
             glintBrush = Spot(skin.Glint, skin.GlintRadius);
-            glint = Layer(glintBrush);
+            glint = Layer(glintBrush, 0);
             pressBrush = Spot(skin.PressGlow, skin.GlintRadius + 10);
-            press = Layer(pressBrush);
+            press = Layer(pressBrush, 0);
 
             Content = new Border();
             Children.Add(Content);
 
-            // 边上这几层不对齐整像素：1px 的线按小数位置画，跟着玻璃本身的位置走，不会和描边错开半个像素。
+            // 细环不对齐整像素：1px 的线按小数位置画，跟着玻璃本身的位置走。
             Grid decor = new Grid();
             decor.UseLayoutRounding = false;
             decor.IsHitTestVisible = false;
             Children.Add(decor);
-            line = Edge(decor, 0, skin.Border, new Thickness(1));
-            ring = Edge(decor, 1, skin.InnerRing, new Thickness(1));
-            top = Edge(decor, 1, skin.TopLine, new Thickness(0, 1, 0, 0));
-            rimBrush = new LinearGradientBrush();
-            rimBrush.MappingMode = BrushMappingMode.Absolute;
-            rimBrush.GradientStops.Add(new GradientStop(skin.Spec, 0));
-            rimBrush.GradientStops.Add(new GradientStop(skin.SpecMid, 0.34));
-            rimBrush.GradientStops.Add(new GradientStop(Theme.Clear(skin.SpecMid), 0.54));
-            rimBrush.GradientStops.Add(new GradientStop(skin.SpecBottom, 1));
-            rim = Edge(decor, 1, rimBrush, new Thickness(1));
+            ring = Edge(decor, skin.Ring);
+            lampRing = Edge(decor, skin.LampRing);
+            lampRing.Opacity = 0;
 
             SizeChanged += delegate { Reshape(); };
             SetRadius(radius);
@@ -107,23 +94,27 @@ namespace SessionBoard
             return b;
         }
 
-        Border Layer(Brush background)
+        static void Tint(RadialGradientBrush spot, Color color)
+        {
+            spot.GradientStops[0].Color = color;
+            spot.GradientStops[1].Color = Theme.Clear(color);
+        }
+
+        Border Layer(Brush background, double opacity)
         {
             Border b = new Border();
             b.Background = background;
-            b.Opacity = 0;
+            b.Opacity = opacity;
             b.IsHitTestVisible = false;
             Children.Add(b);
             return b;
         }
 
-        static Border Edge(Grid decor, double inset, Brush brush, Thickness thickness)
+        static Border Edge(Grid decor, Brush brush)
         {
             Border b = new Border();
-            b.Margin = new Thickness(inset);
             b.BorderBrush = brush;
-            b.BorderThickness = thickness;
-            if (brush == null) b.Visibility = Visibility.Collapsed;
+            b.BorderThickness = new Thickness(1);
             decor.Children.Add(b);
             return b;
         }
@@ -143,6 +134,20 @@ namespace SessionBoard
         public double ShadowLevel
         {
             set { shadowHost.Opacity = Math.Max(0, Math.Min(1, value)); }
+        }
+
+        /// <summary>点亮的程度，0 到 1：盖上不透明的陶土色，细环和高光跟着换。</summary>
+        public double Lit
+        {
+            set
+            {
+                double t = Math.Max(0, Math.Min(1, value));
+                lamp.Opacity = t;
+                lampRing.Opacity = t;
+                ring.Opacity = 1 - t;
+                Tint(glintBrush, Ui.Mix(skin.Glint, skin.LampGlint, t));
+                Tint(pressBrush, Ui.Mix(skin.PressGlow, skin.LampGlint, t));
+            }
         }
 
         /// <summary>内容按圆角裁剪：胶囊变窄时，里面放不下的部分不露出去。</summary>
@@ -198,17 +203,8 @@ namespace SessionBoard
         void SetRadius(double r)
         {
             radius = r;
-            CornerRadius outer = new CornerRadius(r);
-            CornerRadius inner = new CornerRadius(Math.Max(0, r - 1));
             foreach (Border b in casters) b.CornerRadius = new CornerRadius(Math.Max(0, r - b.Margin.Left));
-            tint.CornerRadius = outer;
-            fill.CornerRadius = outer;
-            glint.CornerRadius = outer;
-            press.CornerRadius = outer;
-            line.CornerRadius = outer;
-            ring.CornerRadius = inner;
-            top.CornerRadius = inner;
-            rim.CornerRadius = inner;
+            foreach (Border b in new[] { tint, fill, lamp, glint, press, ring, lampRing }) b.CornerRadius = new CornerRadius(r);
             Reshape();
         }
 
@@ -222,12 +218,6 @@ namespace SessionBoard
                 new RectangleGeometry(new Rect(-80, -80, w + 160, h + 160)),
                 new RectangleGeometry(new Rect(0, 0, w, h), r, r));
             Content.Clip = clipContent ? new RectangleGeometry(new Rect(0, 0, w, h), r, r) : null;
-            // CSS 的 135° 渐变：渐变线过中心、指向右下，长度让两个角正好落在 0% 和 100% 上。
-            double iw = Math.Max(0, w - 2);
-            double ih = Math.Max(0, h - 2);
-            double half = (iw + ih) / 4;
-            rimBrush.StartPoint = new Point(iw / 2 - half, ih / 2 - half);
-            rimBrush.EndPoint = new Point(iw / 2 + half, ih / 2 + half);
         }
     }
 

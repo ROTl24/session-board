@@ -248,6 +248,32 @@ test('按应用的侧边栏标记分组：等你处理、出错、完成未读�
   await ui.unmount()
 })
 
+test('完成未读排在运行中前面，运行中的会话有新动静时不换位置', async ($, on) => {
+  const first: Fake = { ...RUNNING, id: 'local_1', title: '先跑的', minutesAgo: 1 }
+  const second: Fake = { ...RUNNING, id: 'local_2', title: '后跑的', minutesAgo: 3 }
+  const done: Fake = { ...WORKTREE, id: 'local_d', title: '做完了', mark: 'unread' }
+  let sessions: Fake[] = [first, second, done]
+  setup(on, () => sessions)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const order = async () => {
+    await ui.press({ key: 'refresh' })
+    const labels = await ui.findAll({ type: 'Text', text: /^(先跑的|后跑的|做完了)/ })
+    return labels.map(one => one.text.slice(0, 3))
+  }
+  expect(await order()).toEqual(['做完了', '先跑的', '后跑的'])
+
+  sessions = [first, { ...second, minutesAgo: 0 }, done]
+  expect(await order()).toEqual(['做完了', '先跑的', '后跑的'])
+
+  // 停下来等过人、又跑起来的，算重新开始跑。
+  sessions = [first, { ...second, mark: 'needs_input' }, done]
+  expect(await order()).toEqual(['后跑的', '做完了', '先跑的'])
+  sessions = [first, { ...second, minutesAgo: 0 }, done]
+  expect(await order()).toEqual(['做完了', '后跑的', '先跑的'])
+  await ui.unmount()
+})
+
 test('关注的会话等你处理、完成时弹提示，点标题跳转', async ($, on) => {
   let sessions: Fake[] = [RUNNING, WORKTREE]
   const { clock } = setup(on, () => sessions)
@@ -1105,6 +1131,43 @@ test('一轮里写“正在思考”、工具动态和模型说的话，结束�
   await complete($, 't1', '改好了，`npm test` 全部通过。\n细节如下')
   await clock.advance(400)
   expect(peer()).toMatchObject({ running: false, activity: '', answer: '改好了，npm test 全部通过。' })
+})
+
+test('停下来等人时写它在问什么、等什么', async ($, on) => {
+  const { clock, peer, tool } = await liveSession($, on)
+  await $.turn.start({ text: '改回调', turnId: 't1' })
+  // 等人的时候工具还没返回：动态停在调用前写的那一句。
+  const asking = async (call: { tool: string } & Record<string, unknown>) => {
+    let answer: (result: ToolCallResult) => void = () => undefined
+    tool.run = (() => new Promise<ToolCallResult>(resolve => { answer = resolve })) as unknown as () => ToolCallResult
+    const done = $.tool.call(call as Parameters<typeof $.tool.call>[0])
+    await clock.advance(400)
+    const shown = peer()?.activity
+    answer({ result: {}, text: '' })
+    await done
+    await clock.advance(400)
+    return [shown, peer()?.activity]
+  }
+
+  const question = { question: '要保留旧的回调签名兼容吗？\n保留的话两套验签同时跑', header: '兼容', options: [], multiSelect: false }
+  expect(await asking({ tool: 'AskUserQuestion', questions: [question] })).toEqual(['要保留旧的回调签名兼容吗？', '你已经回答了'])
+  expect(await asking({ tool: 'AskUserQuestion', questions: [] })).toEqual(['有问题要问你', '你已经回答了'])
+  expect(await asking({ tool: 'ExitPlanMode', plan: '先改表' })).toEqual(['计划写好了，等你确认', '计划已确认'])
+})
+
+test('这一轮没说话就结束时，不留着上一轮的回复', async ($, on) => {
+  const { clock, peer } = await liveSession($, on)
+  await $.turn.start({ text: '改回调', turnId: 't1' })
+  await complete($, 't1', '改好了')
+  await clock.advance(400)
+  expect(peer()?.answer).toBe('改好了')
+
+  await $.turn.start({ text: '再跑一遍测试', turnId: 't2' })
+  await clock.advance(400)
+  expect(peer()).toMatchObject({ running: true, answer: '' })
+  await complete($, 't2', '')
+  await clock.advance(400)
+  expect(peer()).toMatchObject({ running: false, answer: '' })
 })
 
 test('工具被拒绝、报错或抛异常时不说“已完成”，写明失败', async ($, on) => {

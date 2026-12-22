@@ -29,6 +29,7 @@ namespace SessionBoard
             StackedCardActions();
             HiddenSessionStaysQuiet();
             StaleReasonRefresh();
+            StaleRunning();
 
             Console.WriteLine("Window interaction tests: " + (checks - failures) + " passed, " + failures + " failed");
             return failures == 0 ? 0 : 1;
@@ -215,6 +216,38 @@ namespace SessionBoard
             snap.Error = "原因乙";
             view.Refresh();
             Check(HasText(view, "原因乙") && !HasText(view, "原因甲"), "失败原因变了，完整窗口马上换成新原因");
+        }
+
+        /// <summary>停更后不知道会话还在不在跑，不能再转圈；会话自己的插件说还在跑的除外。</summary>
+        static void StaleRunning()
+        {
+            Row alive = Session("alive", Group.Running);
+            Row silent = Session("silent", Group.Running);
+            silent.PeerAlive = silent.TurnRunning = false;
+            FakeHost host = new FakeHost(alive, silent);
+            FullView full = new FullView(host, null, Theme.Current);
+            IslandView island = new IslandView(host, null, Theme.Current, false, null);
+            island.Open();
+            full.Refresh();
+            Check(Spinners(full) == 2, "数据没停更时，完整窗口里运行中的会话都转圈");
+
+            host.Store.Snapshot.WrittenAt = Clock.Now() - 10 * 60000;
+            full.Refresh();
+            island.Refresh();
+            Check(Spinners(full) == 1, "停更后，完整窗口里只有自己报告还在跑的会话转圈");
+            Check(Spinners(FindButton(island, alive.Project)) == 1 && Spinners(FindButton(island, silent.Project)) == 0,
+                "停更后，浮窗里只有自己报告还在跑的会话转圈");
+            Check(HasText(FindButton(island, silent.Project), "停更前在运行"), "停更后，浮窗写明会话是停更前在运行");
+
+            host.Store.Snapshot.WrittenAt = Clock.Now();
+            full.Refresh();
+            island.Refresh();
+            Check(Spinners(full) == 2 && Spinners(FindButton(island, silent.Project)) == 1, "数据恢复更新后重新转圈");
+        }
+
+        static int Spinners(DependencyObject root)
+        {
+            return Descendants(root).OfType<Spinner>().Count();
         }
 
         static bool HasText(DependencyObject root, string text)

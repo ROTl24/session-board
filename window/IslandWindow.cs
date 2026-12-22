@@ -2,12 +2,12 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
 using System.Windows.Threading;
 
 namespace SessionBoard
@@ -22,16 +22,15 @@ namespace SessionBoard
         readonly TranslateTransform[] shifts = new TranslateTransform[2];
         int front;
         Spring swap;
-        string text;
-        Brush brush;
-        FontWeight weight;
+        string text = "";
 
-        public TextSwap(double size)
+        public TextSwap(double size, double lineHeight, Brush color)
         {
             ClipToBounds = true;
             for (int i = 0; i < 2; i++)
             {
-                TextBlock t = Ui.Text("", size, null, FontWeights.Normal);
+                TextBlock t = Ui.Text("", size, color, FontWeights.Normal);
+                Ui.LineHeight(t, lineHeight);
                 shifts[i] = new TranslateTransform();
                 t.RenderTransform = shifts[i];
                 t.Opacity = i == 0 ? 1 : 0;
@@ -40,29 +39,22 @@ namespace SessionBoard
             }
         }
 
-        public void Set(string value, Brush color, FontWeight w, bool animate)
+        public void Set(string value, bool animate)
         {
-            if (value == text && SameBrush(color, brush) && w == weight) return;
-            bool sameText = value == text;
+            if (value == text) return;
             text = value;
-            brush = color;
-            weight = w;
             if (swap != null && swap.IsRunning) swap.Snap(1);
-            if (!animate || sameText || Spring.Instant || Theme.ReducedMotion)
+            if (!animate || Spring.Instant || Theme.ReducedMotion)
             {
-                Fill(lines[front]);
-                lines[front].Opacity = 1;
-                shifts[front].Y = 0;
-                lines[1 - front].Opacity = 0;
+                lines[front].Text = value;
                 return;
             }
-            int next = 1 - front;
-            TextBlock incoming = lines[next];
+            TextBlock incoming = lines[1 - front];
             TextBlock outgoing = lines[front];
-            TranslateTransform inShift = shifts[next];
+            TranslateTransform inShift = shifts[1 - front];
             TranslateTransform outShift = shifts[front];
-            Fill(incoming);
-            front = next;
+            incoming.Text = value;
+            front = 1 - front;
             swap = new Spring(0, 0.3, 1.0, 0.01, v =>
             {
                 double t = Math.Max(0, Math.Min(1, v));
@@ -75,21 +67,6 @@ namespace SessionBoard
             swap.Settled += delegate { outgoing.Text = ""; };
             swap.To(1);
         }
-
-        void Fill(TextBlock t)
-        {
-            t.Text = text;
-            t.Foreground = brush;
-            t.FontWeight = weight;
-        }
-
-        static bool SameBrush(Brush a, Brush b)
-        {
-            if (a == b) return true;
-            SolidColorBrush x = a as SolidColorBrush;
-            SolidColorBrush y = b as SolidColorBrush;
-            return x != null && y != null && x.Color == y.Color;
-        }
     }
 
     /// <summary>左上角的小图标：平时是火花，有会话在运行时换成转圈，数据过期时是钟。换的时候淡入淡出。</summary>
@@ -97,23 +74,25 @@ namespace SessionBoard
     {
         public enum Kind { Idle, Running, Stale }
 
+        /// <summary>三种图标都按奇数尺寸画，中心落在同一个像素正中。</summary>
+        public const double Size = 17;
+
         readonly FrameworkElement spark;
         readonly FrameworkElement spinner;
         readonly FrameworkElement clock;
         Kind kind = (Kind)(-1);
 
-        public Indicator(Palette p, double size)
+        public Indicator(Brush sparkInk, Brush clockInk, Color arc, Color track)
         {
-            Width = size + 3;
-            Height = size + 3;
-            // 火花按奇数尺寸画，中心落在像素正中，横竖的光是实的一道。
-            spark = Ui.Spark(p.Clay, size % 2 == 0 ? size - 1 : size, 2.5);
-            spinner = Ui.Spinner(p, true);
-            spinner.Width = size;
-            spinner.Height = size;
-            clock = Ui.StaleClock(p.Text3);
-            clock.Width = size;
-            clock.Height = size;
+            Width = Size;
+            Height = Size;
+            spark = Ui.Spark(sparkInk, Size);
+            spinner = new Spinner(arc, track, true);
+            spinner.Width = Size - 2;
+            spinner.Height = Size - 2;
+            clock = Ui.StaleClock(clockInk);
+            clock.Width = Size - 2;
+            clock.Height = Size - 2;
             foreach (FrameworkElement e in new[] { spark, spinner, clock })
             {
                 e.HorizontalAlignment = HorizontalAlignment.Center;
@@ -140,7 +119,7 @@ namespace SessionBoard
             double to = on ? 1 : 0;
             if (animate && !Spring.Instant)
             {
-                Ui.FadeOpacity(e, to, 220, on ? null : (Action)delegate { if (e.Opacity < 0.01) e.Visibility = Visibility.Hidden; });
+                Ui.FadeOpacity(e, to, 220, 0, on ? null : (Action)delegate { if (e.Opacity < 0.01) e.Visibility = Visibility.Hidden; });
             }
             else
             {
@@ -150,22 +129,24 @@ namespace SessionBoard
         }
     }
 
-    /// <summary>数字角标：深底白字（深色界面里是浅底深字）。数字变大时弹一下。</summary>
+    /// <summary>数字角标：底色说明是哪种状态，数字是有几个。数字变大时弹一下。</summary>
     sealed class Badge : Border
     {
+        readonly SolidColorBrush fill = new SolidColorBrush(Colors.Transparent);
+        readonly SolidColorBrush ink = new SolidColorBrush(Colors.Transparent);
         readonly TextBlock number;
         readonly ScaleTransform scale = new ScaleTransform(1, 1);
         readonly Spring pop;
         int count = -1;
 
-        public Badge(Palette p, double size)
+        public Badge(double size)
         {
             Height = size;
             MinWidth = size;
             CornerRadius = new CornerRadius(size / 2);
-            Background = p.Badge;
+            Background = fill;
             Padding = new Thickness(size * 0.28, 0, size * 0.28, 0);
-            number = Ui.Numeric("", size * 0.68, p.BadgeText);
+            number = Ui.Numeric("", size * 0.68, ink);
             number.FontWeight = FontWeights.Bold;
             number.HorizontalAlignment = HorizontalAlignment.Center;
             Child = number;
@@ -181,6 +162,13 @@ namespace SessionBoard
 
         /// <summary>按现在的数字算出的宽度。不等下一次排版，改完数字马上就能用。</summary>
         public double Extent { get; private set; }
+
+        /// <summary>换底色和数字的颜色。</summary>
+        public void Tone(Color background, Color text, bool animate)
+        {
+            Ui.FadeColor(fill, background, animate ? 220 : 0);
+            Ui.FadeColor(ink, text, animate ? 220 : 0);
+        }
 
         /// <summary>改数字；数字变了返回 true。</summary>
         public bool Set(int n, bool animate)
@@ -205,12 +193,22 @@ namespace SessionBoard
     }
 
     /// <summary>
-    /// 浮窗里一个会话的卡片：状态、标题、正在做什么。卡片跟着会话一直在，数据变了只改变了的部分。
+    /// 浮窗里一个会话的卡片：左边是状态，右边第一行标题和时间，第二行是它现在说的话，占满整行。
+    /// 在等你的会话整张点亮成陶土色。卡片跟着会话一直在，数据变了只改变了的部分。
+    /// 指针移上来时操作按钮盖在右端，底下的字往右淡出去让位，平时按钮不占标题的地方。
     /// 位置、缩放、透明度各由一个弹簧带着，目标由 Tray 定。
     /// </summary>
     sealed class SessionCard : Grid
     {
-        public const double Radius = 16;
+        public const double Radius = 22;
+        public const double Left = 15;
+        public const double Right = 16;
+        const double IconWidth = 17;
+        const double IconGap = 10;
+        const double ButtonSize = 26;
+        const double ButtonGap = 4;
+        /// <summary>按钮左边，字从看得清到看不见的那一段。</summary>
+        const double Fade = 28;
 
         public readonly string Id;
         public Row Row;
@@ -234,6 +232,9 @@ namespace SessionBoard
         readonly FrameworkElement star;
         readonly TextSwap line;
         readonly TextBlock time;
+        readonly Grid texts;
+        readonly LinearGradientBrush yield;
+        readonly GradientStop yieldEnd = new GradientStop(Colors.Black, 1);
         readonly FrameworkElement actions;
         readonly Button follow;
         readonly GlyphPart followGlyph;
@@ -241,9 +242,17 @@ namespace SessionBoard
         readonly Button stop;
         readonly Button dismiss;
         readonly Spring hover;
+        readonly Spring lamp;
+        // 字和按钮的颜色跟着点亮的程度走，在中性色和压在陶土色上的深色之间过渡。
+        readonly SolidColorBrush titleInk = new SolidColorBrush();
+        readonly SolidColorBrush lineInk = new SolidColorBrush();
+        readonly SolidColorBrush timeInk = new SolidColorBrush();
+        readonly SolidColorBrush starInk = new SolidColorBrush();
+        readonly SolidColorBrush chip = new SolidColorBrush();
         readonly ScaleTransform scale = new ScaleTransform(1, 1);
         readonly TranslateTransform shift = new TranslateTransform();
         Group shownGroup = (Group)(-1);
+        bool wasRunning;
         bool hovered;
 
         public SessionCard(IslandView view, Palette p, Row row, long now)
@@ -261,58 +270,66 @@ namespace SessionBoard
             RenderTransformOrigin = new Point(0.5, 1);
 
             glass = new Glass(view.Glass.Floating, Radius);
-            glass.Content.Padding = new Thickness(12, 10, 10, 10);
+            glass.Content.Padding = new Thickness(Left, 9, Right, 9);
             face = new Grid();
-            face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
-            face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(IconWidth) });
+            face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(IconGap) });
             face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            // 右端平时是时间，指针移上去换成按钮，宽度按按钮算：正在跑、能停止的会话多一个按钮。
-            face.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             statusHost = new Border();
             statusHost.VerticalAlignment = VerticalAlignment.Center;
             face.Children.Add(statusHost);
 
-            StackPanel lines = new StackPanel();
-            lines.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(lines, 2);
+            texts = new Grid();
+            texts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            texts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetColumn(texts, 2);
+            Grid first = new Grid();
+            first.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            first.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             TrailPanel head = new TrailPanel();
-            head.Gap = 4;
-            title = Ui.Text(row.Title, 13, p.Text, FontWeights.SemiBold);
+            title = Ui.Text(row.Title, 14, titleInk, FontWeights.Bold);
+            Ui.LineHeight(title, 19);
             head.Children.Add(title);
-            star = Ui.SmallStar(p.Star);
+            star = Ui.SmallStar(starInk);
             head.Children.Add(star);
-            lines.Children.Add(head);
-            line = new TextSwap(12);
-            line.Margin = new Thickness(0, 1, 0, 0);
-            lines.Children.Add(line);
-            face.Children.Add(lines);
+            first.Children.Add(head);
+            time = Ui.Numeric("", 11, timeInk);
+            time.Margin = new Thickness(10, 0, 0, 0);
+            Grid.SetColumn(time, 1);
+            first.Children.Add(time);
+            texts.Children.Add(first);
+            line = new TextSwap(12, 17, lineInk);
+            Grid.SetRow(line, 1);
+            texts.Children.Add(line);
+            face.Children.Add(texts);
+            yield = new LinearGradientBrush();
+            yield.MappingMode = BrushMappingMode.Absolute;
+            yield.GradientStops.Add(new GradientStop(Colors.Black, 0));
+            yield.GradientStops.Add(yieldEnd);
 
-            Grid right = new Grid();
-            Grid.SetColumn(right, 3);
-            time = Ui.Numeric("", 11.5, p.Text3);
-            time.HorizontalAlignment = HorizontalAlignment.Right;
-            right.Children.Add(time);
             StackPanel buttons = new StackPanel();
             buttons.Orientation = Orientation.Horizontal;
             buttons.HorizontalAlignment = HorizontalAlignment.Right;
             buttons.VerticalAlignment = VerticalAlignment.Center;
-            buttons.Margin = new Thickness(8, 0, 0, 0);
-            followGlyph = Ui.Line(Ui.StarTool, p.Text, 1.4);
-            follow = ActionButton("关注", Ui.Glyph(16, 13, followGlyph));
+            buttons.Margin = new Thickness(0, 0, (54 - ButtonSize) / 2 - Right, 0);
+            TranslateTransform slide = new TranslateTransform();
+            buttons.RenderTransform = slide;
+            Grid.SetColumn(buttons, 2);
+            followGlyph = Ui.Line(Ui.StarTool, titleInk, 1.4);
+            follow = ActionButton("关注", Ui.Glyph(16, 14, followGlyph));
             follow.Click += delegate { view.ToggleStar(this); };
             buttons.Children.Add(follow);
-            Button reply = ActionButton("回到会话里回复", Ui.Glyph(24, 12,
-                Ui.Line("M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5V20", p.Text, 2.4)));
-            reply.Margin = new Thickness(4, 0, 0, 0);
+            Button reply = ActionButton("回到会话里回复", Ui.Glyph(24, 13,
+                Ui.Line("M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5V20", titleInk, 2.2)));
+            reply.Margin = new Thickness(ButtonGap, 0, 0, 0);
             reply.Click += delegate { view.Reply(this); };
             buttons.Children.Add(reply);
-            stop = ActionButton("停止这一轮", Ui.Glyph(24, 10, Ui.Fill(Ui.RoundRect(5, 5, 14, 14, 3), p.Text)));
-            stop.Margin = new Thickness(4, 0, 0, 0);
+            stop = ActionButton("停止这一轮", Ui.Glyph(24, 11, Ui.Fill(Ui.RoundRect(5, 5, 14, 14, 3), titleInk)));
+            stop.Margin = new Thickness(ButtonGap, 0, 0, 0);
             stop.Click += delegate { view.Stop(this); };
             buttons.Children.Add(stop);
             actions = buttons;
-            right.Children.Add(buttons);
-            face.Children.Add(right);
+            face.Children.Add(buttons);
             glass.Content.Child = face;
 
             open = Ui.Bare(glass);
@@ -342,7 +359,9 @@ namespace SessionBoard
                 badgeScale.ScaleX = 0.6 + 0.4 * v;
                 badgeScale.ScaleY = 0.6 + 0.4 * v;
                 actions.Opacity = t;
-                time.Opacity = 1 - t;
+                slide.X = 6 * (1 - v);
+                yieldEnd.Color = Color.FromArgb((byte)Math.Round(255 * (1 - t)), 0, 0, 0);
+                texts.OpacityMask = t > 0 ? yield : null;
             });
             MouseEnter += delegate
             {
@@ -369,6 +388,7 @@ namespace SessionBoard
             });
             Face = new Spring(1, 0.3, 1.0, 0.004, v => face.Opacity = Math.Max(0, Math.Min(1, v)));
             Lift = new Spring(1, 0.3, 1.0, 0.004, v => glass.ShadowLevel = v);
+            lamp = new Spring(row.Group == Group.Waiting ? 1 : 0, 0.34, 1.0, 0.004, Paint);
             Y.Settled += RaiseRested;
             Scale.Settled += RaiseRested;
             Show.Settled += RaiseRested;
@@ -397,15 +417,35 @@ namespace SessionBoard
             if (Rested != null) Rested();
         }
 
+        /// <summary>从没点亮的样子亮起来；没人等的卡片没有变化。</summary>
+        public void LightUp()
+        {
+            double lit = lamp.Target;
+            lamp.Snap(0);
+            lamp.To(lit);
+        }
+
+        /// <summary>按点亮的程度给玻璃、字、按钮上色。</summary>
+        void Paint(double lit)
+        {
+            double t = Math.Max(0, Math.Min(1, lit));
+            glass.Lit = t;
+            titleInk.Color = Ui.Mix(((SolidColorBrush)p.Text).Color, p.Ink, t);
+            lineInk.Color = Ui.Mix(((SolidColorBrush)p.Text2).Color, p.Ink, t);
+            timeInk.Color = Ui.Mix(((SolidColorBrush)p.Text2).Color, p.Ink2, t);
+            starInk.Color = Ui.Mix(((SolidColorBrush)p.Star).Color, p.Ink, t);
+            chip.Color = Ui.Mix(p.Chip, p.ChipOnLamp, t);
+        }
+
         Button ActionButton(string tip, UIElement glyph)
         {
             Border disk = new Border();
-            disk.Width = 24;
-            disk.Height = 24;
-            disk.CornerRadius = new CornerRadius(12);
-            disk.Background = p.Chip;
+            disk.Width = ButtonSize;
+            disk.Height = ButtonSize;
+            disk.CornerRadius = new CornerRadius(ButtonSize / 2);
+            disk.Background = chip;
             Border surface = new Border();
-            surface.CornerRadius = new CornerRadius(12);
+            surface.CornerRadius = new CornerRadius(ButtonSize / 2);
             surface.Child = glyph;
             disk.Child = surface;
             Button b = Ui.Bare(disk);
@@ -445,26 +485,29 @@ namespace SessionBoard
         {
             Row = row;
             Group g = row.Group;
-            if (g != shownGroup)
+            bool was = row.WasRunning(view.IsStale(now));
+            if (g != shownGroup || was != wasRunning)
             {
                 shownGroup = g;
-                FrameworkElement icon = Ui.Status(g, p, true);
+                wasRunning = was;
+                FrameworkElement icon = Ui.Status(g, was, p, true);
                 statusHost.Child = icon;
-                if (animate && !Spring.Instant)
+                if (icon != null && animate && !Spring.Instant)
                 {
                     icon.Opacity = 0;
                     Ui.FadeOpacity(icon, 1, 220);
                 }
+                double lit = g == Group.Waiting ? 1 : 0;
+                if (animate) lamp.To(lit);
+                else lamp.Snap(lit);
             }
             if (title.Text != row.Title) title.Text = row.Title;
-            star.Visibility = row.Starred ? Visibility.Visible : Visibility.Collapsed;
-            followGlyph.Stroke = row.Starred ? p.Star : p.Text;
-            followGlyph.Fill = row.Starred ? p.Star : null;
+            AutomationProperties.SetName(open, row.Title);
+            // 只看关注时每张卡片都是关注的，不用再标。
+            star.Visibility = row.Starred && !view.StarredOnly ? Visibility.Visible : Visibility.Collapsed;
+            followGlyph.Fill = row.Starred ? titleInk : null;
             follow.ToolTip = row.Starred ? "取消关注" : "关注";
-            Brush brush;
-            FontWeight weight;
-            string text = IslandView.LineOf(row, p, out brush, out weight);
-            line.Set(text, brush, weight, animate);
+            line.Set(IslandView.LineOf(row, was), animate);
             string ago = g == Group.Running ? "" : TimeText.Short(row.LastActivityAt, now);
             if (time.Text != ago) time.Text = ago;
             // 只有装了新版插件、这一轮正在跑的会话才能从这里停止。
@@ -472,6 +515,11 @@ namespace SessionBoard
             stop.IsEnabled = row.CanStop;
             stop.Opacity = row.Stopping ? 0.4 : 1;
             stop.ToolTip = row.Stopping ? "正在停止" : "停止这一轮";
+            // 字让到第一个按钮左边为止：按钮的数量变了，让的位置跟着变。
+            double room = Width - Left - Right - IconWidth - IconGap;
+            double buttons = (stop.Visibility == Visibility.Visible ? 3 : 2) * (ButtonSize + ButtonGap);
+            yield.EndPoint = new Point(room - buttons, 0);
+            yield.StartPoint = new Point(room - buttons - Fade, 0);
             open.ToolTip = row.Project;
             // 菜单在打开时才填；开着的时候数据变了，跟着换。
             if (open.ContextMenu.IsOpen) FillMenu();
@@ -658,13 +706,30 @@ namespace SessionBoard
                 }
                 if (c.Fresh)
                 {
-                    // 新卡片从目标位置上方一点淡入。
                     c.Fresh = false;
-                    c.Y.Snap(animate ? ty - 10 : ty);
-                    c.Scale.Snap(animate ? ts * 0.97 : ts);
-                    c.Face.Snap(tf);
                     c.Lift.Snap(lift);
-                    c.Show.Snap(animate ? 0 : show);
+                    if (animate && !spread && n > 1)
+                    {
+                        // 叠着时和从后面翻上来的一样：从最底下那层的位置长出来，字和陶土色再亮起来。
+                        c.Y.Snap(h0 + Layers * peek - h);
+                        c.Scale.Snap(1 - Shrink * Layers);
+                        c.Face.Snap(0);
+                        c.Show.Snap(show);
+                        c.LightUp();
+                    }
+                    else
+                    {
+                        // 新卡片从目标位置上方一点淡入。
+                        c.Y.Snap(animate ? ty - 10 : ty);
+                        c.Scale.Snap(animate ? ts * 0.97 : ts);
+                        c.Face.Snap(tf);
+                        c.Show.Snap(animate ? 0 : show);
+                    }
+                }
+                else if (!spread && show > 0 && c.Show.Value < 1)
+                {
+                    // 叠着时露出来的卡片不淡入：前面的卡片会裁掉后面的，自己却还是透明的，那一块就只剩没上色的模糊层。
+                    c.Show.Snap(1);
                 }
                 if (animate)
                 {
@@ -735,7 +800,8 @@ namespace SessionBoard
         protected override Size ArrangeOverride(Size size)
         {
             double w = size.Width;
-            List<SessionCard> order = new List<SessionCard>(active);
+            // 展开时还在淡入的排到其他卡片后面，别的卡片让开后露出来；放在前面会把别的卡片裁空，自己又还没显出来。
+            List<SessionCard> order = active.OrderBy(c => spread && c.Show.Value < 1 ? 1 : 0).ToList();
             foreach (UIElement e in InternalChildren)
             {
                 SessionCard c = e as SessionCard;
@@ -806,9 +872,10 @@ namespace SessionBoard
 
     /// <summary>
     /// 浮窗内容：上面是一条工具条（玻璃胶囊），下面是会话卡片。
-    /// 平时只有工具条，铃铛上的角标是要你处理的会话数；点铃铛，卡片叠成一摞出现在工具条下面，铃铛变成收起箭头；
+    /// 平时只有工具条，铃铛上的角标说明最要紧的那种状态有几个会话；点铃铛，卡片叠成一摞出现在工具条下面，铃铛变成收起箭头；
     /// 点这摞卡片展开成列表。吸在屏幕顶边或左右边上时，工具条平时缩成边上的一小块，指针移上去再展开；
-    /// 吸在左右边上时小块是竖的，状态图标和待处理数上下排，展开的工具条和卡片靠那条边。
+    /// 有会话在等你时，这一小块整个点亮成陶土色。
+    /// 吸在左右边上时小块是竖的，状态图标和数字上下排，展开的工具条和卡片靠那条边。
     /// 动画都只动发生变化的那部分：卡片区、单张卡片、卡片里的一行字、铃铛、胶囊本身。
     /// </summary>
     sealed class IslandView : Grid
@@ -848,9 +915,12 @@ namespace SessionBoard
         /// <summary>铃铛在角标周围让出的一圈空。</summary>
         const double BellBadgeGap = 1.5;
         const double ToolbarEnd = 6;
-        /// <summary>小块里状态图标和待处理数之间的空：横排（吸顶边）和竖排（吸左右边）。</summary>
+        /// <summary>小块里状态图标和数字之间的空：横排（吸顶边）和竖排（吸左右边）。</summary>
         const double CompactGapTop = 6;
         const double CompactGapSide = 4;
+        /// <summary>小块点亮时，数字直接写在陶土色上，不用角标：字号和行高。</summary>
+        const double LitNumberSize = 12;
+        const double LitNumberHeight = 14;
 
         const string BellPath = "M18 8.5a6 6 0 0 0-12 0c0 6.5-2.5 8.5-2.5 8.5h17s-2.5-2-2.5-8.5";
         const string BellClapper = "M13.7 20.5a2 2 0 0 1-3.4 0";
@@ -870,9 +940,14 @@ namespace SessionBoard
         readonly Grid compactLayer;
         readonly Grid fullLayer;
         readonly StackPanel compactRow;
+        readonly StackPanel litRow;
         readonly StackPanel fullRow;
         readonly Spring fullWidth;
         readonly Indicator compactIndicator;
+        readonly Indicator litIndicator;
+        readonly TextBlock litNumber;
+        /// <summary>小块点亮的程度：有会话在等你时是 1。</summary>
+        readonly Spring lamp;
         readonly Indicator fullIndicator;
         readonly FrameworkElement statusArea;
         readonly TextSwap statusLabel;
@@ -983,9 +1058,9 @@ namespace SessionBoard
             status.Orientation = Orientation.Horizontal;
             status.VerticalAlignment = VerticalAlignment.Center;
             status.Background = Brushes.Transparent;
-            fullIndicator = new Indicator(p, 15);
+            fullIndicator = CalmIndicator();
             status.Children.Add(fullIndicator);
-            statusLabel = new TextSwap(12.5);
+            statusLabel = new TextSwap(12, 16, p.Text2);
             statusLabel.VerticalAlignment = VerticalAlignment.Center;
             statusLabel.Margin = new Thickness(6, 0, 8, 0);
             status.Children.Add(statusLabel);
@@ -1006,7 +1081,7 @@ namespace SessionBoard
             fullButton.Click += delegate { host.ShowFull(); };
             full.Children.Add(fullButton);
 
-            // 只看关注时按钮底下是一颗水滴状的小玻璃（Tone UI 的 pill-active）。
+            // 只看关注时按钮底下是一颗水滴状的小玻璃。
             starPressed = new Glass(glass.Pill, ToolHeight / 2);
             starGlyph = Ui.Line(Ui.StarTool, p.Text2, 1.3);
             Button starButton = ToolButton("只看关注", Ui.Glyph(16, 16, starGlyph), starPressed);
@@ -1032,7 +1107,7 @@ namespace SessionBoard
             chevron.RenderTransform = chevronScale;
             chevron.RenderTransformOrigin = new Point(0.5, 0.5);
             bellGlyphs.Children.Add(chevron);
-            bellBadge = new Badge(p, BellBadgeSize);
+            bellBadge = new Badge(BellBadgeSize);
             // 角标比按钮里剩下的地方宽，放在 Canvas 上按原本的宽度画，不被按钮的格子挤窄、裁掉。
             bellBadgeHost = new Border();
             bellBadgeHost.Child = bellBadge;
@@ -1074,21 +1149,33 @@ namespace SessionBoard
             compactLayer.HorizontalAlignment = HorizontalAlignment.Center;
             compactLayer.VerticalAlignment = VerticalAlignment.Center;
             compactLayer.IsHitTestVisible = false;
-            compactRow = new StackPanel();
-            compactRow.UseLayoutRounding = true;
-            compactRow.Margin = new Thickness(0, DockHide, 0, 0);
-            compactRow.Orientation = Orientation.Horizontal;
-            compactRow.HorizontalAlignment = HorizontalAlignment.Center;
-            compactRow.VerticalAlignment = VerticalAlignment.Center;
-            compactIndicator = new Indicator(p, 14);
+            // 小块有两副样子叠在一起：平时是状态图标加角标；有会话在等你时，深色的图标和数字压在陶土色上。
+            compactRow = CompactRow();
+            compactIndicator = CalmIndicator();
             compactRow.Children.Add(compactIndicator);
-            compactBadge = new Badge(p, 14);
+            compactBadge = new Badge(14);
             // 竖排时不跟着状态图标拉宽，一位数还是圆的。
             compactBadge.HorizontalAlignment = HorizontalAlignment.Center;
-            compactBadge.Margin = new Thickness(CompactGapTop, 0, 0, 0);
             compactRow.Children.Add(compactBadge);
             compactLayer.Children.Add(compactRow);
+            Brush ink = Theme.Solid(p.Ink);
+            litRow = CompactRow();
+            litIndicator = new Indicator(ink, ink, p.SpinOnLamp, p.SpinTrackOnLamp);
+            litRow.Children.Add(litIndicator);
+            litNumber = Ui.Numeric("", LitNumberSize, ink);
+            litNumber.FontWeight = FontWeights.Bold;
+            litNumber.HorizontalAlignment = HorizontalAlignment.Center;
+            Ui.LineHeight(litNumber, LitNumberHeight);
+            litRow.Children.Add(litNumber);
+            compactLayer.Children.Add(litRow);
             layers.Children.Add(compactLayer);
+            lamp = new Spring(0, 0.34, 1.0, 0.004, v =>
+            {
+                double t = Math.Max(0, Math.Min(1, v));
+                compactRow.Opacity = 1 - t;
+                litRow.Opacity = t;
+                if (awake != null) ApplyAwake(awake.Value);
+            });
 
             capsule.ContextMenu = Ui.Menu(p);
             FillMenu(capsule.ContextMenu);
@@ -1209,9 +1296,14 @@ namespace SessionBoard
             return edge == DockEdge.Left || edge == DockEdge.Right;
         }
 
-        bool StarredOnly
+        public bool StarredOnly
         {
             get { return host.Settings.IslandStarred; }
+        }
+
+        public bool IsStale(long now)
+        {
+            return host.Store.IsStale(now);
         }
 
         bool Animating
@@ -1313,6 +1405,8 @@ namespace SessionBoard
             // 竖的小块比放它的格子高，往下伸出去，格子的高度（下面卡片的位置）不变。
             capsule.Margin = new Thickness(shape.Left, 0, 0, shape.Full.Height - shape.Height);
             capsule.Radius = CompactRadius + (FullRadius - CompactRadius) * t;
+            // 点亮的是收起的小块；展开成工具条时陶土色退回到铃铛的角标上。
+            capsule.Lit = lamp.Value * (1 - t);
             fullLayer.Width = shape.Full.Width;
             fullLayer.Height = shape.Full.Height;
             compactLayer.Width = shape.Compact.Width;
@@ -1389,21 +1483,26 @@ namespace SessionBoard
             }
         }
 
-        /// <summary>小块里的状态图标和待处理数：吸顶边时横排、在下面露出来的那截里；吸左右边时竖排、在屏幕里的那截里。</summary>
+        /// <summary>小块里的状态图标和数字：吸顶边时横排、在下面露出来的那截里；吸左右边时竖排、在屏幕里的那截里。</summary>
         void LayoutCompact()
         {
             bool side = IsSide(dock);
-            compactRow.Orientation = side ? Orientation.Vertical : Orientation.Horizontal;
-            compactBadge.Margin = side ? new Thickness(0, CompactGapSide, 0, 0) : new Thickness(CompactGapTop, 0, 0, 0);
-            compactRow.Margin = dock == DockEdge.Left ? new Thickness(DockHide, 0, 0, 0)
-                : dock == DockEdge.Right ? new Thickness(0, 0, DockHide, 0)
-                : new Thickness(0, DockHide, 0, 0);
+            Thickness gap = side ? new Thickness(0, CompactGapSide, 0, 0) : new Thickness(CompactGapTop, 0, 0, 0);
+            compactBadge.Margin = gap;
+            litNumber.Margin = gap;
+            foreach (StackPanel row in new[] { compactRow, litRow })
+            {
+                row.Orientation = side ? Orientation.Vertical : Orientation.Horizontal;
+                row.Margin = dock == DockEdge.Left ? new Thickness(DockHide, 0, 0, 0)
+                    : dock == DockEdge.Right ? new Thickness(0, 0, DockHide, 0)
+                    : new Thickness(0, DockHide, 0, 0);
+            }
         }
 
-        /// <summary>按待处理数算出两种小块的大小，变了就重新摆胶囊。</summary>
+        /// <summary>按角标（点亮时是数字）的宽度算出两种小块的大小，变了就重新摆胶囊。</summary>
         void FitCompact()
         {
-            double icon = compactIndicator.Width;
+            const double icon = Indicator.Size;
             bool badge = compactBadge.Visibility == Visibility.Visible && compactBadge.Extent > 0;
             double b = badge ? compactBadge.Extent : 0;
             Size top = new Size(Math.Max(64, Math.Ceiling(icon + (badge ? CompactGapTop + b : 0)) + 30), CapsuleHeight);
@@ -1701,17 +1800,18 @@ namespace SessionBoard
             TrackTransitions(snap, now);
             bool stale = host.Store.IsStale(now);
 
-            // 卡片顺序和完整窗口的分组一致：在等你、出错、做完未读、正在跑的。要你处理的排在前面。
+            // 卡片顺序和完整窗口一致：在等你、出错、做完未读、正在跑的。要你处理的排在前面。
+            // 角标只数最要紧的那一种：颜色说明是哪种状态，数字就是这种状态有几个。
             List<Row> rows = new List<Row>();
-            int attention = 0;
+            Group urgent = Group.Running;
+            int count = 0;
             foreach (List<Row> list in new[] { board.Waiting, board.Failed, board.Done, board.Running })
             {
-                foreach (Row r in list)
-                {
-                    if (host.Settings.IslandHidden.Contains(r.Id)) continue;
-                    rows.Add(r);
-                    if (r.Group != Group.Running) attention++;
-                }
+                List<Row> seen = list.Where(r => !host.Settings.IslandHidden.Contains(r.Id)).ToList();
+                rows.AddRange(seen);
+                if (count > 0 || seen.Count == 0 || seen[0].Group == Group.Running) continue;
+                urgent = seen[0].Group;
+                count = seen.Count;
             }
 
             bool animate = Animating;
@@ -1721,15 +1821,27 @@ namespace SessionBoard
                 : running > 0 ? Indicator.Kind.Running : Indicator.Kind.Idle;
             fullIndicator.Set(kind, animate);
             compactIndicator.Set(kind, animate);
+            litIndicator.Set(kind, animate);
             ShowStatus(snap, noData, running, now, animate);
-            if (bellBadge.Set(attention, animate))
+            if (count > 0)
+            {
+                Color fill = urgent == Group.Waiting ? ((SolidColorBrush)p.Clay).Color : urgent == Group.Failed ? p.Failed : p.Done;
+                Color ink = urgent == Group.Waiting ? p.Ink : p.BadgeInk;
+                bellBadge.Tone(fill, ink, animate);
+                compactBadge.Tone(fill, ink, animate);
+            }
+            if (bellBadge.Set(count, animate))
             {
                 FitBellBadge();
                 FitToolbar(animate);
             }
-            if (compactBadge.Set(attention, animate)) FitCompact();
-            starGlyph.Stroke = StarredOnly ? p.Star : p.Text2;
-            starGlyph.Fill = StarredOnly ? p.Star : null;
+            if (compactBadge.Set(count, animate)) FitCompact();
+            if (urgent == Group.Waiting) litNumber.Text = count > 99 ? "99+" : count.ToString();
+            double lit = urgent == Group.Waiting ? 1 : 0;
+            if (animate) lamp.To(lit);
+            else if (lamp.Target != lit || lamp.IsRunning) lamp.Snap(lit);
+            starGlyph.Stroke = StarredOnly ? p.Text : p.Text2;
+            starGlyph.Fill = StarredOnly ? p.Text : null;
             starPressed.Visibility = StarredOnly ? Visibility.Visible : Visibility.Hidden;
 
             // 提醒卡片跟着这个会话的最新状态走；又跑起来了或者不在列表里了就收回去。
@@ -1750,7 +1862,6 @@ namespace SessionBoard
         void ShowStatus(Snapshot snap, bool noData, int running, long now, bool animate)
         {
             string text = "";
-            Brush brush = p.Text2;
             string tip;
             if (noData)
             {
@@ -1758,7 +1869,7 @@ namespace SessionBoard
                 tip = snap.StaleReason(now);
             }
             else tip = running > 0 ? running + " 个会话正在运行" : "没有会话在运行";
-            statusLabel.Set(text, brush, FontWeights.Normal, animate);
+            statusLabel.Set(text, animate);
             statusLabel.Margin = text.Length > 0 ? new Thickness(6, 0, 8, 0) : new Thickness(0, 0, 6, 0);
             if (!Equals(statusArea.ToolTip, tip)) statusArea.ToolTip = tip;
             // 字没变，宽度也不变；量宽度要排一遍工具条，只在字变了（或还没量过）时做。
@@ -1771,7 +1882,7 @@ namespace SessionBoard
         void FitToolbar(bool animate)
         {
             // 新的一行要量出宽度：TextSwap 里旧的一行在换完之前还占着位置，这里按新字单独量。
-            TextBlock probe = Ui.Text(measuredStatus ?? "", 12.5, p.Text2, FontWeights.Normal);
+            TextBlock probe = Ui.Text(measuredStatus ?? "", 12, p.Text2, FontWeights.Normal);
             probe.FontFamily = Ui.Font;
             TextOptions.SetTextFormattingMode(probe, TextFormattingMode.Display);
             probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -1823,8 +1934,8 @@ namespace SessionBoard
             bool noData = !snap.Exists || stale;
             if (noData)
             {
-                // 数据停了：不管有没有卡片，都说明为什么（卡片是停之前的样子）。
-                string text = snap.StaleReason(now);
+                // 数据停了：不管有没有卡片，都说明为什么（卡片是停之前的样子）。停在什么时候写在工具条上。
+                string text = snap.StaleCause(now);
                 key = "stale|" + text;
                 if (key != footerKey) tray.SetFooter(QuietCard(text, true), false);
             }
@@ -1972,32 +2083,33 @@ namespace SessionBoard
 
         // ───────────────────────── 小部件 ─────────────────────────
 
-        /// <summary>卡片第二行：在等你、出错时写状态；运行中写正在做什么；完成了写回复的第一行。</summary>
-        public static string LineOf(Row row, Palette p, out Brush brush, out FontWeight weight)
+        /// <summary>卡片第二行：这个会话现在说的话；没有内容时写它的状态。</summary>
+        public static string LineOf(Row row, bool wasRunning)
         {
-            brush = p.Text2;
-            weight = FontWeights.Normal;
+            string says = row.Says;
+            if (says.Length > 0) return says;
             switch (row.Group)
             {
-                case Group.Waiting:
-                    brush = Theme.Solid(p.WaitingText);
-                    weight = FontWeights.Medium;
-                    return "等你回复";
-                case Group.Failed:
-                    brush = Theme.Solid(p.FailedText);
-                    weight = FontWeights.Medium;
-                    return "出错了";
-                case Group.Done:
-                    if (row.Answer.Length > 0) return row.Answer;
-                    brush = Theme.Solid(p.DoneText);
-                    weight = FontWeights.Medium;
-                    return "已完成";
-                case Group.Running:
-                    if (row.Stopping) return "正在停止…";
-                    return row.Activity.Length > 0 ? row.Activity : "运行中";
-                default:
-                    return row.Answer.Length > 0 ? row.Answer : "已停下";
+                case Group.Waiting: return "等你回复";
+                case Group.Failed: return "出错了";
+                case Group.Done: return "已完成";
+                case Group.Running: return wasRunning ? "停更前在运行" : "运行中";
+                default: return "已停下";
             }
+        }
+
+        Indicator CalmIndicator()
+        {
+            return new Indicator(p.Clay, p.Text2, p.Spin, p.SpinTrack);
+        }
+
+        static StackPanel CompactRow()
+        {
+            StackPanel row = new StackPanel();
+            row.UseLayoutRounding = true;
+            row.HorizontalAlignment = HorizontalAlignment.Center;
+            row.VerticalAlignment = VerticalAlignment.Center;
+            return row;
         }
 
         public GlassLook Glass
@@ -2016,7 +2128,8 @@ namespace SessionBoard
             b.ToolTip = tip;
             b.HorizontalAlignment = HorizontalAlignment.Left;
             b.VerticalAlignment = VerticalAlignment.Top;
-            b.Margin = new Thickness(-6, -6, 0, 0);
+            // 压在卡片左上圆角的弧线上。
+            b.Margin = new Thickness(-3, -4, 0, 0);
             b.Opacity = 0;
             return b;
         }
@@ -2042,18 +2155,19 @@ namespace SessionBoard
         UIElement QuietCard(string text, bool stale)
         {
             Glass card = new Glass(glass.Floating, SessionCard.Radius);
-            card.Content.Padding = new Thickness(12, 10, 12, 10);
+            card.Content.Padding = new Thickness(SessionCard.Left, 13, SessionCard.Right, 14);
             Grid row = new Grid();
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            FrameworkElement icon = stale ? Ui.StaleClock(Theme.Solid(p.Waiting)) : Ui.Status(Group.Done, p, true);
+            FrameworkElement icon = stale ? Ui.StaleClock(p.Text2) : Ui.Check(p.Text2);
             icon.VerticalAlignment = VerticalAlignment.Top;
-            icon.Margin = new Thickness(0, 2, 0, 0);
+            icon.Margin = new Thickness(0, 1, 0, 0);
             row.Children.Add(icon);
             // 过期原因可能很长（带着读失败的报错），换行显示。
-            TextBlock label = Ui.Text(text, stale ? 12.5 : 13, p.Text, stale ? FontWeights.Normal : FontWeights.SemiBold);
+            TextBlock label = Ui.Text(text, 13, p.Text, FontWeights.Normal);
             label.TextWrapping = TextWrapping.Wrap;
             label.TextTrimming = TextTrimming.None;
+            Ui.LineHeight(label, 18);
             label.Margin = new Thickness(10, 0, 0, 0);
             Grid.SetColumn(label, 1);
             row.Children.Add(label);

@@ -1,8 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.Text;
+using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
@@ -14,26 +15,21 @@ using System.Windows.Threading;
 namespace SessionBoard
 {
     /// <summary>
-    /// 完整窗口的内容：标题栏、分组列表、空状态。离屏渲染时不挂在窗口上。
-    /// 每组会话放在一个浅灰的托盘里，托盘上面一行组名和数量，下面每个会话一张白卡片。
-    /// 照 Tone UI 的规矩，玻璃只用在浮在内容上面的东西上：列表一直延伸到标题栏底下，
-    /// 列表停在最上面时标题栏和窗口底色连成一片；往下滚后标题栏变成一条玻璃，透出底下模糊过的卡片。
+    /// 完整窗口的内容：标题栏、会话列表、空状态。离屏渲染时不挂在窗口上。
+    /// 玻璃只用在浮在内容上面的东西上：列表一直延伸到标题栏底下，停在最上面时标题栏和窗口底色连成一片；
+    /// 往下滚后标题栏变成一条玻璃，透出底下模糊过的行。
+    /// 标题栏里的火花对齐列表的图标列，切换的水滴左边对齐列表的文字列。
     /// </summary>
     sealed class FullView : Grid
     {
-        const double LaneRadius = 14;
-        const double LanePad = 4;
-        const double RowRadius = 10;
-        const double RowGap = 4;
-        const double LaneGap = 8;
         const double HeaderHeight = 46;
-        const double SegHeight = 30;
+        const double SegHeight = 26;
 
         readonly IBoardHost host;
         readonly Window window;
         readonly Palette p;
         readonly GlassLook glass;
-        readonly StackPanel list;
+        readonly BoardList list;
         readonly ScrollViewer scroller;
         readonly Border pane;
         readonly Border unseen;
@@ -41,6 +37,7 @@ namespace SessionBoard
         readonly VisualBrush barContent;
         readonly double barReach;
         readonly Grid emptyHost;
+        string emptyTitle;
         bool barShown;
 
         Glass segThumb;
@@ -53,7 +50,6 @@ namespace SessionBoard
         Border pinFill;
         Grid pinGlyphHost;
         bool thumbPlaced;
-        string signature;
 
         public FullView(IBoardHost host, Window window, Palette palette)
         {
@@ -76,9 +72,9 @@ namespace SessionBoard
             scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
             scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             scroller.Focusable = false;
-            list = new StackPanel();
+            list = new BoardList(host, p, Refresh);
             pane = new Border();
-            pane.Padding = new Thickness(10, HeaderHeight + 2, 10, 12);
+            pane.Padding = new Thickness(0, HeaderHeight + 2, 0, 10);
             pane.Child = list;
             unseen = new Border();
             unseen.Child = pane;
@@ -163,8 +159,8 @@ namespace SessionBoard
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            FrameworkElement spark = Ui.Spark(p.Clay, 15, 2.6);
-            spark.Margin = new Thickness(14, 0, 10, 0);
+            FrameworkElement spark = Ui.Spark(p.Clay, BoardRow.IconSize);
+            spark.Margin = new Thickness(BoardRow.IconX, 0, BoardRow.TextX - BoardRow.IconX - BoardRow.IconSize, 0);
             header.Children.Add(spark);
 
             UIElement seg = BuildSegmented();
@@ -185,7 +181,7 @@ namespace SessionBoard
             tools.Children.Add(floater);
 
             pinFill = new Border();
-            pinFill.CornerRadius = new CornerRadius(8);
+            pinFill.CornerRadius = new CornerRadius(14);
             pinFill.Background = Theme.Solid(p.ToolPress);
             pinGlyphHost = new Grid();
             Button pin = ToolButton("置顶", pinGlyphHost, pinFill);
@@ -213,7 +209,7 @@ namespace SessionBoard
             Border surface = new Border();
             surface.Width = 28;
             surface.Height = 28;
-            surface.CornerRadius = new CornerRadius(8);
+            surface.CornerRadius = new CornerRadius(14);
             Grid inner = new Grid();
             if (pressedFill != null) inner.Children.Add(pressedFill);
             inner.Children.Add(glyph);
@@ -271,25 +267,19 @@ namespace SessionBoard
             return b;
         }
 
-        /// <summary>胶囊形的切换：浅灰的槽里一颗水滴状的小玻璃（Tone UI 的 pill-active）滑到选中的那一项下面。</summary>
+        /// <summary>切换看全部还是只看关注：一颗水滴状的小玻璃滑到选中的那一项下面。</summary>
         UIElement BuildSegmented()
         {
-            Border track = new Border();
-            track.Height = SegHeight;
-            track.CornerRadius = new CornerRadius(SegHeight / 2);
-            track.Background = p.SegTrack;
-            track.Padding = new Thickness(3);
+            Grid track = new Grid();
             track.VerticalAlignment = VerticalAlignment.Center;
-
-            Grid inner = new Grid();
-            segThumb = new Glass(glass.Pill, (SegHeight - 6) / 2);
+            segThumb = new Glass(glass.Pill, SegHeight / 2);
             segThumb.HorizontalAlignment = HorizontalAlignment.Left;
             TranslateTransform shift = new TranslateTransform();
             segThumb.RenderTransform = shift;
             // 水滴横向滑过去时略微冲过头再回来（阻尼 0.72，约 4%）；宽度不回弹，回弹的宽度看起来像被拉伸。
             segX = new Spring(0, 0.32, 0.72, 0.05, v => shift.X = v);
             segW = new Spring(50, 0.32, 1.0, 0.05, v => segThumb.Width = v);
-            inner.Children.Add(segThumb);
+            track.Children.Add(segThumb);
 
             StackPanel row = new StackPanel();
             row.Orientation = Orientation.Horizontal;
@@ -300,8 +290,7 @@ namespace SessionBoard
             segStar.Click += delegate { SetView("starred"); };
             row.Children.Add(segAll);
             row.Children.Add(segStar);
-            inner.Children.Add(row);
-            track.Child = inner;
+            track.Children.Add(row);
 
             StyleSegments();
             // 第一次排好版、按钮有了宽度时把滑块放到位（离屏渲染没有 Loaded，所以看大小）；之后只由切换视图来移动。
@@ -311,15 +300,15 @@ namespace SessionBoard
 
         Button SegButton(string label, out TextBlock text)
         {
-            text = Ui.Text(label, 12.5, p.Text2, FontWeights.Normal);
+            text = Ui.Text(label, 13, p.Text2, FontWeights.Normal);
             text.HorizontalAlignment = HorizontalAlignment.Center;
             Border surface = new Border();
-            surface.Height = 24;
-            surface.MinWidth = 50;
+            surface.Height = SegHeight;
             surface.Padding = new Thickness(12, 0, 12, 0);
             surface.Background = Brushes.Transparent;
             surface.Child = text;
             Button b = Ui.Bare(surface);
+            AutomationProperties.SetName(b, label);
             Ui.Pressable(b);
             WindowChrome.SetIsHitTestVisibleInChrome(b, true);
             return b;
@@ -373,92 +362,34 @@ namespace SessionBoard
             Snapshot snap = host.Store.Snapshot;
             bool starred = StarredView;
             BoardView view = BoardView.Build(snap, starred, now);
-            bool stale = host.Store.IsStale(now);
-            string next = Signature(snap, view, starred, stale, now);
-            if (next == signature) return;
-            signature = next;
-            Rebuild(snap, view, starred, stale, now);
+            bool some = snap.Exists && snap.Rows.Count > 0;
+            string stale = some && host.Store.IsStale(now) ? snap.StaleReason(now) : null;
+            list.Show(view, starred, stale, now, window != null && window.IsVisible);
+            if (!some) ShowEmpty("还没有会话数据", "打开任意一个 Claude 桌面会话\n这里就会列出所有项目的会话");
+            else if (view.Visible > 0) ShowEmpty(null, null);
+            else if (starred) ShowEmpty("还没有关注的会话", "在「全部」里点会话右端的星标");
+            else ShowEmpty("24 小时内没有会话活动", null);
         }
 
-        string Signature(Snapshot snap, BoardView view, bool starred, bool stale, long now)
+        /// <summary>没有会话可列时，窗口中间写清楚原因；title 为 null 时收起。</summary>
+        void ShowEmpty(string title, string body)
         {
-            StringBuilder sb = new StringBuilder();
-            sb.Append(snap.Exists).Append('|').Append(snap.Rows.Count).Append('|').Append(starred).Append('|');
-            sb.Append(stale ? snap.StaleReason(now) : "fresh").Append('\n');
-            foreach (List<Row> rows in new[] { view.Waiting, view.Failed, view.Done, view.Running, view.Stopped })
-            {
-                foreach (Row r in rows)
-                {
-                    sb.Append(r.Id).Append('|').Append((int)r.Group).Append('|').Append(r.Title).Append('|')
-                      .Append(r.Project).Append('|').Append(r.Starred).Append(host.Settings.IslandHidden.Contains(r.Id)).Append('|').Append(TimeText.Ago(r.LastActivityAt, now)).Append('\n');
-                }
-                sb.Append("--\n");
-            }
-            return sb.ToString();
-        }
-
-        void Rebuild(Snapshot snap, BoardView view, bool starred, bool stale, long now)
-        {
-            list.Children.Clear();
+            if (title == emptyTitle) return;
+            emptyTitle = title;
             emptyHost.Children.Clear();
-            emptyHost.Visibility = Visibility.Collapsed;
+            emptyHost.Visibility = title != null ? Visibility.Visible : Visibility.Collapsed;
+            if (title == null) return;
 
-            if (!snap.Exists || snap.Rows.Count == 0)
-            {
-                ShowEmpty(true, "还没有会话数据", "打开任意一个 Claude 桌面会话，这里就会列出所有项目的会话");
-                return;
-            }
-
-            if (stale) list.Children.Add(StaleBanner(snap.StaleReason(now)));
-
-            AddLane("等你处理", view.Waiting, Group.Waiting, now);
-            AddLane("出错", view.Failed, Group.Failed, now);
-            AddLane("完成未读", view.Done, Group.Done, now);
-            AddLane("运行中", view.Running, Group.Running, now);
-            if (view.Stopped.Count > 0) list.Children.Add(StoppedLane(view.Stopped, starred, now));
-
-            if (view.Visible == 0)
-            {
-                if (starred) ShowEmpty(false, "还没有关注的会话", "在「全部」里点会话右端的星标");
-                else ShowEmpty(false, "24 小时内没有会话活动", null);
-            }
-
-            if (list.Children.Count > 0)
-            {
-                FrameworkElement last = (FrameworkElement)list.Children[list.Children.Count - 1];
-                last.Margin = new Thickness(0);
-            }
-        }
-
-        void ShowEmpty(bool withFigure, string title, string body)
-        {
             StackPanel panel = new StackPanel();
             panel.HorizontalAlignment = HorizontalAlignment.Center;
             panel.VerticalAlignment = VerticalAlignment.Center;
-            panel.Margin = new Thickness(14, 0, 14, 60);
-
-            if (withFigure)
-            {
-                // 一个托盘里放一张卡片，卡片上是火花：和列表用的是同一套形状。
-                Border tray = new Border();
-                tray.Width = 56;
-                tray.Height = 56;
-                tray.CornerRadius = new CornerRadius(16);
-                tray.Background = p.Lane;
-                tray.HorizontalAlignment = HorizontalAlignment.Center;
-                tray.Margin = new Thickness(0, 0, 0, 18);
-                Sheet card = new Sheet(11, p.Card, p.CardRing, CardShadow(), 1);
-                card.Width = 40;
-                card.Height = 40;
-                card.Content.Child = Ui.Spark(p.Clay, 17, 2.4);
-                tray.Child = card;
-                panel.Children.Add(tray);
-            }
-
-            TextBlock heading = Ui.Text(title, 15, p.Text, FontWeights.SemiBold);
+            panel.Margin = new Thickness(20, 0, 20, HeaderHeight);
+            FrameworkElement spark = Ui.Spark(p.Clay, 33);
+            spark.Margin = new Thickness(0, 0, 0, 16);
+            panel.Children.Add(spark);
+            TextBlock heading = Ui.Text(title, 14, p.Text, FontWeights.Bold);
             heading.HorizontalAlignment = HorizontalAlignment.Center;
             panel.Children.Add(heading);
-
             if (body != null)
             {
                 TextBlock text = Ui.Text(body, 13, p.Text2, FontWeights.Normal);
@@ -466,302 +397,556 @@ namespace SessionBoard
                 text.TextTrimming = TextTrimming.None;
                 text.TextAlignment = TextAlignment.Center;
                 text.MaxWidth = 240;
-                text.LineHeight = 20;
+                Ui.LineHeight(text, 20);
                 text.Margin = new Thickness(0, 6, 0, 0);
-                text.HorizontalAlignment = HorizontalAlignment.Center;
                 panel.Children.Add(text);
             }
-
             emptyHost.Children.Add(panel);
-            emptyHost.Visibility = Visibility.Visible;
         }
+    }
 
-        UIElement StaleBanner(string reason)
+    /// <summary>
+    /// 完整窗口的列表。在等你的会话排在最上面，底下垫着同一块陶土色；出错、做完、运行中的接着排，每个两行；
+    /// 停下的收在一个可以折叠的标题下面，每个一行。
+    /// 一行跟着它的会话一直在，数据变了只改变了的部分：前后有增减的滑过去补位，新来的淡入，离开的淡出。
+    /// 换了分组的会话当成离开再新来：旧的一行在原地淡出，新的在新位置淡入，不从别的行上面穿过去。
+    /// </summary>
+    sealed class BoardList : Panel
+    {
+        const double SectionGap = 8;
+        /// <summary>陶土色比上面垫着的行多出来的一圈。</summary>
+        const double LampPad = 4;
+        /// <summary>淡入多久；晚这么久开始，先让别的行让出位置（毫秒）。</summary>
+        const double EnterMs = 200;
+        const double EnterDelay = 90;
+        const double LeaveMs = 120;
+        /// <summary>展开停下的会话时逐行淡入：每行比上一行晚多少，第几行以后不再晚。</summary>
+        const double StaggerMs = 16;
+        const int StaggerRows = 12;
+
+        readonly IBoardHost host;
+        readonly Palette p;
+        readonly Action refresh;
+        readonly LampPlate lamp;
+        readonly Grid banner;
+        readonly TextBlock bannerText;
+        readonly Button stoppedHead;
+        readonly Slide stoppedHeadSlide;
+        readonly TextBlock stoppedLabel;
+        readonly TextBlock stoppedCount;
+        readonly Spring turn;
+        readonly Dictionary<string, BoardRow> rows = new Dictionary<string, BoardRow>();
+        readonly List<BoardRow> order = new List<BoardRow>();
+        readonly List<BoardRow> leaving = new List<BoardRow>();
+        /// <summary>下一次排版是数据变了引起的：位置变了的滑过去。窗口改大小、收起停下的会话时直接到位。</summary>
+        bool glide;
+
+        public BoardList(IBoardHost host, Palette palette, Action refresh)
         {
-            Border banner = new Border();
-            banner.CornerRadius = new CornerRadius(12);
-            banner.Background = p.WarnBg;
-            banner.BorderBrush = p.WarnRing;
-            banner.BorderThickness = new Thickness(1);
-            banner.Padding = new Thickness(12, 9, 12, 9);
-            banner.Margin = new Thickness(0, 0, 0, LaneGap);
-            Grid row = new Grid();
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            FrameworkElement clock = Ui.StaleClock(Theme.Solid(p.Waiting));
+            this.host = host;
+            p = palette;
+            this.refresh = refresh;
+
+            lamp = new LampPlate(p);
+            Children.Add(lamp);
+
+            banner = new Grid();
+            banner.Visibility = Visibility.Collapsed;
+            FrameworkElement clock = Ui.StaleClock(p.Text2);
+            clock.HorizontalAlignment = HorizontalAlignment.Left;
             clock.VerticalAlignment = VerticalAlignment.Top;
-            clock.Margin = new Thickness(0, 2, 0, 0);
-            row.Children.Add(clock);
-            TextBlock text = Ui.Text(reason, 12.5, p.Text2, FontWeights.Normal);
-            text.TextWrapping = TextWrapping.Wrap;
-            text.TextTrimming = TextTrimming.None;
-            text.LineHeight = 19;
-            text.Margin = new Thickness(10, 0, 0, 0);
-            SetColumn(text, 1);
-            row.Children.Add(text);
-            banner.Child = row;
-            return banner;
-        }
+            clock.Margin = new Thickness(BoardRow.IconX, 5, 0, 0);
+            banner.Children.Add(clock);
+            bannerText = Ui.Text("", 12, p.Text2, FontWeights.Normal);
+            bannerText.TextWrapping = TextWrapping.Wrap;
+            bannerText.TextTrimming = TextTrimming.None;
+            Ui.LineHeight(bannerText, 18);
+            bannerText.Margin = new Thickness(BoardRow.TextX, 4, BoardRow.End, 12);
+            banner.Children.Add(bannerText);
+            Children.Add(banner);
 
-        /// <summary>卡片底下很浅的一道投影。投影源往里收 1px，圆角边上不露出黑边。</summary>
-        DropShadowEffect CardShadow()
-        {
-            return Ui.Shadow(p.Shadow, p.CardShadowOpacity, 4, 2);
-        }
-
-        /// <summary>托盘：浅灰底，里面是标题行和一列卡片。</summary>
-        Border Lane(UIElement head, UIElement rows)
-        {
-            Border lane = new Border();
-            lane.CornerRadius = new CornerRadius(LaneRadius);
-            lane.Background = p.Lane;
-            lane.Padding = new Thickness(LanePad);
-            lane.Margin = new Thickness(0, 0, 0, LaneGap);
-            StackPanel stack = new StackPanel();
-            stack.Children.Add(head);
-            stack.Children.Add(rows);
-            lane.Child = stack;
-            return lane;
-        }
-
-        /// <summary>托盘上的组名和数量。</summary>
-        StackPanel LaneLabel(string label, int count)
-        {
-            StackPanel head = new StackPanel();
-            head.Orientation = Orientation.Horizontal;
-            head.VerticalAlignment = VerticalAlignment.Center;
-            head.Children.Add(Ui.Text(label, 12, p.Text2, FontWeights.SemiBold));
-            Border chip = new Border();
-            chip.MinWidth = 18;
-            chip.Height = 18;
-            chip.Padding = new Thickness(5, 0, 5, 0);
-            chip.CornerRadius = new CornerRadius(6);
-            chip.Background = p.Chip;
-            chip.Margin = new Thickness(6, 0, 0, 0);
-            chip.VerticalAlignment = VerticalAlignment.Center;
-            TextBlock n = Ui.Numeric(count.ToString(), 11, p.Text2);
-            n.FontWeight = FontWeights.SemiBold;
-            n.HorizontalAlignment = HorizontalAlignment.Center;
-            chip.Child = n;
-            head.Children.Add(chip);
-            return head;
-        }
-
-        void AddRow(StackPanel rows, UIElement row)
-        {
-            if (rows.Children.Count > 0) ((FrameworkElement)row).Margin = new Thickness(0, RowGap, 0, 0);
-            rows.Children.Add(row);
-        }
-
-        void AddLane(string label, List<Row> rows, Group group, long now)
-        {
-            if (rows.Count == 0) return;
-            StackPanel head = LaneLabel(label, rows.Count);
-            Border headRow = new Border();
-            headRow.Height = 30;
-            headRow.Padding = new Thickness(10, 0, 8, 0);
-            headRow.Child = head;
-            StackPanel stack = new StackPanel();
-            foreach (Row r in rows) AddRow(stack, MainRow(r, group, now));
-            list.Children.Add(Lane(headRow, stack));
-        }
-
-        /// <summary>一个会话一张卡片：状态、标题和项目，右端是时间，指针移上去换成关注按钮。</summary>
-        UIElement MainRow(Row row, Group group, long now)
-        {
-            Grid content = new Grid();
-            content.Margin = new Thickness(12, 0, 12, 0);
-            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
-            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            content.Children.Add(Ui.Status(group, p, false));
-
-            StackPanel texts = new StackPanel();
-            texts.VerticalAlignment = VerticalAlignment.Center;
-            SetColumn(texts, 2);
-            TrailPanel titleLine = new TrailPanel();
-            titleLine.Gap = 5;
-            titleLine.Children.Add(Ui.Text(row.Title, 13.5, p.Text, FontWeights.Medium));
-            if (row.Starred) titleLine.Children.Add(Ui.SmallStar(p.Star));
-            texts.Children.Add(titleLine);
-            string meta = group == Group.Waiting ? row.Project + " · " + TimeText.Waited(row.LastActivityAt, now) : row.Project;
-            TextBlock metaText = Ui.Text(meta, 12, p.Text3, FontWeights.Normal);
-            metaText.Margin = new Thickness(0, 1, 0, 0);
-            texts.Children.Add(metaText);
-            content.Children.Add(texts);
-
-            TextBlock time = group == Group.Failed || group == Group.Done
-                ? Ui.Numeric(TimeText.Ago(row.LastActivityAt, now), 12, p.Text3) : null;
-            Button star = StarButton(row);
-            content.Children.Add(RowEnd(time, star));
-            return RowCard(content, 54, row, time, star);
-        }
-
-        /// <summary>行的右端：平时是时间（有的话），指针移到行上时换成关注按钮。</summary>
-        static Grid RowEnd(TextBlock time, Button star)
-        {
-            Grid end = new Grid();
-            end.Margin = new Thickness(10, 0, 0, 0);
-            SetColumn(end, 3);
-            if (time != null)
-            {
-                time.HorizontalAlignment = HorizontalAlignment.Right;
-                time.VerticalAlignment = VerticalAlignment.Center;
-                end.Children.Add(time);
-            }
-            end.Children.Add(star);
-            return end;
-        }
-
-        /// <summary>关注按钮：没关注时是空心星，关注了是实心的关注色。</summary>
-        Button StarButton(Row row)
-        {
-            GlyphPart glyph = Ui.Line(Ui.StarTool, row.Starred ? p.Star : p.Text2, 1.3);
-            if (row.Starred) glyph.Fill = p.Star;
-            Border disk = new Border();
-            disk.Width = 24;
-            disk.Height = 24;
-            disk.CornerRadius = new CornerRadius(7);
-            disk.Background = Theme.Solid(p.ToolHover);
+            Grid head = new Grid();
+            head.Height = 32;
             Border surface = new Border();
-            surface.CornerRadius = new CornerRadius(7);
-            surface.Child = Ui.Glyph(16, 14, glyph);
-            disk.Child = surface;
-            Button b = Ui.Bare(disk);
-            b.HorizontalAlignment = HorizontalAlignment.Right;
-            b.VerticalAlignment = VerticalAlignment.Center;
-            b.ToolTip = row.Starred ? "取消关注" : "关注";
-            Ui.Hover(b, surface, p.ToolHover, p.ToolPress);
-            Ui.Pressable(b);
-            b.Click += delegate { host.ToggleStar(row); };
-            return b;
-        }
-
-        /// <summary>把一行内容放进一张卡片：白底、细描边、很浅的投影，悬停时整张卡片微微变深，可以点、可以右键。</summary>
-        Button RowCard(Grid content, double height, Row row, TextBlock time, Button star)
-        {
-            Sheet card = new Sheet(RowRadius, p.Card, p.CardRing, CardShadow(), 1);
-            card.Height = height;
-            Grid inner = new Grid();
-            Border surface = new Border();
-            surface.CornerRadius = new CornerRadius(RowRadius);
-            inner.Children.Add(surface);
-            inner.Children.Add(content);
-            card.Content.Child = inner;
-
-            Button b = Ui.Bare(card);
-            b.Click += (sender, e) =>
-            {
-                // 关注按钮也在这一行里；它冒泡过来的 Click 不代表点击了整行。
-                if (e.OriginalSource == b) host.OpenSession(row);
-            };
-            Ui.Hover(b, surface, p.RowHover, p.RowPress);
-            // 指针在行上时，右端的时间换成关注按钮。点了关注整个列表会重建，新的这一行建好时指针已经在上面，直接显示按钮。
-            star.Opacity = 0;
-            star.IsHitTestVisible = false;
-            Action<bool, double> showStar = (on, ms) =>
-            {
-                star.IsHitTestVisible = on;
-                Ui.FadeOpacity(star, on ? 1 : 0, ms);
-                if (time != null) Ui.FadeOpacity(time, on ? 0 : 1, ms);
-            };
-            b.MouseEnter += delegate { showStar(true, 140); };
-            b.MouseLeave += delegate { showStar(false, 180); };
-            b.Loaded += delegate { if (b.IsMouseOver) showStar(true, 0); };
-            ContextMenu menu = Ui.Menu(p);
-            menu.Items.Add(Ui.MenuEntry(row.Starred ? "取消关注" : "关注", delegate { host.ToggleStar(row); }));
-            menu.Items.Add(Ui.MenuEntry("打开会话", delegate { host.OpenSession(row); }));
-            if (host.Settings.IslandHidden.Contains(row.Id))
-            {
-                menu.Items.Add(Ui.MenuEntry("放回浮窗", delegate
-                {
-                    host.Settings.IslandHidden.Remove(row.Id);
-                    host.SaveSettings();
-                    Refresh();
-                }));
-            }
-            b.ContextMenu = menu;
-            return b;
-        }
-
-        /// <summary>已停下的会话：托盘标题可以点，收起时只剩标题一行。</summary>
-        UIElement StoppedLane(List<Row> rows, bool starred, long now)
-        {
-            FrameworkElement chevron = Ui.Glyph(24, 12, Ui.Line("M9 6l6 6-6 6", p.Text2, 2.6));
-            RotateTransform turn = new RotateTransform();
-            chevron.RenderTransform = turn;
+            surface.CornerRadius = new CornerRadius(BoardRow.Radius);
+            surface.Margin = new Thickness(BoardRow.Side, 0, BoardRow.Side, 0);
+            head.Children.Add(surface);
+            FrameworkElement chevron = Ui.Glyph(24, 13, Ui.Line("M9 6l6 6-6 6", p.Text2, 2.6));
+            chevron.HorizontalAlignment = HorizontalAlignment.Left;
+            chevron.Margin = new Thickness(BoardRow.IconX + (BoardRow.IconSize - 13) / 2, 0, 0, 0);
+            RotateTransform angle = new RotateTransform();
+            chevron.RenderTransform = angle;
             chevron.RenderTransformOrigin = new Point(0.5, 0.5);
-            bool open = host.Settings.IdleOpen;
-            Spring turnSpring = new Spring(open ? 90 : 0, 0.3, 1.0, 0.2, v => turn.Angle = v);
-
-            StackPanel label = LaneLabel(starred ? "已停下" : "已停下 · 24 小时内", rows.Count);
-            chevron.Margin = new Thickness(0, 0, 6, 0);
-            label.Children.Insert(0, chevron);
-
-            Border surface = new Border();
-            surface.Height = 30;
-            surface.CornerRadius = new CornerRadius(LaneRadius - LanePad);
-            surface.Padding = new Thickness(8, 0, 8, 0);
-            surface.Child = label;
-            Button toggle = Ui.Bare(surface);
-            Ui.Hover(toggle, surface, p.ToolHover, p.ToolPress);
-            Ui.Pressable(toggle);
-
-            StackPanel stack = new StackPanel();
-            foreach (Row r in rows) AddRow(stack, StoppedRow(r, now));
-            stack.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-
-            toggle.Click += delegate
-            {
-                bool next = !host.Settings.IdleOpen;
-                host.Settings.IdleOpen = next;
-                host.SaveSettings();
-                stack.Visibility = next ? Visibility.Visible : Visibility.Collapsed;
-                turnSpring.To(next ? 90 : 0);
-            };
-            return Lane(toggle, stack);
+            head.Children.Add(chevron);
+            StackPanel label = new StackPanel();
+            label.Orientation = Orientation.Horizontal;
+            label.Margin = new Thickness(BoardRow.TextX, 0, 0, 0);
+            stoppedLabel = Ui.Text("", 12, p.Text2, FontWeights.Normal);
+            label.Children.Add(stoppedLabel);
+            stoppedCount = Ui.Numeric("", 12, p.Text3);
+            stoppedCount.Margin = new Thickness(6, 0, 0, 0);
+            label.Children.Add(stoppedCount);
+            head.Children.Add(label);
+            stoppedHead = Ui.Bare(head);
+            stoppedHead.Visibility = Visibility.Collapsed;
+            stoppedHeadSlide = new Slide(stoppedHead);
+            Ui.Hover(stoppedHead, surface, p.RowHover, p.RowPress);
+            stoppedHead.Click += delegate { Toggle(); };
+            Children.Add(stoppedHead);
+            turn = new Spring(host.Settings.IdleOpen ? 90 : 0, 0.3, 1.0, 0.2, v => angle.Angle = v);
         }
 
-        /// <summary>已停下的一行更紧凑：标题和项目排在同一行。</summary>
-        UIElement StoppedRow(Row row, long now)
+        /// <summary>换上最新的数据。stale 是数据停更的原因，没停是 null。</summary>
+        public void Show(BoardView view, bool starred, string stale, long now, bool animate)
         {
-            Grid content = new Grid();
-            content.Margin = new Thickness(12, 0, 12, 0);
-            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
-            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            content.Children.Add(Ui.Status(Group.Stopped, p, false));
+            bannerText.Text = stale ?? "";
+            Reveal(banner, stale != null, EnterDelay, animate);
+            stoppedLabel.Text = starred ? "已停下" : "24 小时内停下";
+            AutomationProperties.SetName(stoppedHead, stoppedLabel.Text);
+            stoppedCount.Text = view.Stopped.Count.ToString();
+            Reveal(stoppedHead, view.Stopped.Count > 0, EnterDelay, animate);
 
-            TrailPanel line = new TrailPanel();
-            line.Gap = 8;
-            line.AlignBottom = true;
-            line.VerticalAlignment = VerticalAlignment.Center;
-            TextBlock title = Ui.Text(row.Title, 13, p.Text, FontWeights.Normal);
-            if (row.Starred)
+            List<BoardRow> before = order.ToList();
+            order.Clear();
+            foreach (List<Row> group in new[] { view.Waiting, view.Failed, view.Done, view.Running, view.Stopped })
             {
-                TrailPanel withStar = new TrailPanel();
-                withStar.Gap = 5;
-                withStar.Children.Add(title);
-                withStar.Children.Add(Ui.SmallStar(p.Star));
-                line.Children.Add(withStar);
+                string above = null;
+                foreach (Row row in group)
+                {
+                    BoardRow item;
+                    if (!rows.TryGetValue(row.Id, out item) || item.Group != row.Group)
+                    {
+                        item = new BoardRow(host, p, row.Group, refresh);
+                        rows[row.Id] = item;
+                        Children.Add(item.Root);
+                    }
+                    order.Add(item);
+                    above = item.Update(row, above, starred, now);
+                    Reveal(item.Root, row.Group != Group.Stopped || host.Settings.IdleOpen, EnterDelay, animate);
+                }
+            }
+            foreach (BoardRow gone in before.Except(order).ToList())
+            {
+                BoardRow item = gone;
+                if (rows[item.Row.Id] == item) rows.Remove(item.Row.Id);
+                item.Root.IsHitTestVisible = false;
+                leaving.Add(item);
+                Ui.FadeOpacity(item.Root, 0, animate && item.Slide.Placed ? LeaveMs : 0, 0, delegate
+                {
+                    leaving.Remove(item);
+                    Children.Remove(item.Root);
+                });
+            }
+            glide = animate;
+            InvalidateMeasure();
+            InvalidateArrange();
+        }
+
+        /// <summary>出现时晚 delay 毫秒开始淡入，收起时直接不见。</summary>
+        static void Reveal(UIElement e, bool on, double delay, bool animate)
+        {
+            if (on == (e.Visibility == Visibility.Visible)) return;
+            e.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            Ui.SetOpacity(e, on && animate ? 0 : 1);
+            if (on && animate) Ui.FadeOpacity(e, 1, EnterMs, delay, null);
+        }
+
+        /// <summary>展开或收起停下的会话。</summary>
+        void Toggle()
+        {
+            bool open = !host.Settings.IdleOpen;
+            host.Settings.IdleOpen = open;
+            host.SaveSettings();
+            turn.To(open ? 90 : 0);
+            int i = 0;
+            foreach (BoardRow item in order.Where(item => item.Group == Group.Stopped))
+            {
+                Reveal(item.Root, open, Math.Min(i++, StaggerRows) * StaggerMs, true);
+            }
+            InvalidateMeasure();
+        }
+
+        protected override Size MeasureOverride(Size available)
+        {
+            foreach (UIElement child in InternalChildren) child.Measure(new Size(available.Width, double.PositiveInfinity));
+            return new Size(available.Width, Place(available.Width, false));
+        }
+
+        protected override Size ArrangeOverride(Size size)
+        {
+            Place(size.Width, true);
+            glide = false;
+            return size;
+        }
+
+        /// <summary>从上往下排一遍，返回总高。arrange 为 false 时只算不摆。</summary>
+        double Place(double width, bool arrange)
+        {
+            double y = banner.DesiredSize.Height;
+            if (arrange) banner.Arrange(new Rect(0, 0, width, y));
+
+            int waiting = order.Count(item => item.Group == Group.Waiting);
+            double top = y;
+            if (waiting > 0) y += LampPad;
+            for (int i = 0; i < waiting; i++) y = Put(order[i], y, width, arrange);
+            if (waiting > 0) y += LampPad;
+            if (arrange) lamp.Cover(new Rect(BoardRow.Side, top, Math.Max(0, width - 2 * BoardRow.Side), y - top), glide);
+            if (waiting > 0) y += SectionGap;
+
+            for (int i = waiting; i < order.Count; i++)
+            {
+                // 停下的排在最后，第一个前面是它们的标题。
+                if (order[i].Group == Group.Stopped && (i == 0 || order[i - 1].Group != Group.Stopped))
+                {
+                    if (i > waiting) y += SectionGap;
+                    if (arrange) stoppedHeadSlide.MoveTo(new Rect(0, y, width, stoppedHead.DesiredSize.Height), glide);
+                    y += stoppedHead.DesiredSize.Height;
+                }
+                y = Put(order[i], y, width, arrange);
+            }
+            if (arrange)
+            {
+                foreach (BoardRow gone in leaving) gone.Slide.Stay(width);
+            }
+            return y;
+        }
+
+        double Put(BoardRow item, double y, double width, bool arrange)
+        {
+            // 收起来的高度是 0。
+            double height = item.Root.DesiredSize.Height;
+            if (arrange) item.Slide.MoveTo(new Rect(0, y, width, height), glide);
+            return y + height;
+        }
+    }
+
+    /// <summary>列表里的一样东西在纵向上的位置：数据变了换位置时，从现在看到的地方滑过去；刚出现的直接到位。</summary>
+    sealed class Slide
+    {
+        public const double Response = 0.34;
+
+        readonly UIElement element;
+        readonly Spring spring;
+        Rect place;
+
+        public Slide(UIElement element)
+        {
+            this.element = element;
+            TranslateTransform shift = new TranslateTransform();
+            element.RenderTransform = shift;
+            spring = new Spring(0, Response, 1.0, 0.1, v => shift.Y = v);
+        }
+
+        /// <summary>现在摆在列表里；还没摆过、收起来了是 false。</summary>
+        public bool Placed { get; private set; }
+
+        public void MoveTo(Rect next, bool glide)
+        {
+            if (next.Y != place.Y)
+            {
+                double from = glide && Placed ? spring.Value + place.Y - next.Y : 0;
+                spring.Snap(from);
+                spring.To(0);
+            }
+            place = next;
+            Placed = element.Visibility == Visibility.Visible;
+            element.Arrange(next);
+        }
+
+        /// <summary>留在原地，只跟着窗口改宽度。</summary>
+        public void Stay(double width)
+        {
+            element.Arrange(new Rect(0, place.Y, width, place.Height));
+        }
+    }
+
+    /// <summary>垫在“在等你”那几行底下的陶土色：位置和高度跟着那几行走，没人等你时淡出。</summary>
+    sealed class LampPlate : FrameworkElement
+    {
+        const double Radius = 14;
+
+        readonly Palette p;
+        readonly Slide slide;
+        readonly Spring extent;
+        Rect area;
+        double height;
+        bool shown;
+
+        public LampPlate(Palette palette)
+        {
+            p = palette;
+            IsHitTestVisible = false;
+            Opacity = 0;
+            slide = new Slide(this);
+            extent = new Spring(0, Slide.Response, 1.0, 0.1, v =>
+            {
+                height = v;
+                InvalidateVisual();
+            });
+        }
+
+        /// <summary>盖住这一块；高度是 0 时没有要盖的，留在原来的位置淡出。</summary>
+        public void Cover(Rect next, bool glide)
+        {
+            bool on = next.Height > 0;
+            if (on)
+            {
+                // 从没有到有时直接是该有的位置和高度，不从旧的样子变过来。
+                bool grow = glide && shown;
+                area = next;
+                if (grow) extent.To(next.Height);
+                else if (extent.Target != next.Height) extent.Snap(next.Height);
+                slide.MoveTo(next, grow);
             }
             else
             {
-                line.Children.Add(title);
+                Arrange(area);
             }
-            TextBlock project = Ui.Text(row.Project, 12, p.Text3, FontWeights.Normal);
-            project.MaxWidth = 120;
-            project.Margin = new Thickness(0, 0, 0, 1);
-            line.Children.Add(project);
-            SetColumn(line, 2);
-            content.Children.Add(line);
+            if (shown == on) return;
+            shown = on;
+            // 出现时和压在上面的行一样，等别的行让开再淡入。
+            Ui.FadeOpacity(this, on ? 1 : 0, !glide ? 0 : on ? 200 : 140, glide && on ? 60 : 0, null);
+        }
 
-            TextBlock time = Ui.Numeric(TimeText.Ago(row.LastActivityAt, now), 12, p.Text3);
-            Button star = StarButton(row);
-            content.Children.Add(RowEnd(time, star));
-            return RowCard(content, 38, row, time, star);
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (height <= 1 || ActualWidth <= 1) return;
+            dc.DrawRoundedRectangle(p.Lamp, null, new Rect(0, 0, ActualWidth, height), Radius, Radius);
+            dc.DrawRoundedRectangle(null, new Pen(p.LampRing, 1), new Rect(0.5, 0.5, ActualWidth - 1, height - 1), Radius - 0.5, Radius - 0.5);
+        }
+    }
+
+    /// <summary>
+    /// 完整窗口里的一行，画法由会话所在的分组定，换了分组就换一行。两行高的：标题和时间一行，
+    /// 它现在说的话和项目一行，没有话时第二行直接写项目；停下的只有一行：标题、项目、时间。
+    /// 在等你的压在陶土色上，说的话和项目一行放不下时占满宽度换行，最多三行，项目另起一行。
+    /// 每一行的图标、文字、时间都落在同样的几条竖线上，标题栏也用这几条线。
+    /// 指针移上来时右端的时间换成关注按钮。
+    /// </summary>
+    sealed class BoardRow : Panel
+    {
+        /// <summary>离窗口左边的距离：图标列、文字列。右边的字离窗口右边 End，悬停的底色离两边 Side。</summary>
+        public const double IconX = 17;
+        public const double IconSize = 17;
+        public const double TextX = 44;
+        public const double End = 18;
+        public const double Side = 8;
+        public const double Radius = 10;
+
+        const double Gap = 10;
+        const double MarkGap = 5;
+        const double TitleHeight = 20;
+        const double LineHeight = 18;
+        const double SingleHeight = 32;
+        /// <summary>停下的行里时间固定占这么宽，项目名在它左边对齐。</summary>
+        const double TimeColumn = 56;
+        const double ProjectMax = 110;
+        const double FollowSize = 26;
+
+        /// <summary>整行按钮，内容就是这一行；列表里摆的是它。</summary>
+        public readonly Button Root;
+        public readonly Slide Slide;
+        public readonly Group Group;
+        public Row Row { get; private set; }
+
+        readonly IBoardHost host;
+        readonly Palette p;
+        readonly Action refresh;
+        /// <summary>在等你，压在陶土色上。</summary>
+        readonly bool lit;
+        /// <summary>停下的，只有一行高。</summary>
+        readonly bool single;
+        readonly Border surface = new Border();
+        readonly Border divider = new Border();
+        readonly Border icon = new Border();
+        readonly TextBlock title;
+        readonly TextBlock body;
+        readonly TextBlock project;
+        readonly TextBlock time;
+        readonly FrameworkElement star;
+        readonly Button follow;
+        readonly GlyphPart followGlyph;
+        readonly SolidColorBrush fill = new SolidColorBrush();
+        readonly SolidColorBrush titleInk = new SolidColorBrush();
+        readonly Brush bodyInk;
+        readonly Brush noteInk;
+        bool hovered;
+        bool pressed;
+        bool? wasRunning;
+        bool? menuStarred;
+        bool menuHidden;
+        /// <summary>项目另起一行，写在说的话下面。</summary>
+        bool below;
+
+        public BoardRow(IBoardHost host, Palette palette, Group group, Action refresh)
+        {
+            this.host = host;
+            p = palette;
+            Group = group;
+            this.refresh = refresh;
+            lit = group == Group.Waiting;
+            single = group == Group.Stopped;
+            bodyInk = lit ? Theme.Solid(p.Ink) : p.Text2;
+            noteInk = lit ? Theme.Solid(p.Ink2) : p.Text3;
+
+            surface.CornerRadius = new CornerRadius(Radius);
+            surface.Background = fill;
+            divider.Background = Theme.Solid(p.SpinTrackOnLamp);
+            title = Ui.Text("", single ? 13 : 14, titleInk, single ? FontWeights.Normal : FontWeights.Bold);
+            Ui.LineHeight(title, TitleHeight);
+            star = Ui.SmallStar(lit ? bodyInk : p.Star);
+            body = Ui.Text("", 13, bodyInk, FontWeights.Normal);
+            Ui.LineHeight(body, LineHeight);
+            if (lit) body.TextWrapping = TextWrapping.Wrap;
+            if (single) body.Visibility = Visibility.Collapsed;
+            project = Ui.Text("", 12, noteInk, FontWeights.Normal);
+            Ui.LineHeight(project, LineHeight);
+            time = Ui.Numeric("", 12, noteInk);
+            Ui.LineHeight(time, TitleHeight);
+
+            followGlyph = Ui.Line(Ui.StarTool, titleInk, 1.4);
+            Border disk = new Border();
+            disk.Width = FollowSize;
+            disk.Height = FollowSize;
+            disk.CornerRadius = new CornerRadius(FollowSize / 2);
+            disk.Child = Ui.Glyph(16, 15, followGlyph);
+            follow = Ui.Bare(disk);
+            Ui.Hover(follow, disk, p.ToolHover, p.ToolPress);
+            Ui.Pressable(follow);
+            follow.Click += delegate { host.ToggleStar(Row); };
+            foreach (UIElement e in new UIElement[] { surface, divider, icon, title, star, body, project, time, follow }) Children.Add(e);
+
+            Root = Ui.Bare(this);
+            Root.Visibility = Visibility.Collapsed;
+            Slide = new Slide(Root);
+            Root.Click += (sender, e) =>
+            {
+                // 关注按钮也在这一行里；它冒泡过来的 Click 不代表点击了整行。
+                if (e.OriginalSource == Root) host.OpenSession(Row);
+            };
+            Root.MouseEnter += delegate { hovered = true; Shade(140); };
+            Root.MouseLeave += delegate { hovered = false; pressed = false; Shade(180); };
+            Root.PreviewMouseLeftButtonDown += delegate { pressed = !follow.IsMouseOver; Shade(60); };
+            Root.PreviewMouseLeftButtonUp += delegate { pressed = false; Shade(140); };
+            Root.ContextMenu = Ui.Menu(p);
+            Shade(0);
+        }
+
+        /// <summary>
+        /// 换上这个会话最新的数据，返回写在这一行的时间。above 是上一行的时间：停下的几行时间一样时只写第一行。
+        /// </summary>
+        public string Update(Row row, string above, bool starredOnly, long now)
+        {
+            Row = row;
+            bool was = row.WasRunning(host.Store.IsStale(now));
+            if (wasRunning != was)
+            {
+                wasRunning = was;
+                icon.Child = Ui.Status(Group, was, p, false);
+                icon.ToolTip = lit ? "在等你" : Group == Group.Failed ? "出错了" : Group == Group.Done ? "做完了，还没看"
+                    : Group == Group.Running ? (was ? "停更前在运行" : "运行中") : null;
+            }
+            string says = row.Says;
+            title.Text = row.Title;
+            AutomationProperties.SetName(Root, row.Title);
+            body.Text = says.Length > 0 ? says : row.Project;
+            body.Foreground = says.Length > 0 ? bodyInk : noteInk;
+            project.Text = row.Project;
+            project.Visibility = single || says.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            string at = Group == Group.Running ? "" : lit ? TimeText.Waited(row.LastActivityAt, now) : TimeText.Ago(row.LastActivityAt, now);
+            time.Text = single && at == above ? "" : at;
+            divider.Visibility = lit && above != null ? Visibility.Visible : Visibility.Collapsed;
+            // 只看关注时每一行都是关注的，不用再标。
+            star.Visibility = row.Starred && !starredOnly ? Visibility.Visible : Visibility.Collapsed;
+
+            bool hidden = host.Settings.IslandHidden.Contains(row.Id);
+            if (menuStarred != row.Starred || menuHidden != hidden)
+            {
+                menuStarred = row.Starred;
+                menuHidden = hidden;
+                followGlyph.Fill = row.Starred ? titleInk : null;
+                follow.ToolTip = row.Starred ? "取消关注" : "关注";
+                FillMenu();
+            }
+            InvalidateMeasure();
+            return at;
+        }
+
+        void FillMenu()
+        {
+            ItemCollection items = Root.ContextMenu.Items;
+            items.Clear();
+            items.Add(Ui.MenuEntry(Row.Starred ? "取消关注" : "关注", delegate { host.ToggleStar(Row); }));
+            items.Add(Ui.MenuEntry("打开会话", delegate { host.OpenSession(Row); }));
+            if (!menuHidden) return;
+            items.Add(Ui.MenuEntry("放回浮窗", delegate
+            {
+                host.Settings.IslandHidden.Remove(Row.Id);
+                host.SaveSettings();
+                refresh();
+            }));
+        }
+
+        /// <summary>按指针的状态上色：底色、停下的会话的标题，右端的时间和关注按钮互换。</summary>
+        void Shade(double ms)
+        {
+            Color over = lit ? p.LampHover : p.RowHover;
+            Ui.FadeColor(fill, pressed ? (lit ? p.LampPress : p.RowPress) : hovered ? over : Theme.Clear(over), ms);
+            Ui.FadeColor(titleInk, lit ? p.Ink : ((SolidColorBrush)(single && !hovered ? p.Text2 : p.Text)).Color, ms);
+            follow.IsHitTestVisible = hovered;
+            Ui.FadeOpacity(follow, hovered ? 1 : 0, ms);
+            Ui.FadeOpacity(time, hovered ? 0 : 1, ms);
+            Ui.FadeOpacity(project, hovered && !single ? 0 : 1, ms);
+        }
+
+        /// <summary>第一行离这一行上边多远。</summary>
+        double Lead
+        {
+            get { return single ? (SingleHeight - TitleHeight) / 2 : lit ? 9 : 7; }
+        }
+
+        double TimeWidth
+        {
+            get { return Math.Max(single ? TimeColumn : FollowSize, time.DesiredSize.Width); }
+        }
+
+        protected override Size MeasureOverride(Size available)
+        {
+            Size free = new Size(double.PositiveInfinity, double.PositiveInfinity);
+            foreach (UIElement e in new UIElement[] { surface, divider, icon, star, time, follow }) e.Measure(free);
+            double room = Math.Max(0, available.Width - TextX - End);
+            project.Measure(new Size(Math.Min(ProjectMax, room * 0.34), double.PositiveInfinity));
+            double name = project.Visibility == Visibility.Visible ? project.DesiredSize.Width + Gap : 0;
+            double mark = star.Visibility == Visibility.Visible ? star.DesiredSize.Width + MarkGap : 0;
+            title.Measure(new Size(Math.Max(0, room - TimeWidth - Gap - mark - (single ? name : 0)), double.PositiveInfinity));
+            if (single) return new Size(available.Width, SingleHeight);
+            body.Measure(free);
+            below = lit && name > 0 && body.DesiredSize.Width + name > room;
+            body.Measure(new Size(below ? room : Math.Max(0, room - name), below ? 3 * LineHeight : LineHeight));
+            return new Size(available.Width, 2 * Lead + TitleHeight + body.DesiredSize.Height + (below ? LineHeight : 0));
+        }
+
+        protected override Size ArrangeOverride(Size size)
+        {
+            double inset = lit ? 2 * Side - 4 : Side;
+            double right = size.Width - End;
+            double lead = Lead;
+            surface.Arrange(new Rect(inset, 0, Math.Max(0, size.Width - 2 * inset), size.Height));
+            divider.Arrange(new Rect(TextX, 0, Math.Max(0, right - TextX), 1));
+            icon.Arrange(new Rect(IconX, lead + 2, IconSize, IconSize));
+            title.Arrange(new Rect(TextX, lead, title.DesiredSize.Width, TitleHeight));
+            star.Arrange(new Rect(TextX + title.DesiredSize.Width + MarkGap, lead + 5, star.DesiredSize.Width, star.DesiredSize.Height));
+            time.Arrange(new Rect(right - time.DesiredSize.Width, lead, time.DesiredSize.Width, TitleHeight));
+            follow.Arrange(new Rect(right - FollowSize + 5, Math.Round((size.Height - FollowSize) / 2), FollowSize, FollowSize));
+            double name = project.DesiredSize.Width;
+            if (single)
+            {
+                project.Arrange(new Rect(right - TimeWidth - Gap - name, lead + 1, name, LineHeight));
+                return size;
+            }
+            body.Arrange(new Rect(TextX, lead + TitleHeight, body.DesiredSize.Width, body.DesiredSize.Height));
+            project.Arrange(new Rect(below ? TextX : right - name, size.Height - lead - LineHeight, name, LineHeight));
+            return size;
         }
     }
 
