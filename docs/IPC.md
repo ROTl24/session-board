@@ -66,8 +66,20 @@ peer 的 `version` 为 2，运行时提供 `turnId`，空闲时为 `null`。旧 
 
 消费方只删除自己读取的轮次文件。即使旧请求处理期间开始新一轮，也不能删除新轮次的请求。旧 `requests/` 路径不再执行。
 
+## token 用量不经过插件
+
+今天的 token 用量和速度由窗口自己从 Claude Code 的会话记录里数，插件不参与，数据停更时也照常更新。记录在 `<Claude 配置目录>/projects` 下（从插件数据目录往上三层算出来，测试和截图用 `--projects` 指到别处），一个会话一个 `.jsonl`，子代理的在 `<会话>/subagents/` 里，窗口只读不写。
+
+用到的字段只有这些，别的行和写坏的行跳过：
+
+- `type` 是 `assistant`；`timestamp` 是带 `Z` 的世界时间，换成本地时间后按零点分天。
+- `message.id` 是请求编号。同一次请求有几块内容就写几行，分叉、续接会话时旧的行原样抄进新文件，都只算一次。
+- `message.usage` 里的 `input_tokens`、`cache_creation_input_tokens`、`cache_read_input_tokens`、`output_tokens`。分叉出去的子代理抄走的行可能还没写完，`output_tokens` 偏小，同一次请求取最大的。
+
+记录只往后追加、时间只增不减：每个文件记着读到哪里，只读新增的部分；最后一行没写完时等下一次。没有公开的格式约定，Claude Code 改了格式时先看 `window/Usage.cs` 里的 `Parse`。
+
 ## 升级与回归入口
 
 启用新版时需要重新打开旧 Claude 会话，并重新运行 `/session-board-window`：旧窗口只读 `board.json`，新版插件不再写它。旧数据仍可读取，但已被新记录覆盖的关注 ID 不再接受旧整表写入作为最高优先级；不保证新旧运行会话之间的关注双向同步。
 
-运行 `tools/check.ps1` 检查插件行为、真实 Windows 文件 IPC、实际 WPF 按钮路由和脚本安全。修改两端编码、版本或停止路径时，同步修改共享契约夹具及两端回归，不要仅调整一端的期望值。
+运行 `tools/check.ps1` 检查插件行为、真实 Windows 文件 IPC、token 用量统计、实际 WPF 按钮路由和脚本安全。修改两端编码、版本或停止路径时，同步修改共享契约夹具及两端回归，不要仅调整一端的期望值。

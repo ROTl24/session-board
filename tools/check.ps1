@@ -50,7 +50,7 @@ try {
   Invoke-CheckStep 'plugin-tests' { & $claude plugin test . }
   Invoke-CheckStep 'window-build' { & (Join-Path $PSScriptRoot 'build-window.ps1') -Out (Join-Path $run 'SessionBoard.exe') }
 
-  foreach ($test in @('BoardStoreTests', 'WindowInteractionTests')) {
+  foreach ($test in @('BoardStoreTests', 'UsageMeterTests', 'WindowInteractionTests')) {
     $current = "$test-build"
     $log = Join-Path $run ($current + '.log')
     $source = Join-Path $repo "tests\$test.cs"
@@ -60,10 +60,10 @@ try {
       & (Join-Path $PSScriptRoot 'build-window.ps1') -Out $exe -EntryPoint "SessionBoard.$test" -ExtraSources $source
     }
     Invoke-CheckStep $test {
-      if ($test -eq 'BoardStoreTests') {
-        & $exe (Join-Path $run "$test-data") (Join-Path $repo 'tests\ipc-contract.ts')
-      } else {
-        & $exe
+      switch ($test) {
+        'BoardStoreTests' { & $exe (Join-Path $run "$test-data") (Join-Path $repo 'tests\ipc-contract.ts') }
+        'UsageMeterTests' { & $exe (Join-Path $run "$test-data") }
+        default { & $exe }
       }
     }
   }

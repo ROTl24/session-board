@@ -143,7 +143,8 @@ foreach ($theme in 'light', 'dark') {
     node $data $dir $r.Scenario
     if ($LASTEXITCODE -ne 0) { throw "写模拟数据失败：$($r.Scenario)" }
     $png = Join-Path $raw "$($r.Name)-$theme.png"
-    $p = Start-Process $exe -ArgumentList (@('--render', "`"$png`"", '--data', "`"$dir`"", '--theme', $theme) + $r.Args) -Wait -PassThru -NoNewWindow
+    $common = '--render', "`"$png`"", '--data', "`"$dir`"", '--projects', "`"$dir\projects`"", '--theme', $theme
+    $p = Start-Process $exe -ArgumentList ($common + $r.Args) -Wait -PassThru -NoNewWindow
     if ($p.ExitCode -ne 0) { throw "渲染失败：$($r.Name) $theme" }
   }
   foreach ($b in $boards) {

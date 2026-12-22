@@ -153,7 +153,7 @@ try {
   if (-not $ready.WaitOne(20000)) { throw '假壁纸窗口没能打开' }
 
   [DemoInput]::SetCursorPos($regionX + [int](0.82 * $regionW), [int](0.86 * $regionH)) | Out-Null
-  $app = Start-Process $exe -ArgumentList '--data', "`"$dir`"", '--theme', $Theme -PassThru
+  $app = Start-Process $exe -ArgumentList '--data', "`"$dir`"", '--projects', "`"$dir\projects`"", '--theme', $Theme -PassThru
   Start-Sleep -Milliseconds 2500
 
   $info = New-Object Diagnostics.ProcessStartInfo $ffmpeg

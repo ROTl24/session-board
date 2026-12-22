@@ -3,7 +3,7 @@
 const fs = require('fs')
 const path = require('path')
 const folder = process.argv[2]
-const names = ['App.cs', 'Board.cs', 'Theme.cs', 'Native.cs', 'Ui.cs', 'Glass.cs', 'Composition.cs', 'MainWindow.cs', 'IslandWindow.cs', 'app.manifest']
+const names = ['App.cs', 'Board.cs', 'Usage.cs', 'Theme.cs', 'Native.cs', 'Ui.cs', 'Glass.cs', 'Composition.cs', 'MainWindow.cs', 'IslandWindow.cs', 'app.manifest']
 const salt = [
   '/nologo', '/target:winexe', '/optimize+', '/utf8output', '/codepage:65001', '/out:<out>', '/win32manifest:<manifest>',
   '/r:<fw>\\WPF\\PresentationFramework.dll', '/r:<fw>\\WPF\\PresentationCore.dll', '/r:<fw>\\WPF\\WindowsBase.dll',

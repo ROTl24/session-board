@@ -452,6 +452,7 @@ const CSC_32 = 'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe'
 const SOURCES = [
   'App.cs',
   'Board.cs',
+  'Usage.cs',
   'Theme.cs',
   'Native.cs',
   'Ui.cs',

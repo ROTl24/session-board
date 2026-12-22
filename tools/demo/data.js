@@ -1,4 +1,5 @@
 // 演示用的模拟数据：按插件写给独立窗口的格式（board.json、stars.json、peers/*.json）生成，
+// 再按 Claude Code 会话记录的格式写一个 projects/demo.jsonl，窗口从里面数 token 用量（启动时用 --projects 指到这里）。
 // 截图和录屏都用它，不碰真实的插件数据目录。时间按写入那一刻往前推，相对时间（“2 分钟前”）不会随运行日期变。
 // 用法：node data.js <数据目录> <场景>
 const fs = require('fs')
@@ -82,6 +83,10 @@ const SESSIONS = [
   },
 ]
 
+/** 今天早些时候用掉的 token，和有会话在运行时刚刚用掉的一次（窗口按最近 3 分钟平均成每分钟的速度）。 */
+const USED = { input_tokens: 3_180, cache_creation_input_tokens: 11_640_000, cache_read_input_tokens: 268_300_000, output_tokens: 2_150_000 }
+const USED_NOW = { input_tokens: 40, cache_creation_input_tokens: 140_000, cache_read_input_tokens: 3_360_000, output_tokens: 43_000 }
+
 const pick = (...ids) => SESSIONS.filter(s => ids.includes(s.id))
 const stop = s => ({ ...s, mark: 'idle', isRunning: false, peer: s.peer && { ...s.peer, running: false } })
 
@@ -133,6 +138,11 @@ function writeJson(file, value) {
   fs.renameSync(tmp, file)
 }
 
+/** 会话记录里带用量的一行。 */
+function usageLine(id, at, usage) {
+  return `${JSON.stringify({ type: 'assistant', timestamp: new Date(at).toISOString(), message: { id, usage } })}\n`
+}
+
 function write(dir, name) {
   if (!Object.prototype.hasOwnProperty.call(SCENARIOS, name)) throw new Error(`没有这个场景：${name}。可选：${Object.keys(SCENARIOS).join('、')}`)
   const scenario = SCENARIOS[name]()
@@ -180,7 +190,22 @@ function write(dir, name) {
       oldPeers.push(path.join(peers, entry.name))
     }
   }
+  const projects = path.join(dir, 'projects')
+  if (fs.existsSync(projects)) {
+    if (!fs.lstatSync(projects).isDirectory() || fs.lstatSync(projects).isSymbolicLink()) throw new Error('projects 不是普通目录')
+    for (const entry of fs.readdirSync(projects, { withFileTypes: true })) {
+      if (!entry.isFile() || entry.name !== 'demo.jsonl') throw new Error(`projects 中存在非模拟数据：${entry.name}`)
+    }
+  }
   if (!owned) fs.writeFileSync(marker, 'session-board-demo-v1\n', { flag: 'wx' })
+  fs.mkdirSync(projects, { recursive: true })
+  const running = Boolean(scenario) && !scenario.writtenAgo && scenario.sessions.some(s => s.isRunning)
+  fs.writeFileSync(
+    path.join(projects, 'demo.jsonl'),
+    // 刚过零点时，早些时候那一笔也要算在今天。
+    usageLine('demo-used', Math.max(new Date(now).setHours(0, 0, 0, 0), now - 10 * MINUTE), USED) +
+      (running ? usageLine('demo-used-now', now, USED_NOW) : ''),
+  )
   if (!scenario) {
     for (const file of ['board.json', 'stars.json']) fs.rmSync(path.join(dir, file), { force: true })
     for (const file of oldPeers) fs.unlinkSync(file)

@@ -107,25 +107,9 @@ namespace SessionBoard
         {
             if (next == kind) return;
             kind = next;
-            Show(spark, next == Kind.Idle, animate);
-            Show(spinner, next == Kind.Running, animate);
-            Show(clock, next == Kind.Stale, animate);
-        }
-
-        /// <summary>淡完的图标隐藏起来：看不见的转圈不占合成层，也不让动画空转。</summary>
-        static void Show(UIElement e, bool on, bool animate)
-        {
-            if (on) e.Visibility = Visibility.Visible;
-            double to = on ? 1 : 0;
-            if (animate && !Spring.Instant)
-            {
-                Ui.FadeOpacity(e, to, 220, 0, on ? null : (Action)delegate { if (e.Opacity < 0.01) e.Visibility = Visibility.Hidden; });
-            }
-            else
-            {
-                Ui.SetOpacity(e, to);
-                if (!on) e.Visibility = Visibility.Hidden;
-            }
+            Ui.Show(spark, next == Kind.Idle, animate);
+            Ui.Show(spinner, next == Kind.Running, animate);
+            Ui.Show(clock, next == Kind.Stale, animate);
         }
     }
 
@@ -915,6 +899,15 @@ namespace SessionBoard
         /// <summary>铃铛在角标周围让出的一圈空。</summary>
         const double BellBadgeGap = 1.5;
         const double ToolbarEnd = 6;
+        /// <summary>
+        /// 工具条上状态图标后面的字：行高，用量和“停在……”各自离图标多远，它们右边到分隔线留多少；没有字时分隔线离图标 WordsNone。
+        /// </summary>
+        const double WordsHeight = 16;
+        const double UsageLeft = 7;
+        const double UsageRight = 9;
+        const double StatusLeft = 6;
+        const double StatusRight = 8;
+        const double WordsNone = 6;
         /// <summary>小块里状态图标和数字之间的空：横排（吸顶边）和竖排（吸左右边）。</summary>
         const double CompactGapTop = 6;
         const double CompactGapSide = 4;
@@ -949,8 +942,22 @@ namespace SessionBoard
         /// <summary>小块点亮的程度：有会话在等你时是 1。</summary>
         readonly Spring lamp;
         readonly Indicator fullIndicator;
-        readonly FrameworkElement statusArea;
+        /// <summary>工具条的左半：状态图标和它后面的字。</summary>
+        readonly StackPanel statusArea;
+        readonly TranslateTransform statusShift = new TranslateTransform();
+        /// <summary>状态图标后面的字：平时是 token 用量，数据停了时写停在什么时候。</summary>
+        readonly Canvas words;
+        readonly RectangleGeometry wordsClip = new RectangleGeometry();
+        /// <summary>露出来的字有多宽，分隔线就在它的右边。</summary>
+        readonly Spring wordsWidth;
+        /// <summary>工具条的右半：分隔线和按钮。</summary>
+        readonly StackPanel tools;
+        readonly TranslateTransform toolsShift = new TranslateTransform();
         readonly TextSwap statusLabel;
+        readonly StackPanel usageRow;
+        readonly TextBlock usageTotal;
+        readonly TextBlock usageRate;
+        readonly UsageTip usageTip;
         readonly Grid alertSlot;
         readonly TranslateTransform alertShift = new TranslateTransform();
         readonly ScaleTransform alertScale = new ScaleTransform(1, 1);
@@ -994,7 +1001,10 @@ namespace SessionBoard
         /// <summary>这块屏上 1 DIP 是几个物理像素。胶囊自己算位置和大小，靠它把停稳时的边对齐到整像素。</summary>
         double pixel = 1;
         string footerKey;
-        string measuredStatus;
+        /// <summary>工具条上现在写着的字；没有的是空的。</summary>
+        string statusText;
+        string totalText = "";
+        string rateText = "";
 
         /// <param name="blurred">玻璃底下有背景模糊（模糊层开着，或离屏渲染里模拟的）；没有时玻璃用不透明的底色。</param>
         public IslandView(IBoardHost host, IslandWindow window, Palette palette, bool blurred, IslandView previous)
@@ -1010,6 +1020,7 @@ namespace SessionBoard
             TextElement.SetFontFamily(this, Ui.Font);
             TextElement.SetFontSize(this, 13);
             TextElement.SetForeground(this, p.Text);
+            Resources.Add(typeof(ToolTip), Ui.Tips(p));
 
             column = new StackPanel();
             column.Width = CardWidth;
@@ -1053,33 +1064,61 @@ namespace SessionBoard
             full.Margin = new Thickness(12, 0, ToolbarEnd, 0);
             full.VerticalAlignment = VerticalAlignment.Center;
             full.HorizontalAlignment = HorizontalAlignment.Center;
-            // 左边是状态图标；数据停了时后面写停在什么时候。
-            StackPanel status = new StackPanel();
-            status.Orientation = Orientation.Horizontal;
-            status.VerticalAlignment = VerticalAlignment.Center;
-            status.Background = Brushes.Transparent;
+            statusArea = new StackPanel();
+            statusArea.Orientation = Orientation.Horizontal;
+            statusArea.VerticalAlignment = VerticalAlignment.Center;
+            statusArea.Background = Brushes.Transparent;
+            statusArea.RenderTransform = statusShift;
+            ToolTipService.SetInitialShowDelay(statusArea, 250);
             fullIndicator = CalmIndicator();
-            status.Children.Add(fullIndicator);
-            statusLabel = new TextSwap(12, 16, p.Text2);
-            statusLabel.VerticalAlignment = VerticalAlignment.Center;
-            statusLabel.Margin = new Thickness(6, 0, 8, 0);
-            status.Children.Add(statusLabel);
-            ToolTipService.SetInitialShowDelay(status, 250);
-            statusArea = status;
-            full.Children.Add(status);
+            statusArea.Children.Add(fullIndicator);
+            // 字放在 Canvas 上，占多宽由 FitToolbar 定：正在淡出的旧字还画着，但不占位置。
+            words = new Canvas();
+            words.Height = WordsHeight;
+            words.Clip = wordsClip;
+            statusArea.Children.Add(words);
+            usageRow = new StackPanel();
+            usageRow.Orientation = Orientation.Horizontal;
+            usageRow.Background = Brushes.Transparent;
+            Canvas.SetLeft(usageRow, UsageLeft);
+            usageTotal = Ui.Numeric("", 12, p.Text);
+            Ui.LineHeight(usageTotal, WordsHeight);
+            usageRow.Children.Add(usageTotal);
+            usageRate = Ui.Numeric("", 12, p.Text2);
+            Ui.LineHeight(usageRate, WordsHeight);
+            // 至少留三位数的宽度，靠右写：速度一直在变，位数变了右边的按钮也不跟着动。
+            usageRate.TextAlignment = TextAlignment.Right;
+            usageRate.MinWidth = Math.Ceiling(WidthOf(Ui.Numeric(TokenText.Rate(9990000), 12, p.Text2)));
+            usageRate.Margin = new Thickness(10, 0, 0, 0);
+            usageRow.Children.Add(usageRate);
+            usageTip = new UsageTip(p);
+            // 从字的下沿到工具条的下沿还有 10。
+            usageTip.Attach(usageRow, false, 0, 16);
+            Ui.Show(usageRow, false, false);
+            Ui.Show(usageRate, false, false);
+            words.Children.Add(usageRow);
+            statusLabel = new TextSwap(12, WordsHeight, p.Text2);
+            Canvas.SetLeft(statusLabel, StatusLeft);
+            words.Children.Add(statusLabel);
+            full.Children.Add(statusArea);
+            tools = new StackPanel();
+            tools.Orientation = Orientation.Horizontal;
+            tools.VerticalAlignment = VerticalAlignment.Center;
+            tools.RenderTransform = toolsShift;
+            full.Children.Add(tools);
             Border divider = new Border();
             divider.Width = 1;
             divider.Height = 16;
             divider.Background = p.Separator;
             divider.Margin = new Thickness(0, 0, 3, 0);
             divider.VerticalAlignment = VerticalAlignment.Center;
-            full.Children.Add(divider);
+            tools.Children.Add(divider);
 
             Button fullButton = ToolButton("打开完整窗口", Ui.Glyph(24, 16,
                 Ui.Line(Ui.RoundRect(3.5, 4.5, 17, 15, 3.5), p.Text2, 1.7),
                 Ui.Line("M7.5 9h9M7.5 12.5h9M7.5 16h5", p.Text2, 1.7)), null);
             fullButton.Click += delegate { host.ShowFull(); };
-            full.Children.Add(fullButton);
+            tools.Children.Add(fullButton);
 
             // 只看关注时按钮底下是一颗水滴状的小玻璃。
             starPressed = new Glass(glass.Pill, ToolHeight / 2);
@@ -1093,7 +1132,7 @@ namespace SessionBoard
                 primed = false;
                 Refresh();
             };
-            full.Children.Add(starButton);
+            tools.Children.Add(starButton);
 
             Grid bellGlyphs = new Grid();
             bell = Ui.Glyph(24, 17, Ui.Line(BellPath, p.Text2, 1.8), Ui.Line(BellClapper, p.Text2, 1.8));
@@ -1134,11 +1173,18 @@ namespace SessionBoard
                 if (open) Close();
                 else Open();
             };
-            full.Children.Add(bellButton);
+            tools.Children.Add(bellButton);
 
-            // 状态字变了，工具条的宽度跟着弹过去；内容在胶囊里居中，胶囊按圆角裁掉放不下的部分。
+            // 字或者角标变了，工具条的宽度跟着弹过去。内容马上按新的宽度排好，在胶囊里居中，
+            // 还没到位的时候由 PlaceTools 把左右两半挪回各自该在的地方。两根弹簧手感一样，一起出发就一直对得上。
             // Spring 建的时候就回调一次，那时胶囊的其他部分还没建好。
-            fullWidth = new Spring(0, 0.32, 1.0, 0.3, v => { if (awake != null) ApplyAwake(awake.Value); });
+            fullWidth = new Spring(0, 0.32, 1.0, 0.3, v =>
+            {
+                if (awake == null) return;
+                ApplyAwake(awake.Value);
+                PlaceTools();
+            });
+            wordsWidth = new Spring(0, 0.32, 1.0, 0.3, v => { if (awake != null) PlaceTools(); });
             fullLayer = new Grid();
             fullLayer.HorizontalAlignment = HorizontalAlignment.Center;
             fullLayer.VerticalAlignment = VerticalAlignment.Center;
@@ -1823,6 +1869,7 @@ namespace SessionBoard
             compactIndicator.Set(kind, animate);
             litIndicator.Set(kind, animate);
             ShowStatus(snap, noData, running, now, animate);
+            ShowUsage();
             if (count > 0)
             {
                 Color fill = urgent == Group.Waiting ? ((SolidColorBrush)p.Clay).Color : urgent == Group.Failed ? p.Failed : p.Done;
@@ -1856,8 +1903,8 @@ namespace SessionBoard
         }
 
         /// <summary>
-        /// 工具条左边：转圈表示有会话在运行，火花表示空闲，只用图标；指针停在上面时说明详情。
-        /// 只有数据停了才写字（停在什么时候），字出现、消失时工具条的宽度跟着弹过去，只动这一处。
+        /// 工具条左边：转圈表示有会话在运行，火花表示空闲；指针停在上面时说明详情。
+        /// 数据停了时写停在什么时候，字出现、消失时工具条的宽度跟着弹过去，只动这一处。
         /// </summary>
         void ShowStatus(Snapshot snap, bool noData, int running, long now, bool animate)
         {
@@ -1869,36 +1916,84 @@ namespace SessionBoard
                 tip = snap.StaleReason(now);
             }
             else tip = running > 0 ? running + " 个会话正在运行" : "没有会话在运行";
-            statusLabel.Set(text, animate);
-            statusLabel.Margin = text.Length > 0 ? new Thickness(6, 0, 8, 0) : new Thickness(0, 0, 6, 0);
             if (!Equals(statusArea.ToolTip, tip)) statusArea.ToolTip = tip;
             // 字没变，宽度也不变；量宽度要排一遍工具条，只在字变了（或还没量过）时做。
-            if (text == measuredStatus && fullWidth.Value > 0) return;
-            measuredStatus = text;
+            if (text == statusText) return;
+            statusText = text;
+            statusLabel.Set(text, animate);
             FitToolbar(animate);
         }
 
-        /// <summary>按状态字和铃铛角标量出工具条的宽度，宽度变了就弹过去。</summary>
+        /// <summary>
+        /// 换上最新的 token 用量。数字直接换，不做动画；速度在有请求时才出现。数据停了时这里写着停在什么时候，不显示用量。
+        /// </summary>
+        public void ShowUsage()
+        {
+            Usage usage = host.Usage.GetValueOrDefault();
+            usageTip.Show(usage);
+            string total = statusText.Length == 0 && usage.Total > 0 ? TokenText.Short(usage.Total) : "";
+            string rate = total.Length > 0 && usage.PerMinute > 0 ? TokenText.Rate(usage.PerMinute) : "";
+            if (total == totalText && rate == rateText) return;
+            totalText = total;
+            rateText = rate;
+            // 没有了的数字不擦掉，让它淡出去。
+            if (total.Length > 0) usageTotal.Text = total;
+            if (rate.Length > 0) usageRate.Text = rate;
+            bool animate = Animating;
+            Ui.Show(usageRow, total.Length > 0, animate);
+            Ui.Show(usageRate, rate.Length > 0, animate);
+            FitToolbar(animate);
+        }
+
+        /// <summary>还没放进窗口的一行字排出来多宽。</summary>
+        static double WidthOf(TextBlock text)
+        {
+            text.FontFamily = Ui.Font;
+            TextOptions.SetTextFormattingMode(text, TextFormattingMode.Display);
+            text.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            return text.DesiredSize.Width;
+        }
+
+        /// <summary>按状态图标后面的字和铃铛角标量出工具条的宽度，宽度变了就弹过去。</summary>
         void FitToolbar(bool animate)
         {
-            // 新的一行要量出宽度：TextSwap 里旧的一行在换完之前还占着位置，这里按新字单独量。
-            TextBlock probe = Ui.Text(measuredStatus ?? "", 12, p.Text2, FontWeights.Normal);
-            probe.FontFamily = Ui.Font;
-            TextOptions.SetTextFormattingMode(probe, TextFormattingMode.Display);
-            probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            statusArea.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            // 铃铛按钮右边让出的宽度变了时，先量它，量出的大小变了整条才会重新量。
-            bellButton.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            fullRow.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            double labelNow = statusLabel.DesiredSize.Width - statusLabel.Margin.Left - statusLabel.Margin.Right;
-            double target = Math.Ceiling(fullRow.DesiredSize.Width - Math.Max(0, labelNow) + probe.DesiredSize.Width);
-            if (fullWidth.Value <= 0 || !animate) fullWidth.Snap(target);
-            else if (target != fullWidth.Target)
+            Size any = new Size(double.PositiveInfinity, double.PositiveInfinity);
+            double wide = WordsNone;
+            // TextSwap 里旧的一行在换完之前还占着位置，按新字单独量。
+            if (statusText.Length > 0) wide = StatusLeft + WidthOf(Ui.Text(statusText, 12, p.Text2, FontWeights.Normal)) + StatusRight;
+            else if (totalText.Length > 0)
             {
-                fullWidth.To(target);
-                // 内容那一层马上按新的宽度排，胶囊的宽度由弹簧带过去。
-                ApplyAwake(awake.Value);
+                usageTotal.Measure(any);
+                usageRate.Measure(any);
+                wide = UsageLeft + usageTotal.DesiredSize.Width + (rateText.Length > 0 ? usageRate.DesiredSize.Width : 0) + UsageRight;
             }
+            words.Width = PxUp(wide);
+            // 里面的大小变了，外面一层才会重新量，所以从里往外量。
+            foreach (UIElement part in new UIElement[] { words, statusArea, bellButton, tools, fullRow }) part.Measure(any);
+            double target = Math.Ceiling(fullRow.DesiredSize.Width);
+            if (fullWidth.Value <= 0 || !animate)
+            {
+                wordsWidth.Snap(words.Width);
+                fullWidth.Snap(target);
+                return;
+            }
+            wordsWidth.To(words.Width);
+            fullWidth.To(target);
+            // 内容马上按新的宽度排，这一帧就要挪回原来的位置，后面由弹簧带过去。
+            ApplyAwake(awake.Value);
+            PlaceTools();
+        }
+
+        /// <summary>
+        /// 工具条的宽度还没到位时，左右两半各自该在哪里：状态图标贴着胶囊的左端，分隔线和按钮跟着露出来的字的宽度走。
+        /// 分隔线滑开多少，字就露出来多少；图标和按钮一直在胶囊里，不会被裁掉。
+        /// </summary>
+        void PlaceTools()
+        {
+            double lag = fullWidth.Target - fullWidth.Value;
+            statusShift.X = lag / 2;
+            toolsShift.X = lag / 2 - (wordsWidth.Target - wordsWidth.Value);
+            wordsClip.Rect = new Rect(0, 0, wordsWidth.Value, WordsHeight);
         }
 
         void UpdateTray(List<Row> rows, Snapshot snap, bool stale, long now, bool animate)
@@ -2513,6 +2608,11 @@ namespace SessionBoard
         public void Refresh()
         {
             view.Refresh();
+        }
+
+        public void ShowUsage()
+        {
+            view.ShowUsage();
         }
 
         public void ResetAlerts()

@@ -17,6 +17,8 @@ namespace SessionBoard
     {
         BoardStore Store { get; }
         Settings Settings { get; }
+        /// <summary>今天的 token 用量；还没数完第一遍时是 null。</summary>
+        Usage? Usage { get; }
         bool Quitting { get; }
         void SaveSettings();
         void OpenSession(Row row);
@@ -37,6 +39,8 @@ namespace SessionBoard
     {
         public bool Launch;
         public string Data;
+        /// <summary>Claude Code 的会话记录目录，数 token 用量用。</summary>
+        public string Projects;
         public string Render;
         public string Mode = "full";
         public bool? Dark;
@@ -61,6 +65,7 @@ namespace SessionBoard
                     case "--launch": o.Launch = true; break;
                     case "--idle-open": o.IdleOpen = true; break;
                     case "--data": o.Data = next; i++; break;
+                    case "--projects": o.Projects = next; i++; break;
                     case "--render": o.Render = next; i++; break;
                     case "--mode": o.Mode = next; i++; break;
                     case "--theme": o.Dark = next == "dark"; i++; break;
@@ -78,6 +83,8 @@ namespace SessionBoard
                     ".claude", "plugins", "data", "session-board-session-board");
             }
             o.Data = System.IO.Path.GetFullPath(o.Data);
+            // 插件的数据目录是 <Claude 配置目录>/plugins/data/<插件>，会话记录在 <Claude 配置目录>/projects。
+            o.Projects = System.IO.Path.GetFullPath(o.Projects ?? System.IO.Path.Combine(o.Data, @"..\..\..\projects"));
             return o;
         }
     }
@@ -89,6 +96,9 @@ namespace SessionBoard
         {
             // 清单里声明了按每块显示器的缩放比例画；没有目标框架信息的程序，WPF 默认不跟着换比例，要在用到 WPF 之前打开。
             AppContext.SetSwitch("Switch.System.Windows.DoNotScaleForDpiChanges", false);
+            // 同样的原因，超过 260 个字符的路径默认打不开，要在用到文件之前放开（见 UsageMeter.LongPath）。
+            AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+            AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
             Options o;
             try
             {
@@ -175,7 +185,7 @@ namespace SessionBoard
                 e.Handled = true;
             };
             Theme.Init(o.Dark);
-            Controller controller = new Controller(o.Data, app.Dispatcher);
+            Controller controller = new Controller(o, app.Dispatcher);
 
             Thread listener = new Thread(delegate ()
             {
@@ -221,28 +231,37 @@ namespace SessionBoard
         readonly string data;
         readonly Dispatcher dispatcher;
         readonly BoardStore store;
+        readonly UsageMeter meter;
         readonly Settings settings;
         MainWindow full;
         IslandWindow island;
         DispatcherTimer tick;
         bool quitting;
 
-        public Controller(string data, Dispatcher dispatcher)
+        public Controller(Options o, Dispatcher dispatcher)
         {
-            this.data = data;
+            data = o.Data;
             this.dispatcher = dispatcher;
             store = new BoardStore(data, dispatcher);
+            meter = new UsageMeter(o.Projects, dispatcher, Note);
             settings = Settings.Load(data);
         }
 
         public BoardStore Store { get { return store; } }
         public Settings Settings { get { return settings; } }
+        public Usage? Usage { get { return meter.Current; } }
         public bool Quitting { get { return quitting; } }
 
         public void Start()
         {
             store.Changed += delegate { RefreshVisible(); };
             store.Start();
+            meter.Changed += delegate
+            {
+                if (full != null && full.IsVisible) full.ShowUsage();
+                if (island != null && island.IsVisible) island.ShowUsage();
+            };
+            meter.Start();
             // 相对时间（“3 分钟前”）和“数据停在…”需要随时间更新。
             tick = new DispatcherTimer(TimeSpan.FromSeconds(15), DispatcherPriority.Background, delegate { RefreshVisible(); }, dispatcher);
             Theme.Changed += delegate
@@ -357,6 +376,7 @@ namespace SessionBoard
             if (full != null && full.IsVisible) full.RememberBounds();
             SaveSettings();
             store.Dispose();
+            meter.Dispose();
             if (tick != null) tick.Stop();
             Application.Current.Shutdown();
         }
@@ -372,15 +392,18 @@ namespace SessionBoard
         {
             readonly BoardStore store;
             readonly Settings settings;
+            readonly Usage? usage;
 
-            public Host(BoardStore store, Settings settings)
+            public Host(BoardStore store, Settings settings, Usage? usage)
             {
                 this.store = store;
                 this.settings = settings;
+                this.usage = usage;
             }
 
             public BoardStore Store { get { return store; } }
             public Settings Settings { get { return settings; } }
+            public Usage? Usage { get { return usage; } }
             public bool Quitting { get { return false; } }
             public void SaveSettings() { }
             public void OpenSession(Row row) { }
@@ -406,7 +429,9 @@ namespace SessionBoard
                 settings.IdleOpen = o.IdleOpen;
                 settings.IslandStarred = o.View == "starred";
                 settings.Glass = o.Glass;
-                Host host = new Host(store, settings);
+                Usage? usage = null;
+                if (Directory.Exists(o.Projects)) usage = new UsageMeter(o.Projects, Dispatcher.CurrentDispatcher, null).Count(DateTime.Now);
+                Host host = new Host(store, settings, usage);
 
                 double width = 460;
                 double height = o.Mode == "island" ? o.Height : 800;

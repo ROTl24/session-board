@@ -23,7 +23,7 @@ if (-not $Out) {
 New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null
 $fw = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
 $winmd = 'C:\Windows\System32\WinMetadata'
-$files = 'App.cs','Board.cs','Theme.cs','Native.cs','Ui.cs','Glass.cs','Composition.cs','MainWindow.cs','IslandWindow.cs' | ForEach-Object { Join-Path $Src $_ }
+$files = 'App.cs','Board.cs','Usage.cs','Theme.cs','Native.cs','Ui.cs','Glass.cs','Composition.cs','MainWindow.cs','IslandWindow.cs' | ForEach-Object { Join-Path $Src $_ }
 $files += $ExtraSources
 [string[]]$target = if ($EntryPoint) { @('/target:exe', "/main:$EntryPoint") } else { @('/target:winexe') }
 & "$fw\csc.exe" /nologo @target /optimize+ /utf8output /codepage:65001 "/out:$Out" "/win32manifest:$(Join-Path $Src 'app.manifest')" `

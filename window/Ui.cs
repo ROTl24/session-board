@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Input;
@@ -13,7 +14,7 @@ using System.Windows.Threading;
 
 namespace SessionBoard
 {
-    /// <summary>两边窗口共用的小部件：文字、图标、状态符号、悬停效果、菜单。</summary>
+    /// <summary>两边窗口共用的小部件：文字、图标、状态符号、悬停效果、菜单和提示框。</summary>
     static class Ui
     {
         public static readonly FontFamily Font = new FontFamily("Segoe UI, Microsoft YaHei UI");
@@ -253,6 +254,20 @@ namespace SessionBoard
             el.Opacity = value;
         }
 
+        /// <summary>淡入或淡出。淡完的隐藏起来，位置还留着：看不见的不接鼠标，里面的动画也不空转。</summary>
+        public static void Show(UIElement el, bool on, bool animate)
+        {
+            if (on) el.Visibility = Visibility.Visible;
+            double to = on ? 1 : 0;
+            if (animate && !Spring.Instant)
+            {
+                FadeOpacity(el, to, 220, 0, on ? null : (Action)delegate { if (el.Opacity < 0.01) el.Visibility = Visibility.Hidden; });
+                return;
+            }
+            SetOpacity(el, to);
+            if (!on) el.Visibility = Visibility.Hidden;
+        }
+
         /// <summary>悬停时叠上一层颜色，按下时更深。trigger 是接收鼠标的元素，surface 是变色的那层。</summary>
         public static void Hover(UIElement trigger, Border surface, Color hover, Color press)
         {
@@ -303,48 +318,94 @@ namespace SessionBoard
             menu.Foreground = p.Text;
             menu.FontFamily = Font;
             menu.FontSize = 13;
-            // 模板四周给投影留了边，菜单往回挪同样的距离，左上角仍落在指针处。
-            menu.HorizontalOffset = -MenuMargin.Left;
-            menu.VerticalOffset = -MenuMargin.Top;
+            menu.HorizontalOffset = PopupShift;
+            menu.VerticalOffset = -PopupMargin.Top;
             TextOptions.SetTextFormattingMode(menu, TextFormattingMode.Display);
+            TextOptions.SetTextRenderingMode(menu, TextRenderingMode.Grayscale);
             menu.Resources.Add(typeof(MenuItem), look.Item);
             return menu;
         }
 
-        static readonly Thickness MenuMargin = new Thickness(14, 6, 14, 26);
-        const double MenuRadius = 12;
+        /// <summary>弹出来的玻璃四周留给投影的边。</summary>
+        public static readonly Thickness PopupMargin = new Thickness(14, 6, 14, 26);
 
-        static MenuLook Look(Palette p)
+        /// <summary>
+        /// 弹出来的玻璃横着往回挪多少，让看得见的那个角落在指针处。平时它在指针右边，往左挪；
+        /// 系统设成惯用右手（平板电脑设置）时 WPF 把它放在指针左边，往右挪。
+        /// </summary>
+        static double PopupShift
         {
-            MenuLook look;
-            if (menuLooks.TryGetValue(p, out look)) return look;
-            GlassSkin skin = Theme.Glass(p, Clarity.Regular, false).Floating;
+            get { return SystemParameters.MenuDropAlignment ? PopupMargin.Right : -PopupMargin.Left; }
+        }
 
+        /// <summary>弹出来的一块玻璃，里面放 content：右键菜单和提示框用。</summary>
+        static ControlTemplate GlassPopup(Palette p, Type control, double radius, Thickness padding, FrameworkElementFactory content)
+        {
+            GlassSkin skin = Theme.Glass(p, Clarity.Regular, false).Floating;
             FrameworkElementFactory frame = new FrameworkElementFactory(typeof(Grid));
-            frame.SetValue(FrameworkElement.MarginProperty, MenuMargin);
+            frame.SetValue(FrameworkElement.MarginProperty, PopupMargin);
             foreach (ShadowSpec spec in skin.Shadows)
             {
                 FrameworkElementFactory caster = new FrameworkElementFactory(typeof(Border));
                 caster.SetValue(Border.BackgroundProperty, Brushes.Black);
-                caster.SetValue(Border.CornerRadiusProperty, new CornerRadius(Math.Max(0, MenuRadius - spec.Spread)));
+                caster.SetValue(Border.CornerRadiusProperty, new CornerRadius(Math.Max(0, radius - spec.Spread)));
                 caster.SetValue(FrameworkElement.MarginProperty, new Thickness(spec.Spread));
                 DropShadowEffect shadow = Shadow(skin.ShadowColor, spec.Opacity, spec.Blur, spec.Depth);
                 shadow.Freeze();
                 caster.SetValue(UIElement.EffectProperty, shadow);
                 frame.AppendChild(caster);
             }
-            frame.AppendChild(MenuLayer(skin.Background, null));
-            frame.AppendChild(MenuLayer(skin.Fill, null));
-            FrameworkElementFactory body = MenuLayer(null, skin.Ring);
-            body.SetValue(Border.PaddingProperty, new Thickness(4));
+            frame.AppendChild(PopupLayer(radius, skin.Background, null));
+            frame.AppendChild(PopupLayer(radius, skin.Fill, null));
+            FrameworkElementFactory body = PopupLayer(radius, null, skin.Ring);
+            body.SetValue(Border.PaddingProperty, padding);
+            body.AppendChild(content);
+            frame.AppendChild(body);
+            ControlTemplate template = new ControlTemplate(control);
+            template.VisualTree = frame;
+            template.Seal();
+            return template;
+        }
+
+        static FrameworkElementFactory PopupLayer(double radius, Brush background, Brush border)
+        {
+            FrameworkElementFactory b = new FrameworkElementFactory(typeof(Border));
+            b.SetValue(Border.CornerRadiusProperty, new CornerRadius(radius));
+            if (background != null) b.SetValue(Border.BackgroundProperty, background);
+            if (border != null)
+            {
+                b.SetValue(Border.BorderBrushProperty, border);
+                b.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+            }
+            return b;
+        }
+
+        /// <summary>提示框的外观，和右键菜单是同一种玻璃。放进窗口内容的 Resources，里面的提示都用它。</summary>
+        public static Style Tips(Palette p)
+        {
+            Style style = new Style(typeof(ToolTip));
+            style.Setters.Add(new Setter(Control.TemplateProperty,
+                GlassPopup(p, typeof(ToolTip), 8, new Thickness(10, 5, 10, 6), new FrameworkElementFactory(typeof(ContentPresenter)))));
+            style.Setters.Add(new Setter(Control.ForegroundProperty, p.Text));
+            style.Setters.Add(new Setter(Control.FontFamilyProperty, Font));
+            style.Setters.Add(new Setter(Control.FontSizeProperty, 12.0));
+            style.Setters.Add(new Setter(TextOptions.TextFormattingModeProperty, TextFormattingMode.Display));
+            style.Setters.Add(new Setter(TextOptions.TextRenderingModeProperty, TextRenderingMode.Grayscale));
+            style.Setters.Add(new Setter(ToolTip.HasDropShadowProperty, false));
+            style.Setters.Add(new Setter(ToolTip.HorizontalOffsetProperty, PopupShift));
+            style.Setters.Add(new Setter(ToolTip.VerticalOffsetProperty, -PopupMargin.Top));
+            style.Seal();
+            return style;
+        }
+
+        static MenuLook Look(Palette p)
+        {
+            MenuLook look;
+            if (menuLooks.TryGetValue(p, out look)) return look;
             FrameworkElementFactory items = new FrameworkElementFactory(typeof(StackPanel));
             items.SetValue(Panel.IsItemsHostProperty, true);
             items.SetValue(KeyboardNavigation.DirectionalNavigationProperty, KeyboardNavigationMode.Cycle);
-            body.AppendChild(items);
-            frame.AppendChild(body);
-            ControlTemplate menu = new ControlTemplate(typeof(ContextMenu));
-            menu.VisualTree = frame;
-            menu.Seal();
+            ControlTemplate menu = GlassPopup(p, typeof(ContextMenu), 12, new Thickness(4), items);
 
             FrameworkElementFactory row = new FrameworkElementFactory(typeof(Border), "Bd");
             row.SetValue(Border.BackgroundProperty, Brushes.Transparent);
@@ -383,19 +444,6 @@ namespace SessionBoard
             look.Check = p.Text;
             menuLooks[p] = look;
             return look;
-        }
-
-        static FrameworkElementFactory MenuLayer(Brush background, Brush border)
-        {
-            FrameworkElementFactory b = new FrameworkElementFactory(typeof(Border));
-            b.SetValue(Border.CornerRadiusProperty, new CornerRadius(MenuRadius));
-            if (background != null) b.SetValue(Border.BackgroundProperty, background);
-            if (border != null)
-            {
-                b.SetValue(Border.BorderBrushProperty, border);
-                b.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-            }
-            return b;
         }
 
         public static MenuItem MenuEntry(string header, Action action)
@@ -1210,6 +1258,80 @@ namespace SessionBoard
             ReleaseMouseCapture();
             Restyle();
             ScheduleHide();
+        }
+    }
+
+    /// <summary>token 用量的明细，放在提示框里：今天一共多少、分成哪四种，以及速度是怎么算的。</summary>
+    sealed class UsageTip : Grid
+    {
+        readonly TextBlock[] values = new TextBlock[6];
+
+        public UsageTip(Palette p)
+        {
+            Margin = new Thickness(2, 2, 2, 2);
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            string[] labels = { "今日 token", "缓存读取", "缓存写入", "输出", "输入", "每分钟（最近 " + UsageMeter.RateMinutes + " 分钟平均）" };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                // 四种用量是总数的细目，字浅一级。
+                Brush ink = i == 0 || i == labels.Length - 1 ? p.Text : p.Text2;
+                TextBlock label = Ui.Text(labels[i], 12, ink, FontWeights.Normal);
+                Ui.LineHeight(label, 20);
+                TextBlock value = Ui.Numeric("", 12, ink);
+                Ui.LineHeight(value, 20);
+                value.HorizontalAlignment = HorizontalAlignment.Right;
+                value.Margin = new Thickness(28, 0, 0, 0);
+                if (i == labels.Length - 1)
+                {
+                    Border line = new Border();
+                    line.Height = 1;
+                    line.Background = p.Separator;
+                    line.VerticalAlignment = VerticalAlignment.Top;
+                    line.Margin = new Thickness(0, 5, 0, 0);
+                    SetRow(line, i);
+                    SetColumnSpan(line, 2);
+                    Children.Add(line);
+                    label.Margin = new Thickness(0, 11, 0, 0);
+                    value.Margin = new Thickness(28, 11, 0, 0);
+                }
+                SetRow(label, i);
+                SetRow(value, i);
+                SetColumn(value, 1);
+                Children.Add(label);
+                Children.Add(value);
+                values[i] = value;
+            }
+        }
+
+        /// <summary>挂到 owner 上：出现在它的上边或下边（那边放不下就换另一边），离它 gap，字从 owner 左边往里 x 的地方开始。</summary>
+        public void Attach(FrameworkElement owner, bool above, double x, double gap)
+        {
+            ToolTip tip = new ToolTip();
+            tip.Content = this;
+            // 位置自己算：别的摆法在系统设成惯用右手时会变成右边对齐。这里给的大小和要还回去的位置都是物理像素。
+            tip.Placement = PlacementMode.Custom;
+            tip.HorizontalOffset = 0;
+            tip.VerticalOffset = 0;
+            tip.CustomPopupPlacementCallback = (popup, target, offset) =>
+            {
+                double scale = VisualTreeHelper.GetDpi(owner).DpiScaleX;
+                // 提示框四周有留给投影的边，字的左边还有描边、内边距和这里的 Margin，一共 13。
+                double left = (x - Ui.PopupMargin.Left - 13) * scale;
+                CustomPopupPlacement over = new CustomPopupPlacement(new Point(left, (Ui.PopupMargin.Bottom - gap) * scale - popup.Height), PopupPrimaryAxis.Horizontal);
+                CustomPopupPlacement under = new CustomPopupPlacement(new Point(left, target.Height + (gap - Ui.PopupMargin.Top) * scale), PopupPrimaryAxis.Horizontal);
+                return above ? new[] { over, under } : new[] { under, over };
+            };
+            owner.ToolTip = tip;
+            ToolTipService.SetInitialShowDelay(owner, 250);
+            ToolTipService.SetShowDuration(owner, 60000);
+        }
+
+        public void Show(Usage usage)
+        {
+            long[] numbers = { usage.Total, usage.CacheRead, usage.CacheWrite, usage.Output, usage.Input, usage.PerMinute };
+            for (int i = 0; i < numbers.Length; i++) values[i].Text = TokenText.Short(numbers[i]);
         }
     }
 }

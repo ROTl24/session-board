@@ -84,6 +84,7 @@ const OPENERS = ['explorer.exe', 'open', 'xdg-open'] as const
 const WINDOW_SOURCES = [
   'App.cs',
   'Board.cs',
+  'Usage.cs',
   'Theme.cs',
   'Native.cs',
   'Ui.cs',

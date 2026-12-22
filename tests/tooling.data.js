@@ -22,9 +22,12 @@ test('演示目录只能改写自身数据；切换场景清理旧 peer', () => 
   const running = JSON.parse(fs.readFileSync(path.join(dir, 'peers', 'demo-orders.json')))
   assert.equal(running.version, 2)
   assert.equal(running.turnId, 'demo-turn-demo-orders')
+  const requests = () => fs.readFileSync(path.join(dir, 'projects', 'demo.jsonl'), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line).message.id)
+  assert.deepEqual(requests(), ['demo-used', 'demo-used-now'])
   fs.writeFileSync(path.join(dir, 'window.json'), 'window preferences')
   write(dir, 'calm')
   assert.deepEqual(fs.readdirSync(path.join(dir, 'peers')), ['demo-orders.json'])
+  assert.deepEqual(requests(), ['demo-used'], '没有会话在运行时，最近也没有请求')
   write(dir, 'empty')
   assert.equal(fs.existsSync(path.join(dir, 'board.json')), false)
   assert.deepEqual(fs.readdirSync(path.join(dir, 'peers')), [])
@@ -54,14 +57,16 @@ test('已有非演示数据原样保留', () => {
   assert.equal(fs.readFileSync(path.join(dir, 'peers', 'real.json'), 'utf8'), 'real peer')
 })
 
-test('标记目录内的非演示 peer 也不能被删', () => {
-  const dir = path.join(root, 'foreign-peer')
-  write(dir, 'main')
-  const before = fs.readFileSync(path.join(dir, 'board.json'), 'utf8')
-  fs.writeFileSync(path.join(dir, 'peers', 'foreign.json'), 'keep')
-  assert.throws(() => write(dir, 'empty'), /非模拟数据/)
-  assert.equal(fs.readFileSync(path.join(dir, 'board.json'), 'utf8'), before)
-  assert.equal(fs.readFileSync(path.join(dir, 'peers', 'foreign.json'), 'utf8'), 'keep')
+test('标记目录内的非演示 peer 和会话记录也不能被删', () => {
+  for (const file of ['peers/foreign.json', 'projects/foreign.jsonl']) {
+    const dir = path.join(root, `foreign-${path.dirname(file)}`)
+    write(dir, 'main')
+    const before = fs.readFileSync(path.join(dir, 'board.json'), 'utf8')
+    fs.writeFileSync(path.join(dir, file), 'keep')
+    assert.throws(() => write(dir, 'empty'), /非模拟数据/)
+    assert.equal(fs.readFileSync(path.join(dir, 'board.json'), 'utf8'), before)
+    assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), 'keep')
+  }
 })
 
 test('链接边界在写入前被拒绝（模拟 lstat，不要求创建链接权限）', () => {

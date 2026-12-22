@@ -15,7 +15,7 @@ using System.Windows.Threading;
 namespace SessionBoard
 {
     /// <summary>
-    /// 完整窗口的内容：标题栏、会话列表、空状态。离屏渲染时不挂在窗口上。
+    /// 完整窗口的内容：标题栏、会话列表、空状态，最下面一行是今天的 token 用量。离屏渲染时不挂在窗口上。
     /// 玻璃只用在浮在内容上面的东西上：列表一直延伸到标题栏底下，停在最上面时标题栏和窗口底色连成一片；
     /// 往下滚后标题栏变成一条玻璃，透出底下模糊过的行。
     /// 标题栏里的火花对齐列表的图标列，切换的水滴左边对齐列表的文字列。
@@ -23,6 +23,7 @@ namespace SessionBoard
     sealed class FullView : Grid
     {
         const double HeaderHeight = 46;
+        const double FooterHeight = 36;
         const double SegHeight = 26;
 
         readonly IBoardHost host;
@@ -39,6 +40,13 @@ namespace SessionBoard
         readonly Grid emptyHost;
         string emptyTitle;
         bool barShown;
+
+        Border footerLine;
+        Grid usageRow;
+        Run usageTotal;
+        TextBlock usageRate;
+        UsageTip usageTip;
+        bool footerLineShown;
 
         Glass segThumb;
         Spring segX;
@@ -61,11 +69,13 @@ namespace SessionBoard
             TextElement.SetFontFamily(this, Ui.Font);
             TextElement.SetFontSize(this, 13);
             TextElement.SetForeground(this, p.Text);
+            Resources.Add(typeof(ToolTip), Ui.Tips(p));
 
             RowDefinitions.Add(new RowDefinition { Height = new GridLength(HeaderHeight) });
             RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            RowDefinitions.Add(new RowDefinition { Height = new GridLength(FooterHeight) });
 
-            // 列表铺满整个窗口，上面留出标题栏的高度。滚到标题栏底下的部分由 unseen 裁掉：
+            // 列表从窗口顶边铺到最下面那一行，上面留出标题栏的高度。滚到标题栏底下的部分由 unseen 裁掉：
             // 这样合成层上的转圈也跟着被裁掉，不会画到标题栏上面；标题栏的玻璃另外按 pane 画出这部分。
             scroller = new ScrollViewer();
             SetRowSpan(scroller, 2);
@@ -105,6 +115,9 @@ namespace SessionBoard
             bar.Children.Add(new Border { BorderBrush = glass.BarLine, BorderThickness = new Thickness(0, 0, 0, 1) });
             Children.Add(bar);
             Children.Add(BuildHeader());
+            UIElement footer = BuildFooter();
+            SetRow(footer, 2);
+            Children.Add(footer);
 
             OverlayScrollBar scroll = new OverlayScrollBar(scroller, p);
             SetRow(scroll, 1);
@@ -130,11 +143,17 @@ namespace SessionBoard
             System.Windows.Shapes.Rectangle blurred = (System.Windows.Shapes.Rectangle)bar.Children[0];
             blurred.Width = area.Width;
             blurred.Height = area.Height;
-            bool show = top > 0.5;
-            if (show == barShown) return;
-            barShown = show;
-            if (Spring.Instant) Ui.SetOpacity(bar, show ? 1 : 0);
-            else Ui.FadeOpacity(bar, show ? 1 : 0, show ? 180 : 240);
+            Reveal(bar, top > 0.5, ref barShown);
+            Reveal(footerLine, top < scroller.ScrollableHeight - 0.5, ref footerLineShown);
+        }
+
+        /// <summary>列表有一截在标题栏底下时出现玻璃条，下面还有没露出来的时出现分隔线。</summary>
+        static void Reveal(UIElement edge, bool show, ref bool shown)
+        {
+            if (show == shown) return;
+            shown = show;
+            if (Spring.Instant) Ui.SetOpacity(edge, show ? 1 : 0);
+            else Ui.FadeOpacity(edge, show ? 1 : 0, show ? 180 : 240);
         }
 
         /// <summary>离屏渲染用：直接滚到 y，看标题栏的玻璃。</summary>
@@ -354,6 +373,56 @@ namespace SessionBoard
             Refresh();
         }
 
+        // ───────────────────────── token 用量 ─────────────────────────
+
+        /// <summary>窗口最下面一行：左边是今天用掉的 token，对齐列表的文字；右边是现在每分钟用多少，对齐列表的时间。</summary>
+        UIElement BuildFooter()
+        {
+            Grid footer = new Grid();
+            footerLine = new Border();
+            footerLine.BorderBrush = glass.BarLine;
+            footerLine.BorderThickness = new Thickness(0, 1, 0, 0);
+            footerLine.Opacity = 0;
+            footer.Children.Add(footerLine);
+
+            usageRow = new Grid();
+            usageRow.Background = Brushes.Transparent;
+            footer.Children.Add(usageRow);
+            usageTotal = new Run();
+            usageTotal.Foreground = p.Text2;
+            TextBlock left = Ui.Numeric("", 12, p.Text3);
+            left.Inlines.Add(new Run("今日 "));
+            left.Inlines.Add(usageTotal);
+            left.Inlines.Add(new Run(" token"));
+            left.HorizontalAlignment = HorizontalAlignment.Left;
+            left.Margin = new Thickness(BoardRow.TextX, 0, 0, 0);
+            usageRow.Children.Add(left);
+            usageRate = Ui.Numeric("", 12, p.Text2);
+            usageRate.HorizontalAlignment = HorizontalAlignment.Right;
+            usageRate.Margin = new Thickness(0, 0, BoardRow.End, 0);
+            usageRow.Children.Add(usageRate);
+            usageTip = new UsageTip(p);
+            usageTip.Attach(usageRow, true, BoardRow.TextX, 4);
+            // 第一遍还没数完，或者这台电脑上没有会话记录时，什么都不写。
+            Ui.Show(usageRow, false, false);
+            Ui.Show(usageRate, false, false);
+            return footer;
+        }
+
+        /// <summary>换上最新的用量。数字直接换，不做动画；速度在有请求时才出现。</summary>
+        public void ShowUsage()
+        {
+            if (!host.Usage.HasValue) return;
+            Usage usage = host.Usage.Value;
+            bool animate = window != null && window.IsVisible;
+            usageTip.Show(usage);
+            usageTotal.Text = TokenText.Short(usage.Total);
+            // 速度没有了时不擦掉数字，让它淡出去。
+            if (usage.PerMinute > 0) usageRate.Text = TokenText.Rate(usage.PerMinute);
+            Ui.Show(usageRow, true, animate);
+            Ui.Show(usageRate, usage.PerMinute > 0, animate);
+        }
+
         // ───────────────────────── 列表 ─────────────────────────
 
         public void Refresh()
@@ -369,6 +438,7 @@ namespace SessionBoard
             else if (view.Visible > 0) ShowEmpty(null, null);
             else if (starred) ShowEmpty("还没有关注的会话", "在「全部」里点会话右端的星标");
             else ShowEmpty("24 小时内没有会话活动", null);
+            ShowUsage();
         }
 
         /// <summary>没有会话可列时，窗口中间写清楚原因；title 为 null 时收起。</summary>
@@ -383,7 +453,8 @@ namespace SessionBoard
             StackPanel panel = new StackPanel();
             panel.HorizontalAlignment = HorizontalAlignment.Center;
             panel.VerticalAlignment = VerticalAlignment.Center;
-            panel.Margin = new Thickness(20, 0, 20, HeaderHeight);
+            // 标题栏比最下面一行高，往上提一点，正好在整个窗口的中间。
+            panel.Margin = new Thickness(20, 0, 20, HeaderHeight - FooterHeight);
             FrameworkElement spark = Ui.Spark(p.Clay, 33);
             spark.Margin = new Thickness(0, 0, 0, 16);
             panel.Children.Add(spark);
@@ -1059,6 +1130,11 @@ namespace SessionBoard
         public void Refresh()
         {
             if (view != null) view.Refresh();
+        }
+
+        public void ShowUsage()
+        {
+            view.ShowUsage();
         }
 
         public void RememberBounds()

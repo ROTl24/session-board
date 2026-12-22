@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Threading;
 
 namespace SessionBoard
@@ -32,6 +33,7 @@ namespace SessionBoard
             StaleRunning();
             FoldedRowsReady();
             ShadowsArePictures();
+            TokenUsage();
 
             Console.WriteLine("Window interaction tests: " + (checks - failures) + " passed, " + failures + " failed");
             return failures == 0 ? 0 : 1;
@@ -280,6 +282,54 @@ namespace SessionBoard
             Check(glass.ActualWidth == 300, "玻璃从很窄变宽时投影都画得出来");
         }
 
+        /// <summary>今天的 token 用量和现在的速度：完整窗口写在最下面一行，浮窗写在工具条上。</summary>
+        static void TokenUsage()
+        {
+            FakeHost host = new FakeHost(Session("usage", Group.Running));
+            FullView full = new FullView(host, null, Theme.Current);
+            IslandView island = new IslandView(host, null, Theme.Current, false, null);
+            full.Refresh();
+            double bare = island.ToolbarWidth;
+            Check(!Shows(full, "token") && !Shows(island, "/分"), "还没数出用量时两边都不写");
+
+            Action<long, long> use = (total, rate) =>
+            {
+                host.Usage = new Usage { CacheRead = total, PerMinute = rate };
+                full.ShowUsage();
+                island.ShowUsage();
+            };
+            use(285000000, 1180000);
+            double wide = island.ToolbarWidth;
+            Check(Shows(full, "今日 2.85 亿 token") && Shows(full, "118 万/分"), "完整窗口写今日用量和速度");
+            Check(Shows(island, "2.85 亿") && Shows(island, "118 万/分") && wide > bare, "浮窗工具条加宽，写今日用量和速度");
+            use(286000000, 85000);
+            Check(Shows(island, "2.86 亿") && Shows(island, "8.5 万/分") && island.ToolbarWidth == wide, "速度的位数变了，工具条不跟着变宽变窄");
+
+            use(286000000, 0);
+            double idle = island.ToolbarWidth;
+            Check(Shows(full, "2.86 亿") && !Shows(full, "/分"), "没有请求时完整窗口只写今日用量");
+            Check(Shows(island, "2.86 亿") && !Shows(island, "/分") && bare < idle && idle < wide, "没有请求时工具条收窄，只写今日用量");
+
+            use(286000000, 1180000);
+            host.Store.Snapshot.WrittenAt = Clock.Now() - 10 * 60000;
+            full.Refresh();
+            island.Refresh();
+            Check(Shows(island, "停在") && !Shows(island, "2.86 亿") && !Shows(island, "/分"), "看板停更时，工具条改写停在什么时候");
+            Check(Shows(full, "2.86 亿"), "看板停更不影响用量，完整窗口照常写");
+            use(287000000, 1180000);
+            Check(Shows(island, "停在") && !Shows(island, "2.87 亿"), "停更时用量有变化，工具条上的字也不换");
+            host.Store.Snapshot.WrittenAt = Clock.Now();
+            island.Refresh();
+            Check(Shows(island, "2.87 亿") && Shows(island, "118 万/分") && !Shows(island, "停在") && island.ToolbarWidth == wide, "恢复更新后换回最新的用量");
+        }
+
+        static bool Shows(DependencyObject root, string text)
+        {
+            // 一行里有几种颜色时字写在几个 Run 里，TextBlock.Text 是空的，要从内容里取。
+            return Descendants(root).OfType<TextBlock>().Any(block => new TextRange(block.ContentStart, block.ContentEnd).Text.Contains(text) &&
+                new[] { block }.Concat(Ancestors(block)).OfType<UIElement>().All(part => part.Visibility == Visibility.Visible));
+        }
+
         static int Spinners(DependencyObject root)
         {
             return Descendants(root).OfType<Spinner>().Count();
@@ -342,6 +392,7 @@ namespace SessionBoard
 
             public BoardStore Store { get { return store; } }
             public Settings Settings { get { return settings; } }
+            public Usage? Usage { get; set; }
             public bool Quitting { get { return false; } }
             public void SaveSettings() { }
             public void OpenSession(Row row) { Actions.Add("open:" + row.Id); }
