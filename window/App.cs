@@ -411,6 +411,8 @@ namespace SessionBoard
                 double width = 460;
                 double height = o.Mode == "island" ? o.Height : 800;
                 Canvas scene = new Canvas();
+                // 和真窗口在这个缩放比例的屏幕上一样排版、对齐像素。
+                VisualTreeHelper.SetRootDpi(scene, new DpiScale(o.Scale, o.Scale));
                 scene.Width = width;
                 scene.Height = height;
                 scene.Background = Theme.Solid(Theme.Hex(p.Dark ? "#0B0B0C" : "#EDEDEF"));

@@ -30,6 +30,8 @@ namespace SessionBoard
             HiddenSessionStaysQuiet();
             StaleReasonRefresh();
             StaleRunning();
+            FoldedRowsReady();
+            ShadowsArePictures();
 
             Console.WriteLine("Window interaction tests: " + (checks - failures) + " passed, " + failures + " failed");
             return failures == 0 ? 0 : 1;
@@ -243,6 +245,39 @@ namespace SessionBoard
             full.Refresh();
             island.Refresh();
             Check(Spinners(full) == 2 && Spinners(FindButton(island, silent.Project)) == 1, "数据恢复更新后重新转圈");
+        }
+
+        /// <summary>第一次排一行要一毫秒多：收着的行要趁空闲先排好，展开时不能再一起排。</summary>
+        static void FoldedRowsReady()
+        {
+            FakeHost host = new FakeHost(Enumerable.Range(0, 20).Select(i => Session("folded-" + i, Group.Stopped)).ToArray());
+            FullView view = new FullView(host, null, Theme.Current);
+            view.Refresh();
+            Size size = new Size(380, 700);
+            view.Measure(size);
+            view.Arrange(new Rect(size));
+            Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.SystemIdle, new Action(delegate { }));
+            BoardRow[] rows = Descendants(view).OfType<BoardRow>().ToArray();
+            Check(rows.Length == 20 && rows.All(row => row.Ready), "收着的会话空闲时已经排好版");
+            Check(rows.All(row => row.Root.Visibility == Visibility.Collapsed), "排好版的会话仍然收着");
+        }
+
+        /// <summary>DropShadowEffect 每一帧都重新模糊，展开几张卡片就赶不上屏幕刷新：浮窗里不能用。</summary>
+        static void ShadowsArePictures()
+        {
+            FakeHost host = new FakeHost(Enumerable.Range(0, 6).Select(i => Session("shadow-" + i, Group.Done)).ToArray());
+            IslandView view = new IslandView(host, null, Theme.Current, true, null);
+            view.Open();
+            UIElement[] parts = Descendants(view).OfType<UIElement>().ToArray();
+            Check(parts.OfType<GlassShadow>().Count() > 6 && parts.All(part => part.Effect == null), "浮窗的投影是画好的图，没有实时模糊");
+
+            Glass glass = new Glass(Theme.Glass(Theme.Current, Clarity.Regular, true).Floating, 18);
+            foreach (double width in new[] { 0, 0.5, 1, 17, 300 })
+            {
+                glass.Measure(new Size(width, 36));
+                glass.Arrange(new Rect(0, 0, width, 36));
+            }
+            Check(glass.ActualWidth == 300, "玻璃从很窄变宽时投影都画得出来");
         }
 
         static int Spinners(DependencyObject root)

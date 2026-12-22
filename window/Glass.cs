@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -7,6 +8,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using WinComp = Windows.UI.Composition;
 
 namespace SessionBoard
@@ -20,8 +22,7 @@ namespace SessionBoard
     sealed class Glass : Grid
     {
         readonly GlassSkin skin;
-        readonly Grid shadowHost;
-        readonly Border[] casters;
+        readonly GlassShadow shadow;
         readonly Border tint;
         readonly Border fill;
         readonly Border lamp;
@@ -39,24 +40,8 @@ namespace SessionBoard
         {
             this.skin = skin;
 
-            // 投影只画在形状外面：玻璃是半透明的，底下压着投影源的话会透出一块灰。
-            shadowHost = new Grid();
-            shadowHost.IsHitTestVisible = false;
-            casters = new Border[skin.Shadows.Length];
-            for (int i = 0; i < casters.Length; i++)
-            {
-                ShadowSpec s = skin.Shadows[i];
-                Border caster = new Border();
-                caster.Background = Brushes.Black;
-                // 往里收的这一截就是 CSS 的负扩散，再多收 1px，裁掉形状后边缘不会留下一圈黑边。
-                caster.Margin = new Thickness(s.Spread + 1);
-                // 玻璃自己不对齐整像素时（变形中的胶囊），投影照常对齐，和其他玻璃一样。
-                caster.UseLayoutRounding = true;
-                caster.Effect = Ui.Shadow(skin.ShadowColor, s.Opacity, s.Blur, s.Depth);
-                casters[i] = caster;
-                shadowHost.Children.Add(caster);
-            }
-            Children.Add(shadowHost);
+            shadow = new GlassShadow(skin);
+            Children.Add(shadow);
 
             tint = Layer(skin.Background, 1);
             tint.IsHitTestVisible = true;
@@ -133,7 +118,7 @@ namespace SessionBoard
         /// <summary>投影深浅，0 到 1。叠起时前面的卡片投影要淡，不然后面那张露出的边会被压成一道灰条。</summary>
         public double ShadowLevel
         {
-            set { shadowHost.Opacity = Math.Max(0, Math.Min(1, value)); }
+            set { shadow.Level = Math.Max(0, Math.Min(1, value)); }
         }
 
         /// <summary>点亮的程度，0 到 1：盖上不透明的陶土色，细环和高光跟着换。</summary>
@@ -203,7 +188,7 @@ namespace SessionBoard
         void SetRadius(double r)
         {
             radius = r;
-            foreach (Border b in casters) b.CornerRadius = new CornerRadius(Math.Max(0, r - b.Margin.Left));
+            shadow.Radius = r;
             foreach (Border b in new[] { tint, fill, lamp, glint, press, ring, lampRing }) b.CornerRadius = new CornerRadius(r);
             Reshape();
         }
@@ -214,10 +199,238 @@ namespace SessionBoard
             double h = ActualHeight;
             if (w <= 0 || h <= 0) return;
             double r = Math.Min(radius, Math.Min(w, h) / 2);
-            shadowHost.Clip = new CombinedGeometry(GeometryCombineMode.Exclude,
-                new RectangleGeometry(new Rect(-80, -80, w + 160, h + 160)),
-                new RectangleGeometry(new Rect(0, 0, w, h), r, r));
             Content.Clip = clipContent ? new RectangleGeometry(new Rect(0, 0, w, h), r, r) : null;
+        }
+    }
+
+    /// <summary>
+    /// 玻璃外面的投影。按玻璃的大小、圆角和屏幕缩放比例算成一张图，动画里每帧只贴图。
+    /// 不用 DropShadowEffect：旁边有东西在动，它每帧都要重新模糊。展开六张卡片时一帧要模糊十几次，
+    /// 显卡忙的时候一帧要画二十毫秒，赶不上屏幕刷新。
+    /// 图里挖掉了玻璃自己的形状：玻璃是半透明的，底下压着投影会透出一块灰。
+    /// </summary>
+    sealed class GlassShadow : FrameworkElement
+    {
+        sealed class Sheet
+        {
+            public GlassSkin Skin;
+            public Size Size;
+            public double Radius;
+            public double Scale;
+            public BitmapSource Image;
+            /// <summary>这张图贴在哪（DIP，相对玻璃左上角）。</summary>
+            public Rect Area;
+        }
+
+        /// <summary>最近算出的几张。卡片都一样大，共用一张；工具条变形时每帧一个大小，旧的随后丢掉。</summary>
+        static readonly List<Sheet> recent = new List<Sheet>();
+        const int Keep = 6;
+
+        readonly GlassSkin skin;
+        readonly ImageBrush brush = new ImageBrush();
+        double radius;
+
+        public GlassShadow(GlassSkin skin)
+        {
+            this.skin = skin;
+            IsHitTestVisible = false;
+        }
+
+        /// <summary>玻璃的圆角。</summary>
+        public double Radius
+        {
+            set
+            {
+                if (value == radius) return;
+                radius = value;
+                InvalidateVisual();
+            }
+        }
+
+        /// <summary>深浅，0 到 1。改的是画刷的透明度，不用为它多垫一层。</summary>
+        public double Level
+        {
+            set { brush.Opacity = value; }
+        }
+
+        protected override void OnDpiChanged(DpiScale before, DpiScale now)
+        {
+            base.OnDpiChanged(before, now);
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (skin.Shadows.Length == 0 || RenderSize.Width <= 0 || RenderSize.Height <= 0) return;
+            double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+            Sheet sheet = recent.Find(x => x.Skin == skin && x.Size == RenderSize && x.Radius == radius && x.Scale == scale);
+            if (sheet == null) sheet = Draw(skin, RenderSize, radius, scale);
+            else recent.Remove(sheet);
+            recent.Insert(0, sheet);
+            if (recent.Count > Keep) recent.RemoveAt(Keep);
+            brush.ImageSource = sheet.Image;
+            dc.DrawRectangle(brush, null, sheet.Area);
+        }
+
+        static Sheet Draw(GlassSkin skin, Size size, double radius, double scale)
+        {
+            double w = size.Width * scale;
+            double h = size.Height * scale;
+            double r = Math.Min(radius * scale, Math.Min(w, h) / 2);
+            // 投影超出玻璃多远：左右、上、下各取最远的那一层，对齐整像素。
+            double beside = 0, above = 0, below = 0;
+            foreach (ShadowSpec s in skin.Shadows)
+            {
+                double reach = s.Blur - Inset(s);
+                beside = Math.Max(beside, reach);
+                above = Math.Max(above, reach - s.Depth);
+                below = Math.Max(below, reach + s.Depth);
+            }
+            int left = (int)Math.Ceiling(beside * scale);
+            int top = (int)Math.Ceiling(above * scale);
+            int columns = (int)Math.Ceiling(w) + 2 * left;
+            int rows = (int)Math.Ceiling(h) + top + (int)Math.Ceiling(below * scale);
+            Blur[] blurs = skin.Shadows.Select(s =>
+            {
+                double inset = Inset(s) * scale;
+                Rect source = new Rect(left + inset, top + inset + s.Depth * scale, Math.Max(0, w - 2 * inset), Math.Max(0, h - 2 * inset));
+                return new Blur(source, Math.Max(0, r - inset), s.Blur * scale / 3, s.Opacity, columns);
+            }).ToArray();
+
+            Color c = skin.ShadowColor;
+            int[] pixels = new int[columns * rows];
+            // 这一行每个像素还透过多少光：几层投影叠在一起是相乘。
+            double[] clear = new double[columns];
+            for (int y = 0; y < rows; y++)
+            {
+                for (int x = 0; x < columns; x++) clear[x] = 1;
+                foreach (Blur blur in blurs) blur.Darken(clear, y + 0.5);
+                for (int x = 0; x < columns; x++)
+                {
+                    double a = (1 - clear[x]) * (1 - Cover(x + 0.5 - left, y + 0.5 - top, w, h, r));
+                    pixels[y * columns + x] = (int)(a * 255 + 0.5) << 24 | (int)(a * c.R + 0.5) << 16 | (int)(a * c.G + 0.5) << 8 | (int)(a * c.B + 0.5);
+                }
+            }
+            Sheet sheet = new Sheet();
+            sheet.Skin = skin;
+            sheet.Size = size;
+            sheet.Radius = radius;
+            sheet.Scale = scale;
+            sheet.Image = BitmapSource.Create(columns, rows, 96, 96, PixelFormats.Pbgra32, null, pixels, columns * 4);
+            sheet.Image.Freeze();
+            sheet.Area = new Rect(-left / scale, -top / scale, columns / scale, rows / scale);
+            return sheet;
+        }
+
+        /// <summary>投影源比玻璃四边各小多少：CSS 的负扩散，再多收 1px，玻璃边上不会留下一圈黑边。</summary>
+        static double Inset(ShadowSpec s)
+        {
+            return s.Spread + 1;
+        }
+
+        /// <summary>以 (x, y) 为中心的那个像素被 w×h、圆角 r 的玻璃盖住多少。</summary>
+        static double Cover(double x, double y, double w, double h, double r)
+        {
+            double dx = Math.Abs(x - w / 2) - (w / 2 - r);
+            double dy = Math.Abs(y - h / 2) - (h / 2 - r);
+            double outside = dx > 0 && dy > 0 ? Math.Sqrt(dx * dx + dy * dy) - r : Math.Max(dx, dy) - r;
+            return Math.Max(0, Math.Min(1, 0.5 - outside));
+        }
+
+        /// <summary>
+        /// 一层投影：圆角矩形按高斯分布模糊开。σ 取模糊半径的三分之一，和 DropShadowEffect 画出来的一样。
+        /// 矩形的高斯模糊可以横竖分开算。圆角按高度切成薄片，上下对称的两片是一个窄一点的矩形的两截；
+        /// 中间的直边是最后一片。一个像素的浓度就是各片“横向 × 纵向”加起来，要算多少和模糊半径无关。
+        /// </summary>
+        sealed class Blur
+        {
+            /// <summary>标准正态分布的累积函数，从 -Tail 到 Tail，每 1 分成 Steps 格。</summary>
+            const int Tail = 4;
+            const int Steps = 128;
+            static readonly double[] phi = Cumulative();
+
+            readonly Rect source;
+            readonly double r;
+            readonly double sigma;
+            readonly double opacity;
+            readonly int slices;
+            /// <summary>每一片在每一列上的横向浓度。</summary>
+            readonly double[][] across;
+            readonly double[] sum;
+
+            public Blur(Rect source, double radius, double sigma, double opacity, int columns)
+            {
+                this.source = source;
+                this.sigma = sigma;
+                this.opacity = opacity;
+                r = Math.Min(radius, Math.Min(source.Width, source.Height) / 2);
+                // 薄片比 σ 薄得多，再细也看不出差别。
+                slices = (int)Math.Ceiling(3 * r / sigma);
+                sum = new double[columns];
+                across = new double[slices + 1][];
+                for (int i = 0; i <= slices; i++)
+                {
+                    // 圆弧在这一片里平均往里缩多少。
+                    double indent = i < slices ? r - (Arc(r - Edge(i)) - Arc(r - Edge(i + 1))) / (Edge(i + 1) - Edge(i)) : 0;
+                    across[i] = new double[columns];
+                    for (int x = 0; x < columns; x++) across[i][x] = Between(x + 0.5, source.Left + indent, source.Right - indent);
+                }
+            }
+
+            /// <summary>第 i 片的外沿离上下边多远。</summary>
+            double Edge(int i)
+            {
+                return slices == 0 ? 0 : i * r / slices;
+            }
+
+            /// <summary>圆从圆心到高度 t 之间的半边面积。</summary>
+            double Arc(double t)
+            {
+                return (t * Math.Sqrt(Math.Max(0, r * r - t * t)) + r * r * Math.Asin(Math.Min(1, t / r))) / 2;
+            }
+
+            /// <summary>把这一层叠进中心高度是 y 的那一行。</summary>
+            public void Darken(double[] clear, double y)
+            {
+                Array.Clear(sum, 0, sum.Length);
+                for (int i = 0; i <= slices; i++)
+                {
+                    double down = i < slices
+                        ? Between(y, source.Top + Edge(i), source.Top + Edge(i + 1)) + Between(y, source.Bottom - Edge(i + 1), source.Bottom - Edge(i))
+                        : Between(y, source.Top + r, source.Bottom - r);
+                    if (down < 0.0002) continue;
+                    double[] row = across[i];
+                    for (int x = 0; x < sum.Length; x++) sum[x] += down * row[x];
+                }
+                for (int x = 0; x < sum.Length; x++) clear[x] *= 1 - opacity * sum[x];
+            }
+
+            /// <summary>高斯分布以 at 为中心时，落在 from 到 to 之间的比例。</summary>
+            double Between(double at, double from, double to)
+            {
+                return Phi((to - at) / sigma) - Phi((from - at) / sigma);
+            }
+
+            static double Phi(double x)
+            {
+                double at = (x + Tail) * Steps;
+                if (at <= 0) return 0;
+                int i = (int)at;
+                return i >= phi.Length - 1 ? 1 : phi[i] + (phi[i + 1] - phi[i]) * (at - i);
+            }
+
+            static double[] Cumulative()
+            {
+                double[] table = new double[2 * Tail * Steps + 1];
+                for (int i = 1; i < table.Length; i++)
+                {
+                    double x = (i - 0.5) / Steps - Tail;
+                    table[i] = table[i - 1] + Math.Exp(-x * x / 2);
+                }
+                double total = table[table.Length - 1];
+                for (int i = 0; i < table.Length; i++) table[i] /= total;
+                return table;
+            }
         }
     }
 

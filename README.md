@@ -10,7 +10,7 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/version-0.2.29-D97757?style=flat-square" alt="Version 0.2.29" />
+  <img src="https://img.shields.io/badge/version-0.2.30-D97757?style=flat-square" alt="Version 0.2.30" />
   <img src="https://img.shields.io/badge/Claude_Desktop-Plugin-1F1E1D?style=flat-square" alt="Claude Desktop Plugin" />
   <img src="https://img.shields.io/badge/platform-Windows_10_%2F_11-2A78D6?style=flat-square" alt="Windows 10 / 11" />
   <img src="https://img.shields.io/badge/UI-WPF_%2B_Composition-2E9E4F?style=flat-square" alt="WPF + Windows.UI.Composition" />
@@ -319,6 +319,7 @@ flowchart LR
 - **按需编译与自动热替换**：独立窗口源码位于 `window/`（C# 5 + WPF）。首次打开时，插件调用 Windows 自带 `csc.exe`，引用 `System32\WinMetadata` 并嵌入 `window/app.manifest`（`PerMonitorV2`），编译生成 `SessionBoard-<源码哈希>.exe` 缓存于数据目录的 `window/` 下。源码未变直接复用；源码更新后自动重新编译，新实例启动时通知旧版本退出并清理旧 exe，单实例互斥唤醒。
 - **双层窗口的玻璃浮窗**：Windows 的分层透明窗口拿不到只铺在局部圆角形状下的系统模糊，所以浮窗由两层窗口组成：前面是画着色、细环、高光和文字的分层窗口，正下方是一个用 `Windows.UI.Composition` 宿主背景画刷的模糊层窗口，模糊只铺在每块玻璃的圆角形状下，形状之外点击直接穿透到下面的窗口；拖动时两个窗口在同一次提交里移动。
 - **玻璃配方**：从下往上是形状外面的投影、半透明底色、上沿淡出的柔光、点亮时的陶土色、跟着指针的高光、内容和一圈 1px 细环（最暗处在纯黑桌面上也看得见），数值都在 `window/Theme.cs`。系统模糊的强度是固定的，清透 / 标准 / 雾面三档的差别在底色的浓淡。弹出菜单底下没有系统模糊，用同样的画法配不透明底色。
+- **动画跟得上刷新**：每块玻璃的投影按大小、圆角和屏幕缩放比例算成一张图，一样大的卡片共用一张，动画里每帧只贴图，不实时模糊。显卡被别的程序占满时，展开卡片也基本不掉帧。完整窗口里收着的会话趁空闲先排好版，第一次展开时窗口不会卡住。
 - **零重绘合成层转圈**：运行中的转圈动画直接托管在顶层 `Windows.UI.Composition` 合成层，由 Windows 系统合成器独立驱动旋转，有会话运行时 WPF 主线程无需每帧重绘。
 
 文件归属、时间字段和两端编码的约定见 [IPC 协议说明](docs/IPC.md)。
