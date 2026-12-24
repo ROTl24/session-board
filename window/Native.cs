@@ -36,6 +36,12 @@ namespace SessionBoard
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern bool MoveFileEx(string existing, string replacement, int flags);
 
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetCurrentThread();
+
+        [DllImport("kernel32.dll")]
+        static extern bool SetThreadPriority(IntPtr thread, int priority);
+
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
         static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
 
@@ -424,6 +430,13 @@ namespace SessionBoard
         public static void AllowAnyForeground()
         {
             AllowSetForegroundWindow(-1);
+        }
+
+        /// <summary>让当前线程只用别人空出来的处理器和磁盘：数几十 GB 的旧记录时，不拖慢正在用的程序。</summary>
+        public static void WorkInBackground()
+        {
+            const int backgroundBegin = 0x00010000;
+            SetThreadPriority(GetCurrentThread(), backgroundBegin);
         }
 
         /// <summary>用临时文件整体替换目标文件，读的一方不会读到写了一半的内容。</summary>

@@ -9,7 +9,7 @@
 )
 # 录一段浮窗的演示 GIF：用模拟数据（data.js）启动真实的窗口程序，主显示器上铺一张假壁纸挡住桌面，
 # 按下面的时间线改数据、移动和点击鼠标，ffmpeg 录下顶边正中这块区域再转成 GIF。
-# 录制时会接管鼠标约 20 秒，期间不要动鼠标。需要 Node.js 和 ffmpeg。
+# 录制时会接管鼠标约 20 秒，期间不要动鼠标。需要 Node.js 22.13 以上和 ffmpeg。
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 # 编译失败时在加载桌面 API、启动录屏和接管鼠标之前停止。
@@ -80,6 +80,9 @@ function Write-Scene([string]$name) {
 function Spot([double]$x, [double]$y) {
   return @(($islandX + $x * $s), ($islandY + $y * $s))
 }
+# 工具条上的铃铛，和用量、按钮之间的分隔线。
+$bell = Spot 300 32
+$grip = Spot 207 32
 
 $clock = [Diagnostics.Stopwatch]::new()
 function At([int]$ms) {
@@ -153,7 +156,7 @@ try {
   if (-not $ready.WaitOne(20000)) { throw '假壁纸窗口没能打开' }
 
   [DemoInput]::SetCursorPos($regionX + [int](0.82 * $regionW), [int](0.86 * $regionH)) | Out-Null
-  $app = Start-Process $exe -ArgumentList '--data', "`"$dir`"", '--projects', "`"$dir\projects`"", '--theme', $Theme -PassThru
+  $app = Start-Process $exe -ArgumentList '--data', "`"$dir`"", '--projects', "`"$dir\projects`"", '--home', "`"$dir\home`"", '--theme', $Theme -PassThru
   Start-Sleep -Milliseconds 2500
 
   $info = New-Object Diagnostics.ProcessStartInfo $ffmpeg
@@ -169,7 +172,7 @@ try {
   # 一个会话跑完：铃铛摇、提醒卡片落下。
   At 700;   Write-Scene 'live-1'
   # 点铃铛打开卡片栈，再点卡片栈展开成列表。
-  At 2600;  Move-To (Spot 240 33) 700
+  At 2600;  Move-To $bell 700
   At 3500;  Click
   At 4500;  Move-To (Spot 188 83) 500
   At 5200;  Click
@@ -177,12 +180,12 @@ try {
   At 6300;  Write-Scene 'live-2'
   At 6500;  Move-To (Spot 188 260) 700
   # 收起列表，把工具条拖到屏幕顶边吸成胶囊。
-  At 9000;  Move-To (Spot 240 33) 600
+  At 9000;  Move-To $bell 600
   At 9800;  Click
-  # 抓状态图标和按钮之间的分隔线，到了马上按下：停在图标或按钮上 250 毫秒会弹出提示框，录进去不好看。
-  At 10800; Move-To (Spot 150 33) 450
+  # 抓用量和按钮之间的分隔线，到了马上按下：停在图标或按钮上 250 毫秒会弹出提示框，录进去不好看。
+  At 10800; Move-To $grip 450
   At 11300; [DemoInput]::Down()
-  Move-To @(($islandX + 150 * $s), (23 * $s)) 700
+  Move-To @($grip[0], (23 * $s)) 700
   Start-Sleep -Milliseconds 120
   [DemoInput]::Up()
   # 指针离开胶囊收回，移进去又展开。

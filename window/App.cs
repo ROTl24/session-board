@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -17,8 +19,15 @@ namespace SessionBoard
     {
         BoardStore Store { get; }
         Settings Settings { get; }
-        /// <summary>今天的 token 用量；还没数完第一遍时是 null。</summary>
+        /// <summary>今天的 token 用量，勾了的工具加在一起；还没数完第一遍时是 null。</summary>
         Usage? Usage { get; }
+        /// <summary>某一天各工具用掉的 token，按 Tool 的顺序放；去掉了的工具是 0。</summary>
+        long[] UsageOn(DateTime day);
+        /// <summary>显示着的工具里，有订阅额度的那几个。</summary>
+        IList<ToolQuota> Quotas { get; }
+        /// <summary>这台电脑上找到的工具，和显示不显示。</summary>
+        IDictionary<Tool, bool> Found { get; }
+        void Choose(Tool tool, bool shown);
         bool Quitting { get; }
         void SaveSettings();
         void OpenSession(Row row);
@@ -38,9 +47,13 @@ namespace SessionBoard
     sealed class Options
     {
         public bool Launch;
+        /// <summary>数过去每天的 token，数完就退出，不开窗口。</summary>
+        public bool CountDays;
         public string Data;
         /// <summary>Claude Code 的会话记录目录，数 token 用量用。</summary>
         public string Projects;
+        /// <summary>用户目录，别的工具的数据都在它下面。</summary>
+        public string Home;
         public string Render;
         public string Mode = "full";
         public bool? Dark;
@@ -51,6 +64,8 @@ namespace SessionBoard
         /// <summary>完整窗口的列表往下滚多少（DIP），看标题栏的玻璃。</summary>
         public double Scroll;
         public double Scale = 2;
+        /// <summary>完整窗口画多宽，浮窗的场景画多高（DIP）。</summary>
+        public double Width = 380;
         public double Height = 440;
 
         public static Options Parse(string[] args)
@@ -63,9 +78,11 @@ namespace SessionBoard
                 switch (a)
                 {
                     case "--launch": o.Launch = true; break;
+                    case "--count-days": o.CountDays = true; break;
                     case "--idle-open": o.IdleOpen = true; break;
                     case "--data": o.Data = next; i++; break;
                     case "--projects": o.Projects = next; i++; break;
+                    case "--home": o.Home = next; i++; break;
                     case "--render": o.Render = next; i++; break;
                     case "--mode": o.Mode = next; i++; break;
                     case "--theme": o.Dark = next == "dark"; i++; break;
@@ -73,16 +90,16 @@ namespace SessionBoard
                     case "--view": o.View = next; i++; break;
                     case "--glass": o.Glass = next == "clear" ? Clarity.Clear : next == "frosted" ? Clarity.Frosted : Clarity.Regular; i++; break;
                     case "--scale": o.Scale = double.Parse(next, System.Globalization.CultureInfo.InvariantCulture); i++; break;
+                    case "--width": o.Width = double.Parse(next, System.Globalization.CultureInfo.InvariantCulture); i++; break;
                     case "--height": o.Height = double.Parse(next, System.Globalization.CultureInfo.InvariantCulture); i++; break;
                     case "--scroll": o.Scroll = double.Parse(next, System.Globalization.CultureInfo.InvariantCulture); i++; break;
                 }
             }
-            if (string.IsNullOrEmpty(o.Data))
-            {
-                o.Data = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                    ".claude", "plugins", "data", "session-board-session-board");
-            }
+            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrEmpty(o.Data)) o.Data = System.IO.Path.Combine(profile, ".claude", "plugins", "data", "session-board-session-board");
             o.Data = System.IO.Path.GetFullPath(o.Data);
+            // 离屏渲染是拿演示数据截图用的，没有指明时不碰用户自己的数据。
+            o.Home = System.IO.Path.GetFullPath(o.Home ?? (o.Render == null ? profile : System.IO.Path.Combine(o.Data, "home")));
             // 插件的数据目录是 <Claude 配置目录>/plugins/data/<插件>，会话记录在 <Claude 配置目录>/projects。
             o.Projects = System.IO.Path.GetFullPath(o.Projects ?? System.IO.Path.Combine(o.Data, @"..\..\..\projects"));
             return o;
@@ -96,7 +113,7 @@ namespace SessionBoard
         {
             // 清单里声明了按每块显示器的缩放比例画；没有目标框架信息的程序，WPF 默认不跟着换比例，要在用到 WPF 之前打开。
             AppContext.SetSwitch("Switch.System.Windows.DoNotScaleForDpiChanges", false);
-            // 同样的原因，超过 260 个字符的路径默认打不开，要在用到文件之前放开（见 UsageMeter.LongPath）。
+            // 同样的原因，超过 260 个字符的路径默认打不开，要在用到文件之前放开（见 LogUsage.LongPath）。
             AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
             AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
             Options o;
@@ -111,6 +128,7 @@ namespace SessionBoard
             }
 
             if (o.Launch) return Relaunch(o);
+            if (o.CountDays) return DayCounter.Run(o);
             if (o.Render != null) return Render.Run(o);
             return RunApp(o);
         }
@@ -135,6 +153,15 @@ namespace SessionBoard
                 Console.Error.WriteLine("启动看板窗口失败：" + e.Message);
                 return 1;
             }
+        }
+
+        /// <summary>另开一个进程数过去每天的 token，见 DayCounter。</summary>
+        public static Process CountDays(Options o)
+        {
+            ProcessStartInfo info = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName,
+                "--count-days --data \"" + o.Data + "\" --projects \"" + o.Projects + "\" --home \"" + o.Home + "\"");
+            info.UseShellExecute = false;
+            return Process.Start(info);
         }
 
         static string InstanceKey(string data)
@@ -225,14 +252,144 @@ namespace SessionBoard
         }
     }
 
+    /// <summary>界面上的数据都从这里来：会话、今天和每天的 token、剩余额度。去掉了的工具，这几样都不给。</summary>
+    sealed class BoardData : IDisposable
+    {
+        public readonly Settings Settings;
+        public readonly BoardStore Store;
+        readonly ToolSessions sessions;
+        readonly UsageMeter meter;
+        readonly UsageHistory history;
+        readonly Quotas quotas;
+        readonly Dispatcher dispatcher;
+        DispatcherTimer timer;
+
+        /// <summary>token 或者额度变了。会话变了由 Store 通知。</summary>
+        public event Action Changed;
+
+        public BoardData(Options o, Settings settings, Dispatcher dispatcher, Action<string> note)
+        {
+            Settings = settings;
+            this.dispatcher = dispatcher;
+            Store = new BoardStore(o.Data, dispatcher);
+            sessions = new ToolSessions(o.Home, dispatcher, note);
+            sessions.Follow(Store.Stars);
+            List<UsageSource> sources = UsageSource.Find(o.Projects, o.Home);
+            meter = new UsageMeter(sources, dispatcher, note);
+            history = new UsageHistory(o.Data, sources.Select(source => source.Tool), () => Program.CountDays(o));
+            Func<long> usedAt = () => Shows(Tool.Antigravity) ? sessions.States.Single(state => state.Tool == Tool.Antigravity).UsedAt : 0;
+            quotas = new Quotas(o.Data, o.Home, sources.OfType<CodexUsage>().FirstOrDefault(), usedAt, dispatcher, note);
+        }
+
+        /// <summary>在调用的线程上把别的工具的会话读一遍。</summary>
+        public void ReadSessions()
+        {
+            sessions.Read();
+        }
+
+        /// <summary>在调用的线程上都读一遍，不再跟着变。离屏渲染用。</summary>
+        public void ReadOnce()
+        {
+            ReadSessions();
+            Combine();
+            meter.Read();
+            quotas.Look();
+        }
+
+        /// <summary>开始跟着变。先要 ReadSessions，窗口一出来就有别的工具的会话。</summary>
+        public void Start()
+        {
+            Combine();
+            quotas.Look();
+            sessions.Changed += Combine;
+            Store.Changed += delegate { sessions.Follow(Store.Stars); };
+            meter.Changed += delegate
+            {
+                // Codex 的额度是和用量一起读到的。
+                quotas.Look();
+                Changed();
+            };
+            quotas.Changed += () => Changed();
+            Store.Start();
+            sessions.Start();
+            meter.Start();
+            timer = new DispatcherTimer(TimeSpan.FromSeconds(3), DispatcherPriority.Background, delegate
+            {
+                if (quotas.Look() | history.Look()) Changed();
+                quotas.Ask();
+                history.Fill(DateTime.Now);
+            }, dispatcher);
+        }
+
+        public void Dispose()
+        {
+            Store.Dispose();
+            sessions.Dispose();
+            meter.Dispose();
+            history.Dispose();
+            timer.Stop();
+        }
+
+        void Combine()
+        {
+            Store.Combine(Shows(Tool.Claude), ToolState.Merge(sessions.States, Settings, Clock.Now()));
+        }
+
+        /// <summary>看板是 Claude 的插件打开的，所以 Claude 总算刚用过。</summary>
+        long UsedAt(Tool tool)
+        {
+            return tool == Tool.Claude ? Clock.Now() : sessions.States.Single(state => state.Tool == tool).UsedAt;
+        }
+
+        bool Shows(Tool tool)
+        {
+            return Settings.Shows(tool, UsedAt(tool), Clock.Now());
+        }
+
+        public IDictionary<Tool, bool> Found
+        {
+            get { return Tools.All.Where(tool => UsedAt(tool) > 0).ToDictionary(tool => tool, Shows); }
+        }
+
+        public void Choose(Tool tool, bool shown)
+        {
+            Settings.Chosen[tool] = shown;
+            Settings.Save();
+            Combine();
+        }
+
+        public Usage? Usage
+        {
+            get
+            {
+                if (meter.Current == null) return null;
+                return Tools.All.Where(Settings.Counts).Aggregate(new Usage(), (sum, tool) => sum + meter.Current[(int)tool]);
+            }
+        }
+
+        public long[] UsageOn(DateTime day)
+        {
+            long[] each;
+            if (day == DateTime.Today) each = meter.Current == null ? null : meter.Current.Select(usage => usage.Total).ToArray();
+            else each = history.Days.On(day);
+            return Tools.All.Select(tool => each != null && Settings.Counts(tool) ? each[(int)tool] : 0).ToArray();
+        }
+
+        public IList<ToolQuota> Quotas
+        {
+            get { return quotas.Current.Where(quota => Shows(quota.Tool)).ToList(); }
+        }
+    }
+
     /// <summary>管两个窗口、数据和偏好；窗口只通过 IBoardHost 和它说话。</summary>
     sealed class Controller : IBoardHost
     {
-        readonly string data;
+        readonly string dir;
         readonly Dispatcher dispatcher;
-        readonly BoardStore store;
-        readonly UsageMeter meter;
+        readonly BoardData data;
         readonly Settings settings;
+        /// <summary>第一遍读别的工具的会话，在别的线程上和窗口同时准备。</summary>
+        readonly Task reading;
         MainWindow full;
         IslandWindow island;
         DispatcherTimer tick;
@@ -240,28 +397,31 @@ namespace SessionBoard
 
         public Controller(Options o, Dispatcher dispatcher)
         {
-            data = o.Data;
+            dir = o.Data;
             this.dispatcher = dispatcher;
-            store = new BoardStore(data, dispatcher);
-            meter = new UsageMeter(o.Projects, dispatcher, Note);
-            settings = Settings.Load(data);
+            settings = Settings.Load(dir);
+            data = new BoardData(o, settings, dispatcher, Note);
+            reading = Task.Run(new Action(data.ReadSessions));
         }
 
-        public BoardStore Store { get { return store; } }
+        public BoardStore Store { get { return data.Store; } }
         public Settings Settings { get { return settings; } }
-        public Usage? Usage { get { return meter.Current; } }
+        public Usage? Usage { get { return data.Usage; } }
+        public long[] UsageOn(DateTime day) { return data.UsageOn(day); }
+        public IList<ToolQuota> Quotas { get { return data.Quotas; } }
+        public IDictionary<Tool, bool> Found { get { return data.Found; } }
         public bool Quitting { get { return quitting; } }
 
         public void Start()
         {
-            store.Changed += delegate { RefreshVisible(); };
-            store.Start();
-            meter.Changed += delegate
+            reading.Wait();
+            data.Store.Changed += delegate { RefreshVisible(); };
+            data.Changed += delegate
             {
                 if (full != null && full.IsVisible) full.ShowUsage();
                 if (island != null && island.IsVisible) island.ShowUsage();
             };
-            meter.Start();
+            data.Start();
             // 相对时间（“3 分钟前”）和“数据停在…”需要随时间更新。
             tick = new DispatcherTimer(TimeSpan.FromSeconds(15), DispatcherPriority.Background, delegate { RefreshVisible(); }, dispatcher);
             Theme.Changed += delegate
@@ -329,19 +489,25 @@ namespace SessionBoard
 
         public void Note(string text)
         {
-            Log.Write(data, text);
+            Log.Write(dir, text);
+        }
+
+        public void Choose(Tool tool, bool shown)
+        {
+            data.Choose(tool, shown);
+            RefreshVisible();
         }
 
         public void OpenSession(Row row)
         {
-            if (row == null || string.IsNullOrEmpty(row.Link) || !row.Link.StartsWith("claude://", StringComparison.OrdinalIgnoreCase)) return;
             try
             {
-                Process.Start(new ProcessStartInfo(row.Link) { UseShellExecute = true });
+                ProcessStartInfo opener = Tools.Opener(row);
+                if (opener != null) Process.Start(opener);
             }
             catch (Exception e)
             {
-                Log.Write(data, "打开会话失败：" + e.Message);
+                Note("打开会话失败：" + e.Message);
             }
         }
 
@@ -349,11 +515,11 @@ namespace SessionBoard
         {
             try
             {
-                store.ToggleStar(row.Id);
+                data.Store.ToggleStar(row.Id);
             }
             catch (Exception e)
             {
-                Log.Write(data, "写 stars.json 失败：" + e.Message);
+                Note("写 stars.json 失败：" + e.Message);
             }
         }
 
@@ -361,11 +527,11 @@ namespace SessionBoard
         {
             try
             {
-                store.RequestStop(row);
+                data.Store.RequestStop(row);
             }
             catch (Exception e)
             {
-                Log.Write(data, "写停止请求失败：" + e.Message);
+                Note("写停止请求失败：" + e.Message);
             }
         }
 
@@ -375,8 +541,7 @@ namespace SessionBoard
             quitting = true;
             if (full != null && full.IsVisible) full.RememberBounds();
             SaveSettings();
-            store.Dispose();
-            meter.Dispose();
+            data.Dispose();
             if (tick != null) tick.Stop();
             Application.Current.Shutdown();
         }
@@ -390,20 +555,20 @@ namespace SessionBoard
     {
         sealed class Host : IBoardHost
         {
-            readonly BoardStore store;
-            readonly Settings settings;
-            readonly Usage? usage;
+            readonly BoardData data;
 
-            public Host(BoardStore store, Settings settings, Usage? usage)
+            public Host(BoardData data)
             {
-                this.store = store;
-                this.settings = settings;
-                this.usage = usage;
+                this.data = data;
             }
 
-            public BoardStore Store { get { return store; } }
-            public Settings Settings { get { return settings; } }
-            public Usage? Usage { get { return usage; } }
+            public BoardStore Store { get { return data.Store; } }
+            public Settings Settings { get { return data.Settings; } }
+            public Usage? Usage { get { return data.Usage; } }
+            public long[] UsageOn(DateTime day) { return data.UsageOn(day); }
+            public IList<ToolQuota> Quotas { get { return data.Quotas; } }
+            public IDictionary<Tool, bool> Found { get { return data.Found; } }
+            public void Choose(Tool tool, bool shown) { }
             public bool Quitting { get { return false; } }
             public void SaveSettings() { }
             public void OpenSession(Row row) { }
@@ -423,17 +588,17 @@ namespace SessionBoard
                 Spring.Instant = true;
                 Theme.Init(o.Dark ?? false);
                 Palette p = Theme.Current;
-                BoardStore store = new BoardStore(o.Data, Dispatcher.CurrentDispatcher);
                 Settings settings = new Settings();
                 settings.View = o.View;
                 settings.IdleOpen = o.IdleOpen;
                 settings.IslandStarred = o.View == "starred";
                 settings.Glass = o.Glass;
-                Usage? usage = null;
-                if (Directory.Exists(o.Projects)) usage = new UsageMeter(o.Projects, Dispatcher.CurrentDispatcher, null).Count(DateTime.Now);
-                Host host = new Host(store, settings, usage);
+                BoardData data = new BoardData(o, settings, Dispatcher.CurrentDispatcher, Console.Error.WriteLine);
+                data.ReadOnce();
+                Host host = new Host(data);
 
-                double width = 460;
+                Rect frame = new Rect(40, 50, o.Width, 700);
+                double width = o.Mode == "island" ? 460 : frame.Width + 80;
                 double height = o.Mode == "island" ? o.Height : 800;
                 Canvas scene = new Canvas();
                 // 和真窗口在这个缩放比例的屏幕上一样排版、对齐像素。
@@ -474,7 +639,6 @@ namespace SessionBoard
                 else
                 {
                     // 窗口的圆角、细边框和投影在真窗口上由系统画，这里照着画一个近似的。
-                    Rect frame = new Rect(40, 50, 380, 700);
                     Border shadow = new Border();
                     shadow.Width = frame.Width - 24;
                     shadow.Height = frame.Height - 24;

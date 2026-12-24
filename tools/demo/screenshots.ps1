@@ -6,7 +6,7 @@
 )
 # 用模拟数据（data.js）把完整窗口和浮窗的各个状态离屏渲染成 PNG，再拼成 README 用的图。
 # 渲染走窗口程序自己的 --render：画的是真实界面。完整窗口背后是纯色桌面；浮窗背后是和设计稿一样的桌面
-# （条纹、色块、代码编辑器、文档），每块玻璃底下垫一块模糊过的桌面，模拟系统的背景模糊。需要 Node.js。
+# （条纹、色块、代码编辑器、文档），每块玻璃底下垫一块模糊过的桌面，模拟系统的背景模糊。需要 Node.js 22.13 以上。
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 $work = New-DemoWork
@@ -98,6 +98,7 @@ public static class DemoPlate
 # 每次渲染：名字、场景、窗口程序的参数。浮窗的 --height 是场景（屏幕）的高度，按内容留够。
 $renders = @(
   @{ Name = 'full';     Scenario = 'main';    Args = '--mode', 'full', '--idle-open' }
+  @{ Name = 'usage';    Scenario = 'main';    Args = '--mode', 'full', '--view', 'usage' }
   @{ Name = 'stale';    Scenario = 'stale';   Args = '--mode', 'full', '--view', 'starred', '--idle-open' }
   @{ Name = 'empty';    Scenario = 'empty';   Args = '--mode', 'full' }
   @{ Name = 'stack';    Scenario = 'main';    Args = '--mode', 'island', '--island', 'open', '--height', '150' }
@@ -120,6 +121,7 @@ $gap = 16
 $col = 460 + $gap
 $boards = @(
   @{ Name = 'full';           Size = 460, 800;              Parts = @(, @('full', 0, 0, 460, 800, 0, 0)) }
+  @{ Name = 'full-usage';     Size = 460, 800;              Parts = @(, @('usage', 0, 0, 460, 800, 0, 0)) }
   @{ Name = 'full-states';    Size = (460 + $col), 800;     Parts = @(@('stale', 0, 0, 460, 800, 0, 0), @('empty', 0, 0, 460, 800, $col, 0)) }
   @{ Name = 'island-stack';   Size = 460, 150;              Parts = @(, @('stack', 0, 0, 460, 150, 0, 0)) }
   @{ Name = 'island-alert';   Size = 460, 150;              Parts = @(, @('alert', 0, 0, 460, 150, 0, 0)) }
@@ -143,7 +145,7 @@ foreach ($theme in 'light', 'dark') {
     node $data $dir $r.Scenario
     if ($LASTEXITCODE -ne 0) { throw "写模拟数据失败：$($r.Scenario)" }
     $png = Join-Path $raw "$($r.Name)-$theme.png"
-    $common = '--render', "`"$png`"", '--data', "`"$dir`"", '--projects', "`"$dir\projects`"", '--theme', $theme
+    $common = '--render', "`"$png`"", '--data', "`"$dir`"", '--projects', "`"$dir\projects`"", '--home', "`"$dir\home`"", '--theme', $theme
     $p = Start-Process $exe -ArgumentList ($common + $r.Args) -Wait -PassThru -NoNewWindow
     if ($p.ExitCode -ne 0) { throw "渲染失败：$($r.Name) $theme" }
   }

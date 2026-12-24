@@ -20,6 +20,24 @@ namespace SessionBoard
         {
             get { return Input + CacheWrite + CacheRead + Output; }
         }
+
+        public static Usage operator +(Usage a, Usage b)
+        {
+            a.Input += b.Input;
+            a.CacheWrite += b.CacheWrite;
+            a.CacheRead += b.CacheRead;
+            a.Output += b.Output;
+            a.PerMinute += b.PerMinute;
+            return a;
+        }
+    }
+
+    /// <summary>一次请求的用量。</summary>
+    sealed class UsageRecord
+    {
+        public string Id;
+        public DateTime At;
+        public Usage Used;
     }
 
     static class TokenText
@@ -42,233 +60,252 @@ namespace SessionBoard
             else if (n < 1000000000) digits = (n / 1000000 / 100m).ToString("0.00", CultureInfo.InvariantCulture);
             else digits = (n / 10000000 / 10m).ToString("0.0", CultureInfo.InvariantCulture);
         }
+    }
 
-        public static string Rate(long perMinute)
+    /// <summary>一个工具的 token 记录。同一次请求可能给出不止一条，Id 相同，用的一方按 UsageTally 的规则只算一次。</summary>
+    abstract class UsageSource : IDisposable
+    {
+        public readonly Tool Tool;
+
+        protected UsageSource(Tool tool)
         {
-            return Short(perMinute) + "/分";
+            Tool = tool;
+        }
+
+        /// <summary>这台电脑上有记录的工具，各一个。</summary>
+        public static List<UsageSource> Find(string projects, string home)
+        {
+            List<UsageSource> sources = new List<UsageSource>();
+            if (Directory.Exists(projects)) sources.Add(new ClaudeUsage(projects));
+            if (Directory.Exists(CodexUsage.Sessions(home))) sources.Add(new CodexUsage(home));
+            if (File.Exists(OpenCodeReader.Database(home))) sources.Add(new OpenCodeUsage(home));
+            return sources;
+        }
+
+        /// <summary>开始留意新的记录，有了就叫 wake。</summary>
+        public virtual void Watch(Action wake) { }
+
+        /// <summary>刚出过错，或者可能漏了通知：下次 Read 把今天的都看一遍。</summary>
+        public virtual void Rescan() { }
+
+        /// <summary>把上次以后新出现的记录交给 take；第一次是 day 零点以后的全部。可能有更早的混在里面。</summary>
+        public abstract void Read(DateTime day, Action<UsageRecord> take);
+
+        /// <summary>把从 from 零点到 to 零点的记录交给 take，和 Read 数到了哪里无关。</summary>
+        public abstract void ReadDays(DateTime from, DateTime to, Action<UsageRecord> take, Action<string> note);
+
+        public virtual void Dispose() { }
+
+        protected static IDictionary<string, object> Child(IDictionary<string, object> d, string key)
+        {
+            object value;
+            d.TryGetValue(key, out value);
+            return value as IDictionary<string, object>;
         }
     }
 
     /// <summary>
-    /// 从 Claude Code 的会话记录里数今天用掉的 token。记录在 ~/.claude/projects 下面，一个会话一个 .jsonl，子代理的在会话目录里。
-    /// 每次请求的用量写在 assistant 行的 message.usage 里。一次请求有几块内容就写几行，每行的用量相同；
-    /// 分叉、续接会话时旧的行会原样抄进新文件。所以按 message.id 去重，一次请求只算一次。
-    /// 分叉出去的子代理抄走的可能是回复还没写完时的行，输出数偏小，所以同一次请求取最大的输出数，和先读到哪个文件无关。
-    /// 记录只往后追加，时间只增不减：每个文件记着数到哪里，之后只读新增的部分。
-    /// 读文件都在自己的后台线程里，数完在界面线程上换掉 Current。
+    /// 同一次请求只算一次。分叉、续接会话时旧的行会原样抄进新文件，一次请求也可能写成几行；
+    /// 抄走的可能是回复还没写完时的行，输出数偏小，所以同一次请求取最大的输出数，和先读到哪一条无关。
     /// </summary>
-    sealed class UsageMeter : IDisposable
+    sealed class UsageTally
     {
-        /// <summary>
-        /// 速度按最近这么多分钟算，越近的请求算得越重，到头时正好减到零：一次请求做完，转速表的指针马上往上跳，
-        /// 之后慢慢落回来，不会无缘无故突然往下掉。取短了，一个会话干活时指针会反复落到零；取长了指针反应慢，全停下以后很久还不归零。
-        /// </summary>
-        public const int RateMinutes = 2;
-        /// <summary>有请求的时候隔这么久数一次；出错以后隔 RetryAfter 再试。测试里调短。</summary>
-        public static TimeSpan Every = TimeSpan.FromSeconds(1);
-        public static TimeSpan RetryAfter = TimeSpan.FromMinutes(1);
-        const int Block = 1 << 20;
+        /// <summary>数过的请求和算进去的输出数。一年有上百万次请求，只记 id 的 64 位哈希。</summary>
+        readonly Dictionary<ulong, long> seen = new Dictionary<ulong, long>();
 
+        /// <summary>这一条要加上多少；已经算过、没有更多时是 null。</summary>
+        public Usage? Add(UsageRecord record)
+        {
+            ulong key = 14695981039346656037;
+            foreach (char c in record.Id) key = (key ^ c) * 1099511628211;
+            long output;
+            Usage used = record.Used;
+            if (seen.TryGetValue(key, out output))
+            {
+                if (used.Output <= output) return null;
+                used = new Usage { Output = used.Output - output };
+            }
+            seen[key] = record.Used.Output;
+            return used;
+        }
+
+        public void Clear()
+        {
+            seen.Clear();
+        }
+    }
+
+    /// <summary>
+    /// 记在 .jsonl 文件里的用量，一次请求一行或几行。文件只往后追加，时间只增不减：每个文件记着数到哪里，之后只读新增的部分。
+    /// </summary>
+    abstract class LogUsage : UsageSource
+    {
+        const int Block = 1 << 20;
         /// <summary>带用量的行里一定有这一段；先在字节里找到它，再解析那一行。</summary>
-        static readonly byte[] Mark = Encoding.ASCII.GetBytes("\"usage\":{");
+        static readonly byte[] Mark = Encoding.ASCII.GetBytes("usage\":{");
         /// <summary>找 Mark 时，窗口末尾是某个字节的话可以往后跳多远。</summary>
         static readonly int[] Skip = SkipTable();
 
-        /// <summary>一次请求的用量。</summary>
-        sealed class Record
+        /// <summary>一个文件数到了哪里。</summary>
+        protected sealed class LogFile
         {
-            public string Id;
-            public DateTime At;
-            public Usage Used;
+            public string Path;
+            /// <summary>总是一行的开头。</summary>
+            public long At;
+            /// <summary>见 CodexUsage。</summary>
+            public bool Exact;
         }
 
-        readonly string root;
-        readonly Dispatcher dispatcher;
-        readonly Action<string> note;
-        readonly ManualResetEvent stop = new ManualResetEvent(false);
-        /// <summary>有文件变动。</summary>
-        readonly AutoResetEvent wake = new AutoResetEvent(false);
-        FileSystemWatcher watcher;
-
+        protected readonly string[] Roots;
+        readonly List<FileSystemWatcher> watchers = new List<FileSystemWatcher>();
         /// <summary>系统通知改过、还没读的文件。监视线程往里加，计数线程取走。</summary>
         readonly HashSet<string> changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         /// <summary>把今天改过的文件都看一遍：刚启动，或者可能漏了通知。</summary>
         volatile bool rescan = true;
-
-        /// <summary>每个文件数到了哪里，总是一行的开头。</summary>
-        readonly Dictionary<string, long> counted = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        /// <summary>今天数过的请求，和算进去的输出数。</summary>
-        readonly Dictionary<string, long> seen = new Dictionary<string, long>(StringComparer.Ordinal);
-        /// <summary>最近几分钟的请求：时间和用量。</summary>
-        readonly List<KeyValuePair<DateTime, long>> recent = new List<KeyValuePair<DateTime, long>>();
-        DateTime day;
-        Usage today;
+        readonly Dictionary<string, LogFile> files = new Dictionary<string, LogFile>(StringComparer.OrdinalIgnoreCase);
         byte[] buffer = new byte[Block];
 
-        /// <summary>最新的用量；第一遍还没数完时是 null。</summary>
-        public Usage? Current { get; private set; }
-        public event EventHandler Changed;
-
-        /// <param name="projects">会话记录的目录，绝对路径。</param>
-        public UsageMeter(string projects, Dispatcher dispatcher, Action<string> note)
+        /// <param name="roots">记录所在的目录，绝对路径。</param>
+        protected LogUsage(Tool tool, params string[] roots) : base(tool)
         {
-            root = projects;
-            this.dispatcher = dispatcher;
-            this.note = note;
+            Roots = roots.Where(Directory.Exists).Select(LongPath).ToArray();
         }
 
-        public void Start()
-        {
-            if (!Directory.Exists(root)) return;
-            // 先开始监视再看第一遍，中间写的记录不会漏。
-            watcher = new FileSystemWatcher(root, "*.jsonl");
-            watcher.IncludeSubdirectories = true;
-            watcher.InternalBufferSize = 65536;
-            watcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size;
-            FileSystemEventHandler handler = (sender, e) =>
-            {
-                lock (changed) changed.Add(LongPath(e.FullPath));
-                wake.Set();
-            };
-            watcher.Changed += handler;
-            watcher.Created += handler;
-            // 一下子改的文件太多，通知放不下了。
-            watcher.Error += delegate
-            {
-                rescan = true;
-                wake.Set();
-            };
-            watcher.EnableRaisingEvents = true;
+        /// <summary>一行里的用量；不是一次请求（或这一行写坏了）时是 null。</summary>
+        protected abstract UsageRecord Parse(IDictionary<string, object> line, LogFile file);
 
-            Thread thread = new Thread(Run);
-            thread.IsBackground = true;
-            thread.Priority = ThreadPriority.BelowNormal;
-            thread.Start();
+        /// <summary>过去的记录都在哪些文件里，默认是所有的 .jsonl。</summary>
+        protected virtual IEnumerable<FileInfo> Archive(DirectoryInfo root)
+        {
+            return root.EnumerateFiles("*.jsonl", SearchOption.AllDirectories);
         }
 
-        public void Dispose()
+        public override void Watch(Action wake)
         {
-            stop.Set();
-            if (watcher != null) watcher.Dispose();
-        }
-
-        void Run()
-        {
-            WaitHandle[] either = { stop, wake };
-            Usage? last = null;
-            string failure = null;
-            while (true)
+            foreach (string root in Roots)
             {
-                TimeSpan pause = Every;
-                bool idle = false;
-                try
+                // 监视的目录不加 \\?\，加了以后通知里的路径会不对。
+                FileSystemWatcher watcher = new FileSystemWatcher(root.StartsWith(@"\\?\") ? root.Substring(4) : root, "*.jsonl");
+                watcher.IncludeSubdirectories = true;
+                watcher.InternalBufferSize = 65536;
+                watcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size;
+                FileSystemEventHandler handler = (sender, e) =>
                 {
-                    Usage now = Count(DateTime.Now);
-                    idle = now.PerMinute == 0;
-                    if (!last.HasValue || !now.Equals(last.Value))
-                    {
-                        last = now;
-                        dispatcher.BeginInvoke(new Action(() => Publish(now)));
-                    }
-                }
-                catch (Exception e)
+                    lock (changed) changed.Add(LongPath(e.FullPath));
+                    wake();
+                };
+                watcher.Changed += handler;
+                watcher.Created += handler;
+                // 一下子改的文件太多，通知放不下了。
+                watcher.Error += delegate
                 {
-                    // 后台线程里没接住的异常会让整个窗口退出。记下原因，过一会儿把今天的文件重新看一遍，数过的不会重复算。
                     rescan = true;
-                    pause = RetryAfter;
-                    if (e.Message != failure) note("数 token 用量时出错：" + e);
-                    failure = e.Message;
-                }
-                if (stop.WaitOne(pause)) return;
-                // 没有请求的时候等有文件变动再数；每分钟也数一次，过了零点今天的用量要归零。
-                if (idle && WaitHandle.WaitAny(either, TimeSpan.FromMinutes(1)) == 0) return;
+                    wake();
+                };
+                watcher.EnableRaisingEvents = true;
+                watchers.Add(watcher);
             }
         }
 
-        void Publish(Usage usage)
+        public override void Rescan()
         {
-            Current = usage;
-            EventHandler handler = Changed;
-            if (handler != null) handler(this, EventArgs.Empty);
+            rescan = true;
         }
 
-        /// <summary>接着上次数到的地方往下数，返回到 now 为止的用量。</summary>
-        public Usage Count(DateTime now)
+        public override void Dispose()
         {
-            if (now.Date != day)
-            {
-                day = now.Date;
-                today = new Usage();
-                seen.Clear();
-            }
-            List<string> files;
+            foreach (FileSystemWatcher watcher in watchers) watcher.Dispose();
+        }
+
+        public override void Read(DateTime day, Action<UsageRecord> take)
+        {
+            List<string> paths;
             lock (changed)
             {
-                files = changed.ToList();
+                paths = changed.ToList();
                 changed.Clear();
             }
             if (rescan)
             {
                 rescan = false;
-                files = new DirectoryInfo(LongPath(root)).EnumerateFiles("*.jsonl", SearchOption.AllDirectories)
+                paths = Roots.SelectMany(root => new DirectoryInfo(root).EnumerateFiles("*.jsonl", SearchOption.AllDirectories))
                     .Where(f => f.LastWriteTime >= day).Select(f => f.FullName).ToList();
             }
-            foreach (string file in files) Read(file);
+            foreach (string path in paths)
+            {
+                // 通知是几秒前的，文件可能已经删掉了。
+                if (!File.Exists(path)) continue;
+                using (Stream stream = Open(path))
+                {
+                    LogFile file;
+                    // 比上次数到的地方还短，说明文件重写过。
+                    if (!files.TryGetValue(path, out file) || file.At > stream.Length)
+                    {
+                        files[path] = file = new LogFile { Path = path };
+                        file.At = FirstSince(stream, path, day);
+                    }
+                    file.At = Scan(stream, file, file.At, record =>
+                    {
+                        take(record);
+                        return true;
+                    });
+                }
+            }
             // 有的一行有几十 MB（贴了图片），为它撑大的缓冲用完就还回去。
             if (buffer.Length > Block) buffer = new byte[Block];
-
-            DateTime from = now.AddMinutes(-RateMinutes);
-            recent.RemoveAll(r => r.Key <= from);
-            // 刚做完的请求按平均的两倍算，匀速减到零，前后加起来正好是它用掉的那么多。
-            today.PerMinute = (long)recent.Sum(r => r.Value * 2 * (r.Key - from).TotalMinutes / RateMinutes / RateMinutes);
-            return today;
         }
 
-        void Read(string path)
+        public override void ReadDays(DateTime from, DateTime to, Action<UsageRecord> take, Action<string> note)
         {
-            // 通知是几秒前的，文件可能已经删掉了。
-            if (!File.Exists(path)) return;
-            using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            // 新的在前：用量图从最近几天开始填上。
+            foreach (FileInfo info in Roots.SelectMany(root => Archive(new DirectoryInfo(root))).Where(f => f.LastWriteTime >= from).OrderByDescending(f => f.LastWriteTime).ToList())
             {
-                long from;
-                // 比上次数到的地方还短，说明文件重写过。
-                if (!counted.TryGetValue(path, out from) || from > file.Length) from = FirstToday(file);
-                counted[path] = Scan(file, from, record =>
+                // 数的这会儿，工具自己可能清理掉了旧文件，或者把它压缩了。
+                if (!File.Exists(info.FullName)) continue;
+                try
                 {
-                    if (record.At >= day) Add(record);
-                    return true;
-                });
+                    using (Stream stream = Open(info.FullName))
+                    {
+                        long start = stream.CanSeek ? FirstSince(stream, info.FullName, from) : 0;
+                        Scan(stream, new LogFile { Path = info.FullName }, start, record =>
+                        {
+                            if (record.At >= from && record.At < to) take(record);
+                            return record.At < to;
+                        });
+                    }
+                }
+                // 几千个文件里有一个坏的或者正被占着，不能让其余的都数不成。
+                catch (IOException e) { note("跳过一个数不了的文件 " + info.Name + "：" + e.Message); }
+                if (buffer.Length > Block) buffer = new byte[Block];
             }
         }
 
-        void Add(Record record)
+        /// <summary>只把文件末尾的几行过一遍 Parse。</summary>
+        protected void Tail(string path)
         {
-            Usage used = record.Used;
-            long output;
-            if (seen.TryGetValue(record.Id, out output))
+            using (Stream stream = Open(path))
             {
-                if (used.Output <= output) return;
-                used = new Usage { Output = used.Output - output };
+                Scan(stream, new LogFile { Path = path }, Math.Max(0, stream.Length - Block), record => true);
             }
-            seen[record.Id] = record.Used.Output;
-            today.Input += used.Input;
-            today.CacheWrite += used.CacheWrite;
-            today.CacheRead += used.CacheRead;
-            today.Output += used.Output;
-            recent.Add(new KeyValuePair<DateTime, long>(record.At, used.Total));
+        }
+
+        static Stream Open(string path)
+        {
+            if (path.EndsWith(".zst", StringComparison.OrdinalIgnoreCase)) return new ZstdStream(path);
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         }
 
         /// <summary>
-        /// 今天的记录从哪里开始。几天前开的会话今天接着用，文件会有上百 MB，今天的只是末尾一截：
-        /// 从末尾往回跳，每次跳的距离翻倍，跳到昨天的记录上就停，再往前的都更早。
+        /// day 零点以后的记录从哪里开始。几天前开的会话今天接着用，文件会有上百 MB，今天的只是末尾一截：
+        /// 从末尾往回跳，每次跳的距离翻倍，跳到更早的记录上就停，再往前的都更早。
         /// </summary>
-        long FirstToday(FileStream file)
+        long FirstSince(Stream stream, string path, DateTime day)
         {
-            for (long back = Block; back < file.Length; back *= 2)
+            for (long back = Block; back < stream.Length; back *= 2)
             {
-                long at = file.Length - back;
+                long at = stream.Length - back;
                 bool older = false;
-                Scan(file, at, record =>
+                Scan(stream, new LogFile { Path = path }, at, record =>
                 {
                     older = record.At < day;
                     return false;
@@ -282,17 +319,17 @@ namespace SessionBoard
         /// 从 from 往后读，每条用量记录交给 take，它返回 false 就停。from 落在一行中间时从下一行开始；最后一行没写完就先不读。
         /// 返回读到了哪里。
         /// </summary>
-        long Scan(FileStream file, long from, Func<Record, bool> take)
+        long Scan(Stream stream, LogFile file, long from, Func<UsageRecord, bool> take)
         {
             // 从前一个字节读起，跳过第一个换行：from 正好是一行的开头时，跳过的就只是上一行的换行。
             bool partial = from > 0;
             long at = partial ? from - 1 : 0;
-            file.Position = at;
+            if (stream.CanSeek) stream.Position = at;
             int have = 0;
             while (true)
             {
                 if (have == buffer.Length) Array.Resize(ref buffer, buffer.Length * 2);
-                int n = file.Read(buffer, have, buffer.Length - have);
+                int n = stream.Read(buffer, have, buffer.Length - have);
                 if (n == 0) return at;
                 have += n;
                 int end = Array.LastIndexOf(buffer, (byte)'\n', have - 1, n) + 1;
@@ -303,7 +340,10 @@ namespace SessionBoard
                 {
                     int start = Math.Max(line, Array.LastIndexOf(buffer, (byte)'\n', mark, mark - line + 1) + 1);
                     line = Array.IndexOf(buffer, (byte)'\n', mark, end - mark) + 1;
-                    Record record = Parse(Encoding.UTF8.GetString(buffer, start, line - start));
+                    IDictionary<string, object> parsed;
+                    try { parsed = Json.ParseObject(Encoding.UTF8.GetString(buffer, start, line - start)); }
+                    catch (FormatException) { continue; }
+                    UsageRecord record = parsed == null ? null : Parse(parsed, file);
                     if (record != null && !take(record)) return at + line;
                 }
                 at += end;
@@ -332,38 +372,348 @@ namespace SessionBoard
             return skip;
         }
 
-        /// <summary>一行记录里的用量；不是一次请求的回复（或这一行写坏了）时是 null。</summary>
-        static Record Parse(string text)
+        /// <summary>记录里的时间是带 Z 的世界时间，读出来是本地时间。</summary>
+        protected static bool Time(IDictionary<string, object> line, out DateTime at)
         {
-            IDictionary<string, object> line;
-            try { line = Json.ParseObject(text); }
-            catch (FormatException) { return null; }
-            if (line == null || Json.Str(line, "type") != "assistant") return null;
-            IDictionary<string, object> message = Child(line, "message");
-            IDictionary<string, object> usage = message == null ? null : Child(message, "usage");
-            if (usage == null) return null;
-            Record record = new Record();
-            record.Id = Json.Str(message, "id");
-            // 记录里的时间是带 Z 的世界时间，读出来就是本地时间。
-            if (record.Id == null || !DateTime.TryParse(Json.Str(line, "timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.None, out record.At)) return null;
-            record.Used.Input = Json.Long(usage, "input_tokens");
-            record.Used.CacheWrite = Json.Long(usage, "cache_creation_input_tokens");
-            record.Used.CacheRead = Json.Long(usage, "cache_read_input_tokens");
-            record.Used.Output = Json.Long(usage, "output_tokens");
-            return record;
-        }
-
-        static IDictionary<string, object> Child(IDictionary<string, object> d, string key)
-        {
-            object value;
-            d.TryGetValue(key, out value);
-            return value as IDictionary<string, object>;
+            return DateTime.TryParse(Json.Str(line, "timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.None, out at);
         }
 
         /// <summary>子代理的记录在会话目录下面两层，路径常常超过 260 个字符，前面加上 \\?\ 才打得开。</summary>
         static string LongPath(string path)
         {
             return path.StartsWith(@"\\") ? path : @"\\?\" + path;
+        }
+    }
+
+    /// <summary>
+    /// Claude Code 的会话记录：在 ~/.claude/projects 下面，一个会话一个 .jsonl，子代理的在会话目录里。
+    /// 每次请求的用量写在 assistant 行的 message.usage 里；一次请求有几块内容就写几行，每行的用量相同。
+    /// </summary>
+    sealed class ClaudeUsage : LogUsage
+    {
+        public ClaudeUsage(string projects) : base(Tool.Claude, projects) { }
+
+        protected override UsageRecord Parse(IDictionary<string, object> line, LogFile file)
+        {
+            if (Json.Str(line, "type") != "assistant") return null;
+            IDictionary<string, object> message = Child(line, "message");
+            IDictionary<string, object> usage = message == null ? null : Child(message, "usage");
+            if (usage == null) return null;
+            UsageRecord record = new UsageRecord();
+            record.Id = Json.Str(message, "id");
+            if (record.Id == null || !Time(line, out record.At)) return null;
+            record.Used.Input = Json.Long(usage, "input_tokens");
+            record.Used.CacheWrite = Json.Long(usage, "cache_creation_input_tokens");
+            record.Used.CacheRead = Json.Long(usage, "cache_read_input_tokens");
+            record.Used.Output = Json.Long(usage, "output_tokens");
+            return record;
+        }
+    }
+
+    /// <summary>
+    /// Codex 的会话记录：在 ~/.codex/sessions 下面按日期分目录，归档的在 archived_sessions，旧的会压缩成 .zst。
+    /// 用量有两种写法。新的 token_usage_record 每次请求一行，带请求的 id；旧的 token_count 是一次请求的用量加上会话的累计。
+    /// 新版本两种都写，所以文件里出现过新的以后就不再看旧的。旧的那种没有 id：累计没变就是同一次；
+    /// 分叉会话时抄来的都挤在文件刚建好的两秒内，不算。
+    /// 剩余额度也记在 token_count 里，顺便读出来。
+    /// </summary>
+    sealed class CodexUsage : LogUsage
+    {
+        /// <summary>今天没有请求时，剩余额度从最近的几个文件里找。</summary>
+        const int QuotaFiles = 5;
+        volatile ToolQuota quota;
+
+        public CodexUsage(string home) : base(Tool.Codex, Sessions(home), Path.Combine(home, @".codex\archived_sessions")) { }
+
+        public static string Sessions(string home)
+        {
+            return Path.Combine(home, @".codex\sessions");
+        }
+
+        /// <summary>最近一次请求时的剩余额度；还没有读到时是 null。</summary>
+        public ToolQuota Quota { get { return quota; } }
+
+        public override void Read(DateTime day, Action<UsageRecord> take)
+        {
+            base.Read(day, take);
+            if (quota != null) return;
+            IEnumerable<FileInfo> recent = Roots.SelectMany(root => new DirectoryInfo(root).EnumerateFiles("*.jsonl", SearchOption.AllDirectories))
+                .OrderByDescending(f => f.LastWriteTime).Take(QuotaFiles);
+            foreach (FileInfo file in recent)
+            {
+                Tail(file.FullName);
+                if (quota != null) return;
+            }
+            quota = new ToolQuota(Tool.Codex, 0);
+        }
+
+        protected override IEnumerable<FileInfo> Archive(DirectoryInfo root)
+        {
+            return root.EnumerateFiles("rollout-*.jsonl*", SearchOption.AllDirectories).Where(f => ZstdStream.Supported || f.Extension != ".zst");
+        }
+
+        protected override UsageRecord Parse(IDictionary<string, object> line, LogFile file)
+        {
+            IDictionary<string, object> payload = Child(line, "payload"), usage;
+            UsageRecord record = new UsageRecord();
+            if (payload == null || !Time(line, out record.At)) return null;
+            if (Json.Str(line, "type") == "token_usage_record")
+            {
+                file.Exact = true;
+                usage = Child(payload, "usage");
+                record.Id = Json.Str(payload, "response_id");
+            }
+            else
+            {
+                if (Json.Str(payload, "type") != "token_count") return null;
+                ReadQuota(Child(payload, "rate_limits"), Clock.At(record.At.ToUniversalTime()));
+                IDictionary<string, object> info = Child(payload, "info");
+                IDictionary<string, object> total = info == null ? null : Child(info, "total_token_usage");
+                if (file.Exact || total == null || record.At < Created(file.Path).AddSeconds(2)) return null;
+                usage = Child(info, "last_token_usage");
+                string name = Path.GetFileName(file.Path);
+                record.Id = name.Substring(0, name.IndexOf(".jsonl", StringComparison.OrdinalIgnoreCase)) + ":" + Json.Long(total, "total_tokens");
+            }
+            if (usage == null || record.Id == null) return null;
+            // 输入里含缓存读取和写入的。
+            record.Used.CacheRead = Json.Long(usage, "cached_input_tokens");
+            record.Used.CacheWrite = Json.Long(usage, "cache_write_input_tokens");
+            record.Used.Input = Math.Max(0, Json.Long(usage, "input_tokens") - record.Used.CacheRead - record.Used.CacheWrite);
+            record.Used.Output = Json.Long(usage, "output_tokens");
+            return record;
+        }
+
+        /// <summary>文件名是 rollout-2026-12-24T10-11-12-会话id.jsonl，写着建好的时间（本地时间）。</summary>
+        static DateTime Created(string path)
+        {
+            DateTime at;
+            string name = Path.GetFileName(path);
+            DateTime.TryParseExact(name.Length > 27 ? name.Substring(8, 19) : "", "yyyy-MM-dd'T'HH-mm-ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out at);
+            return at;
+        }
+
+        void ReadQuota(IDictionary<string, object> limits, long at)
+        {
+            // 几个会话的文件轮着读，后读到的可能更旧。
+            if (limits == null || quota != null && at <= quota.At) return;
+            ToolQuota next = new ToolQuota(Tool.Codex, at);
+            foreach (string key in new[] { "primary", "secondary" })
+            {
+                IDictionary<string, object> window = Child(limits, key);
+                if (window != null) next.Add(ToolQuota.Span(Json.Long(window, "window_minutes")), 1 - Json.Num(window, "used_percent", 0) / 100, Json.Long(window, "resets_at") * 1000);
+            }
+            quota = next;
+        }
+    }
+
+    /// <summary>OpenCode 的用量：每次请求在 session_message 里占一行，做完时写上用量。压缩会话的那次也算。</summary>
+    sealed class OpenCodeUsage : UsageSource
+    {
+        const long HourMs = 60L * 60 * 1000;
+        readonly string path;
+        string stamp;
+        DateTime day;
+        /// <summary>从什么时候发出的请求开始还没数完。</summary>
+        long from;
+
+        public OpenCodeUsage(string home) : base(Tool.OpenCode)
+        {
+            path = OpenCodeReader.Database(home);
+        }
+
+        public override void Rescan()
+        {
+            stamp = null;
+        }
+
+        public override void Read(DateTime day, Action<UsageRecord> take)
+        {
+            // 它一直开着库在写，系统不会及时通知，所以每次看一眼文件有没有变。
+            string next = ToolReader.Stamp(path);
+            if (day == this.day && next == stamp) return;
+            if (day != this.day || stamp == null) from = Start(day);
+            this.day = day;
+            long unfinished = 0;
+            long last = from;
+            foreach (UsageRecord record in Requests(from, long.MaxValue, at => { if (unfinished == 0) unfinished = at; }, at => last = at)) take(record);
+            from = unfinished > 0 ? unfinished : last;
+            stamp = next;
+        }
+
+        public override void ReadDays(DateTime from, DateTime to, Action<UsageRecord> take, Action<string> note)
+        {
+            foreach (UsageRecord record in Requests(Start(from), Clock.At(to.ToUniversalTime()), at => { }, at => { }))
+            {
+                if (record.At >= from && record.At < to) take(record);
+            }
+        }
+
+        /// <summary>按请求做完的时间算是哪一天的；零点前发出的可能零点后才做完，所以往前多看一小时。</summary>
+        static long Start(DateTime day)
+        {
+            return Clock.At(day.ToUniversalTime()) - HourMs;
+        }
+
+        IEnumerable<UsageRecord> Requests(long from, long to, Action<long> running, Action<long> seen)
+        {
+            using (Sqlite db = new Sqlite(path))
+            {
+                foreach (IDictionary<string, object> row in db.Query(
+                    "SELECT id, time_created, data FROM session_message WHERE type IN ('assistant', 'compaction') AND time_created >= ? AND time_created < ? ORDER BY time_created", from, to))
+                {
+                    long createdAt = Json.Long(row, "time_created");
+                    seen(createdAt);
+                    IDictionary<string, object> data = Json.ParseObject(Json.Str(row, "data"));
+                    IDictionary<string, object> time = Child(data, "time"), tokens = Child(data, "tokens");
+                    long completedAt = time == null ? 0 : Json.Long(time, "completed");
+                    if (completedAt == 0 && !data.ContainsKey("error")) running(createdAt);
+                    if (tokens == null) continue;
+                    IDictionary<string, object> cache = Child(tokens, "cache") ?? new Dictionary<string, object>();
+                    UsageRecord record = new UsageRecord();
+                    record.Id = Json.Str(row, "id");
+                    record.At = Clock.Local(completedAt > 0 ? completedAt : createdAt);
+                    record.Used.Input = Json.Long(tokens, "input");
+                    record.Used.CacheWrite = Json.Long(cache, "write");
+                    record.Used.CacheRead = Json.Long(cache, "read");
+                    record.Used.Output = Json.Long(tokens, "output") + Json.Long(tokens, "reasoning");
+                    yield return record;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 数今天用掉的 token 和现在用得多快，各个工具分开。读文件都在自己的后台线程里，数完在界面线程上换掉 Current。
+    /// </summary>
+    sealed class UsageMeter : IDisposable
+    {
+        /// <summary>
+        /// 速度按最近这么多分钟算，越近的请求算得越重，到头时正好减到零：一次请求做完，转速表的指针马上往上跳，
+        /// 之后慢慢落回来，不会无缘无故突然往下掉。取短了，一个会话干活时指针会反复落到零；取长了指针反应慢，全停下以后很久还不归零。
+        /// </summary>
+        public const int RateMinutes = 2;
+        /// <summary>有请求的时候隔这么久数一次，没有请求时隔 IdleEvery；出错以后隔 RetryAfter 再试。测试里调短。</summary>
+        public static TimeSpan Every = TimeSpan.FromSeconds(1);
+        public static TimeSpan IdleEvery = TimeSpan.FromSeconds(5);
+        public static TimeSpan RetryAfter = TimeSpan.FromMinutes(1);
+
+        sealed class Counter
+        {
+            public UsageSource Source;
+            public readonly UsageTally Tally = new UsageTally();
+            public Usage Today;
+            /// <summary>最近几分钟的请求：时间和用量。</summary>
+            public readonly List<KeyValuePair<DateTime, long>> Recent = new List<KeyValuePair<DateTime, long>>();
+        }
+
+        readonly Counter[] counters;
+        readonly Dispatcher dispatcher;
+        readonly Action<string> note;
+        readonly ManualResetEvent stop = new ManualResetEvent(false);
+        /// <summary>有新的记录。</summary>
+        readonly AutoResetEvent wake = new AutoResetEvent(false);
+        DateTime day;
+
+        /// <summary>各工具最新的用量，按 Tool 的顺序放，没有的是 0；第一遍还没数完时是 null。</summary>
+        public Usage[] Current { get; private set; }
+        public event EventHandler Changed;
+
+        public UsageMeter(IEnumerable<UsageSource> sources, Dispatcher dispatcher, Action<string> note)
+        {
+            counters = sources.Select(source => new Counter { Source = source }).ToArray();
+            this.dispatcher = dispatcher;
+            this.note = note;
+        }
+
+        /// <summary>在调用的线程上数一遍。只给离屏渲染用。</summary>
+        public void Read()
+        {
+            if (counters.Length > 0) Current = Count(DateTime.Now);
+        }
+
+        public void Start()
+        {
+            if (counters.Length == 0) return;
+            // 先开始监视再看第一遍，中间写的记录不会漏。
+            foreach (Counter counter in counters) counter.Source.Watch(() => wake.Set());
+            Thread thread = new Thread(Run);
+            thread.IsBackground = true;
+            thread.Priority = ThreadPriority.BelowNormal;
+            thread.Start();
+        }
+
+        public void Dispose()
+        {
+            stop.Set();
+            foreach (Counter counter in counters) counter.Source.Dispose();
+        }
+
+        void Run()
+        {
+            WaitHandle[] either = { stop, wake };
+            Usage[] last = null;
+            string failure = null;
+            while (true)
+            {
+                TimeSpan pause = Every;
+                bool idle = false;
+                try
+                {
+                    Usage[] now = Count(DateTime.Now);
+                    idle = now.All(usage => usage.PerMinute == 0);
+                    if (last == null || !now.SequenceEqual(last))
+                    {
+                        last = now;
+                        dispatcher.BeginInvoke(new Action(() => Publish(now)));
+                    }
+                }
+                catch (Exception e)
+                {
+                    // 后台线程里没接住的异常会让整个窗口退出。记下原因，过一会儿把今天的文件重新看一遍，数过的不会重复算。
+                    foreach (Counter counter in counters) counter.Source.Rescan();
+                    pause = RetryAfter;
+                    if (e.Message != failure) note("数 token 用量时出错：" + e);
+                    failure = e.Message;
+                }
+                if (stop.WaitOne(pause)) return;
+                if (idle && WaitHandle.WaitAny(either, IdleEvery) == 0) return;
+            }
+        }
+
+        void Publish(Usage[] usage)
+        {
+            Current = usage;
+            EventHandler handler = Changed;
+            if (handler != null) handler(this, EventArgs.Empty);
+        }
+
+        /// <summary>接着上次数到的地方往下数，返回各工具到 now 为止的用量。</summary>
+        public Usage[] Count(DateTime now)
+        {
+            bool turned = now.Date != day;
+            day = now.Date;
+            DateTime from = now.AddMinutes(-RateMinutes);
+            Usage[] result = new Usage[Tools.All.Length];
+            foreach (Counter counter in counters)
+            {
+                if (turned)
+                {
+                    counter.Today = new Usage();
+                    counter.Tally.Clear();
+                }
+                counter.Source.Read(day, record =>
+                {
+                    Usage? more = record.At >= day ? counter.Tally.Add(record) : null;
+                    if (!more.HasValue) return;
+                    counter.Today += more.Value;
+                    counter.Recent.Add(new KeyValuePair<DateTime, long>(record.At, more.Value.Total));
+                });
+                counter.Recent.RemoveAll(r => r.Key <= from);
+                // 刚做完的请求按平均的两倍算，匀速减到零，前后加起来正好是它用掉的那么多。
+                counter.Today.PerMinute = (long)counter.Recent.Sum(r => r.Value * 2 * (r.Key - from).TotalMinutes / RateMinutes / RateMinutes);
+                result[(int)counter.Source.Tool] = counter.Today;
+            }
+            return result;
         }
     }
 }

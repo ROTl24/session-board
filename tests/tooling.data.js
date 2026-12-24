@@ -4,6 +4,7 @@ const path = require('node:path')
 const os = require('node:os')
 const { spawnSync } = require('node:child_process')
 const vm = require('node:vm')
+const { DatabaseSync } = require('node:sqlite')
 const { write } = require('../tools/demo/data.js')
 
 const root = process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'session-board-tooling-'))
@@ -18,19 +19,33 @@ function test(name, run) {
 test('演示目录只能改写自身数据；切换场景清理旧 peer', () => {
   const dir = path.join(root, 'owned')
   write(dir, 'main')
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board.json'))).rows.length, 8)
+  const read = file => JSON.parse(fs.readFileSync(path.join(dir, file)))
+  assert.deepEqual(read('board.json').rows.map(row => row.id), ['demo-billing', 'demo-auth', 'demo-orders', 'demo-release'])
+  assert.deepEqual(read('stars.json'), ['demo-billing', 'demo-auth', 'demo-orders', 'codex:demo-ci'])
+  assert.deepEqual(read('quota.json').windows.map(window => window.percentUsed), [16, 65, 42])
   const running = JSON.parse(fs.readFileSync(path.join(dir, 'peers', 'demo-orders.json')))
   assert.equal(running.version, 2)
   assert.equal(running.turnId, 'demo-turn-demo-orders')
   const requests = () => fs.readFileSync(path.join(dir, 'projects', 'demo.jsonl'), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line).message.id)
   assert.deepEqual(requests(), ['demo-used', 'demo-used-now'])
+  const codex = () => {
+    const db = new DatabaseSync(path.join(dir, 'home', '.codex', 'state_1.sqlite'), { readOnly: true })
+    const ids = db.prepare('SELECT id FROM threads').all().map(row => row.id)
+    db.close()
+    return ids
+  }
+  assert.deepEqual(codex(), ['demo-users', 'demo-gateway', 'demo-ci'])
+  const days = read('usage-days.json').claude
+  assert.ok(Object.keys(days.days).length > 200 && Object.keys(days.days).every(day => day <= days.through), '过去每天的用量到昨天为止')
   fs.writeFileSync(path.join(dir, 'window.json'), 'window preferences')
   write(dir, 'calm')
   assert.deepEqual(fs.readdirSync(path.join(dir, 'peers')), ['demo-orders.json'])
   assert.deepEqual(requests(), ['demo-used'], '没有会话在运行时，最近也没有请求')
+  assert.deepEqual(codex(), ['demo-ci'])
   write(dir, 'empty')
-  assert.equal(fs.existsSync(path.join(dir, 'board.json')), false)
+  for (const file of ['board.json', 'stars.json', 'quota.json']) assert.equal(fs.existsSync(path.join(dir, file)), false)
   assert.deepEqual(fs.readdirSync(path.join(dir, 'peers')), [])
+  assert.deepEqual(codex(), [])
   assert.equal(fs.readFileSync(path.join(dir, 'window.json'), 'utf8'), 'window preferences')
 })
 

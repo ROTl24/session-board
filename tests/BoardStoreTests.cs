@@ -29,6 +29,8 @@ namespace SessionBoard
                 StopContract(Path.Combine(root, "stop"), args[1]);
                 ParallelStars(Path.Combine(root, "parallel"));
                 HiddenSessionsSurviveRestart(Path.Combine(root, "hidden"));
+                ChosenTools(Path.Combine(root, "tools"));
+                OtherToolsJoin(Path.Combine(root, "join"));
                 AliveMarker(Path.Combine(root, "alive"));
                 Console.WriteLine("BoardStore: " + assertions + " assertions passed");
                 return 0;
@@ -51,6 +53,65 @@ namespace SessionBoard
             Write(root, "window.json", "{\"mode\":\"island\",\"pinned\":true}");
             settings = Settings.Load(root);
             Check(settings.Mode == "island" && settings.Pinned && settings.IslandHidden.Count == 0, "旧 window.json 没有移除记录时其他偏好照常读取");
+        }
+
+        /// <summary>显示哪些工具：没动过的按有没有在用，勾过或去掉过的照用户选的，下次启动还在。</summary>
+        static void ChosenTools(string root)
+        {
+            const long day = 24L * 60 * 60 * 1000;
+            long now = Clock.Now();
+            Settings settings = Settings.Load(root);
+            Check(settings.Shows(Tool.Codex, now - 29 * day, now) && !settings.Shows(Tool.Codex, now - 31 * day, now), "一个月内用过的默认显示");
+            Check(!settings.Shows(Tool.T3, now, now), "T3 Code 默认不显示");
+            Check(settings.Counts(Tool.Codex), "以前用过的也算进用量");
+            settings.Chosen[Tool.T3] = true;
+            settings.Chosen[Tool.Codex] = false;
+            settings.View = "usage";
+            settings.Save();
+            settings = Settings.Load(root);
+            Check(settings.Shows(Tool.T3, now, now) && !settings.Shows(Tool.Codex, now, now) && !settings.Counts(Tool.Codex), "勾过、去掉过的保留到下次启动");
+            Check(settings.Chosen.Count == 2 && settings.View == "usage", "没动过的不写进去；停在哪一页也记着");
+            Write(root, "window.json", "{\"view\":\"别的\",\"tools\":{\"codex\":1,\"cursor\":true}}");
+            settings = Settings.Load(root);
+            Check(settings.View == "all" && settings.Chosen.Count == 0, "不认识的写法当作没有");
+        }
+
+        /// <summary>别的工具的会话和 Claude 的合在一起，关注、停更互不影响。</summary>
+        static void OtherToolsJoin(string root)
+        {
+            long now = Clock.Now();
+            Write(root, "board.json", Board(now, now, "Claude 的"));
+            using (BoardStore store = new BoardStore(root, Dispatcher.CurrentDispatcher))
+            {
+                int changes = 0;
+                store.Changed += delegate { changes++; };
+                List<Row> others = new List<Row> { new Row { Tool = Tool.Codex, Id = "codex:c", Title = "C", Group = Group.Waiting } };
+                store.Combine(true, others);
+                Check(changes == 1 && store.Snapshot.Rows.Count == 3, "别的工具的会话排进同一个列表");
+                store.Combine(true, others);
+                Check(changes == 1, "内容没变就不重画");
+                BoardView view = BoardView.Build(store.Snapshot, false, now);
+                Check(view.Waiting.Single().Id == "codex:c" && view.Any(Tool.Codex) && view.Any(Tool.Claude) && !view.Any(Tool.T3), "按状态分组，不按工具分");
+                store.ToggleStar("codex:c");
+                Check(Starred(store, "codex:c") && store.Stars.Contains("codex:c") && File.Exists(Path.Combine(root, "stars", BoardStore.IdentityKey("codex:c") + ".json")), "别的工具的会话也能关注");
+                Reload(store);
+                Check(store.Snapshot.Rows.Count == 3 && Starred(store, "codex:c"), "Claude 的列表重读以后还在");
+
+                Write(root, "board.json", Board(now - 600000, now - 600000, "Claude 的"));
+                Reload(store);
+                Check(store.IsStale(now) && !store.NoData(now), "Claude 停更时，别的工具的会话还是新的");
+                Check(!others[0].WasRunning(true), "停更只说 Claude 的会话");
+                store.Combine(true, new List<Row>());
+                Check(store.NoData(now), "没有别的工具的会话时，停更就是没有新数据");
+                store.Combine(false, others);
+                Check(store.Snapshot.Rows.Count == 1 && !store.IsStale(now) && !store.NoData(now), "不显示 Claude 时，它停不停更都不提");
+            }
+            using (BoardStore empty = new BoardStore(Path.Combine(root, "empty"), Dispatcher.CurrentDispatcher))
+            {
+                Check(empty.NoData(now), "插件还没写过数据");
+                empty.Combine(true, new List<Row> { new Row { Tool = Tool.Codex, Id = "codex:c", Title = "C" } });
+                Check(!empty.NoData(now) && empty.Snapshot.Rows.Count == 1, "没有 Claude 的数据时，别的工具的会话也显示");
+            }
         }
 
         /// <summary>插件看 window.alive 的修改时间决定读会话列表的频率：开着就有，关掉就删。</summary>

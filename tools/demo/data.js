@@ -1,17 +1,21 @@
-// 演示用的模拟数据：按插件写给独立窗口的格式（board.json、stars.json、peers/*.json）生成，
-// 再按 Claude Code 会话记录的格式写一个 projects/demo.jsonl，窗口从里面数 token 用量（启动时用 --projects 指到这里）。
-// 截图和录屏都用它，不碰真实的插件数据目录。时间按写入那一刻往前推，相对时间（“2 分钟前”）不会随运行日期变。
-// 用法：node data.js <数据目录> <场景>
+// 演示用的模拟数据：Claude 的会话按插件写给独立窗口的格式（board.json、stars.json、peers/*.json、quota.json）生成，
+// 过去每天的 token 写成窗口自己存的 usage-days.json，今天的写成 Claude Code 的会话记录 projects/demo.jsonl；
+// home 是一个假的用户目录，里面是 Codex、OpenCode、Antigravity 自己的库和记录。启动窗口时用 --projects 和 --home 指到这里。
+// 截图和录屏都用它，不碰真实的数据目录。时间按写入那一刻往前推，相对时间（“2 分钟前”）不会随运行日期变。
+// 用法：node data.js <数据目录> <场景>（Node.js 22.13 以上，要用自带的 node:sqlite）
 const fs = require('fs')
 const path = require('path')
 const os = require('os')
+const { DatabaseSync } = require('node:sqlite')
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
 
 /**
- * 一个会话：ago 是最后活动离现在多久；peer 是它自己的插件写的实时动态（没有就是没装插件的会话）。
- * peer.activity 只在 running 时显示；answer 是最近一轮回复的第一行。
+ * 一个会话：tool 是哪个工具的，没写就是 Claude；ago 是最后活动离现在多久；peer 是它自己的插件写的实时动态
+ * （没有就是没装插件的会话）。peer.activity 只在 running 时显示；answer 是最近一轮回复的第一行，别的工具也用它。
+ * 别的工具要它的程序真的开着才算运行中，所以这里运行中的都是 Claude 的。
  */
 const SESSIONS = [
   {
@@ -24,12 +28,22 @@ const SESSIONS = [
     peer: { running: false, answer: '要保留旧的回调签名兼容吗？' },
   },
   {
+    id: 'demo-users',
+    tool: 'codex',
+    title: '拆分用户服务的鉴权模块',
+    project: 'user-service',
+    mark: 'needs_input',
+    ago: 6 * MINUTE,
+    peer: { answer: 'v1 接口要一起删掉吗？' },
+  },
+  {
     id: 'demo-gateway',
+    tool: 'codex',
     title: '排查 WebSocket 断线重连死循环',
     project: 'realtime-gateway',
     mark: 'failed',
     ago: 5 * MINUTE,
-    peer: { running: false, answer: 'API 返回 529 Overloaded' },
+    peer: { answer: '重试 5 次后仍然返回 503' },
   },
   {
     id: 'demo-auth',
@@ -61,6 +75,7 @@ const SESSIONS = [
   },
   {
     id: 'demo-fonts',
+    tool: 'opencode',
     title: '优化首屏字体预加载',
     project: 'design-system',
     mark: 'idle',
@@ -68,6 +83,7 @@ const SESSIONS = [
   },
   {
     id: 'demo-ci',
+    tool: 'codex',
     title: '配置 CI 依赖缓存',
     project: 'infra-scripts',
     mark: 'idle',
@@ -76,6 +92,7 @@ const SESSIONS = [
   },
   {
     id: 'demo-flags',
+    tool: 'antigravity',
     title: '清理旧版特性开关',
     project: 'web-console',
     mark: 'idle',
@@ -83,9 +100,13 @@ const SESSIONS = [
   },
 ]
 
-/** 今天早些时候用掉的 token，和有会话在运行时刚刚用掉的（窗口按最近 2 分钟的请求算速度，越近的算得越重）。 */
-const USED = { input_tokens: 3_180, cache_creation_input_tokens: 11_640_000, cache_read_input_tokens: 268_300_000, output_tokens: 2_150_000 }
-const USED_NOW = { input_tokens: 40, cache_creation_input_tokens: 210_000, cache_read_input_tokens: 4_960_000, output_tokens: 64_000 }
+/** 各工具今天早些时候用掉的 token，和有会话在运行时 Claude 刚刚用掉的（窗口按最近 2 分钟的请求算速度，越近的算得越重）。 */
+const USED = {
+  claude: { input: 3_180, cacheWrite: 9_640_000, cacheRead: 188_300_000, output: 1_850_000 },
+  codex: { input: 2_180_000, cacheWrite: 0, cacheRead: 68_200_000, output: 620_000 },
+  opencode: { input: 410_000, cacheWrite: 0, cacheRead: 10_500_000, output: 90_000 },
+}
+const USED_NOW = { input: 40, cacheWrite: 210_000, cacheRead: 4_960_000, output: 64_000 }
 
 const pick = (...ids) => SESSIONS.filter(s => ids.includes(s.id))
 const stop = s => ({ ...s, mark: 'idle', isRunning: false, peer: s.peer && { ...s.peer, running: false } })
@@ -138,9 +159,179 @@ function writeJson(file, value) {
   fs.renameSync(tmp, file)
 }
 
-/** 会话记录里带用量的一行。 */
-function usageLine(id, at, usage) {
+/** Claude Code 会话记录里带用量的一行。 */
+function usageLine(id, at, used) {
+  const usage = { input_tokens: used.input, cache_creation_input_tokens: used.cacheWrite, cache_read_input_tokens: used.cacheRead, output_tokens: used.output }
   return `${JSON.stringify({ type: 'assistant', timestamp: new Date(at).toISOString(), message: { id, usage } })}\n`
+}
+
+/** 下一个星期几（0 是周日）的几点整。 */
+function nextWeekday(now, weekday, hour) {
+  const at = new Date(now)
+  at.setHours(hour, 0, 0, 0)
+  at.setDate(at.getDate() + ((weekday - at.getDay() + 7) % 7))
+  return at.getTime() > now ? at.getTime() : at.getTime() + 7 * DAY
+}
+
+/** 过去一年每天的 token，写成 usage-days.json 的样子。数是编的，种子固定，每次都一样：周末少，越往后越多。 */
+function usageDays(now) {
+  let seed = 20261224
+  const random = () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32
+  }
+  const date = back => {
+    const d = new Date(now)
+    d.setDate(d.getDate() - back)
+    return d
+  }
+  const name = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const tools = { claude: {}, codex: {}, opencode: {} }
+  let busy = 0.6
+  for (let back = 370; back > 0; back--) {
+    const day = date(back)
+    const [a, b, c] = [random(), random(), random()]
+    if (day.getDay() === 1) busy = 0.55 * busy + 0.45 * (0.1 + 1.5 * a * a)
+    const pace = (0.4 + 0.6 * (1 - back / 370)) * busy
+    const weekend = day.getDay() === 0 || day.getDay() === 6
+    const total = 1e8 * pace * (weekend ? (a < 0.55 ? 0 : 2.2 * b) : a < 0.05 ? 0 : 2.4 + 6.4 * b + (c > 0.94 ? 6 : 0))
+    if (total === 0) continue
+    const codex = Math.round(total * (0.12 + 0.24 * c))
+    const opencode = c > 0.55 ? Math.round(total * 0.05) : 0
+    tools.claude[name(day)] = Math.round(total) - codex - opencode
+    tools.codex[name(day)] = codex
+    if (opencode > 0) tools.opencode[name(day)] = opencode
+  }
+  const through = name(date(1))
+  return { version: 1, ...Object.fromEntries(Object.entries(tools).map(([tool, days]) => [tool, { through, days }])) }
+}
+
+/** 重建一个库里的几张表：每张给出各列（名字和类型）和各行。 */
+function writeTables(file, tables) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const db = new DatabaseSync(file)
+  db.exec('BEGIN')
+  for (const [table, columns, rows] of tables) {
+    const names = columns.map(column => column.split(' ')[0])
+    db.exec(`DROP TABLE IF EXISTS ${table}; CREATE TABLE ${table} (${columns.join(', ')})`)
+    const insert = db.prepare(`INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`)
+    for (const row of rows) insert.run(...names.map(column => row[column] ?? null))
+  }
+  db.exec('COMMIT')
+  db.close()
+}
+
+/** 按 Codex、OpenCode、Antigravity 各自的格式，把它们的会话和用量写进假的用户目录。sessions 是空的时候等于没用过这些工具。 */
+function writeTools(home, sessions, now, usedAt) {
+  const of = tool => sessions.filter(s => s.tool === tool)
+  const folder = s => `D:\\code\\${s.project}`
+
+  const codex = path.join(home, '.codex')
+  const failed = s => s.mark === 'failed'
+  writeTables(path.join(codex, 'state_1.sqlite'), [
+    [
+      'threads',
+      ['id TEXT', 'title TEXT', 'name TEXT', 'preview TEXT', 'cwd TEXT', 'updated_at_ms INTEGER', 'archived INTEGER', 'attached_thread_parent_id TEXT', 'source TEXT'],
+      of('codex').map(s => ({ id: s.id, title: s.title, preview: s.title, cwd: folder(s), updated_at_ms: now - s.ago, archived: 0, source: 'vscode' })),
+    ],
+  ])
+  writeTables(path.join(codex, 'thread_history_1.sqlite'), [
+    [
+      'thread_turns',
+      ['thread_id TEXT', 'rollout_ordinal INTEGER', 'status TEXT', 'error_json TEXT', 'started_at INTEGER', 'completed_at INTEGER'],
+      of('codex').map(s => ({
+        thread_id: s.id,
+        rollout_ordinal: 1,
+        status: failed(s) ? 'failed' : 'completed',
+        error_json: failed(s) ? JSON.stringify({ message: s.peer.answer }) : null,
+        started_at: Math.floor((now - s.ago - 4 * MINUTE) / 1000),
+        completed_at: Math.floor((now - s.ago) / 1000),
+      })),
+    ],
+    [
+      'thread_items',
+      ['thread_id TEXT', 'rollout_ordinal INTEGER', 'item_type TEXT', 'item_json TEXT', 'created_at_ms INTEGER'],
+      of('codex').map(s => ({
+        thread_id: s.id,
+        rollout_ordinal: 2,
+        item_type: 'agentMessage',
+        item_json: JSON.stringify({ text: s.peer?.answer ?? '', questions: s.mark === 'needs_input' ? [{ title: s.peer.answer }] : [] }),
+        created_at_ms: now - s.ago,
+      })),
+    ],
+  ])
+  // 用量和剩余额度在会话记录里。文件名里要有建好的时间，窗口靠它认出分叉时抄来的记录。
+  const tokens = { input_tokens: USED.codex.input + USED.codex.cacheRead, cached_input_tokens: USED.codex.cacheRead, cache_write_input_tokens: 0, output_tokens: USED.codex.output }
+  const lines = [
+    { type: 'token_usage_record', payload: { response_id: 'demo-used', usage: tokens } },
+    {
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: { total_token_usage: tokens, last_token_usage: tokens },
+        rate_limits: {
+          primary: { used_percent: 38, window_minutes: 300, resets_at: Math.ceil((now + 100 * MINUTE) / (10 * MINUTE)) * 600 },
+          secondary: { used_percent: 29, window_minutes: 7 * 24 * 60, resets_at: nextWeekday(now, 5, 20) / 1000 },
+        },
+      },
+    },
+  ]
+  fs.mkdirSync(path.join(codex, 'sessions'), { recursive: true })
+  fs.writeFileSync(
+    path.join(codex, 'sessions', 'rollout-2026-01-01T00-00-00-demo.jsonl'),
+    of('codex').length > 0 ? lines.map(line => `${JSON.stringify({ timestamp: new Date(usedAt).toISOString(), ...line })}\n`).join('') : '',
+  )
+
+  writeTables(path.join(home, '.local', 'share', 'opencode', 'opencode.db'), [
+    [
+      'session_v2',
+      ['id TEXT', 'parent_id TEXT', 'directory TEXT', 'title TEXT', 'time_updated INTEGER', 'time_archived INTEGER', 'time_busy INTEGER', 'time_idle INTEGER', 'time_viewed INTEGER', 'idle_outcome TEXT'],
+      of('opencode').map(s => ({
+        id: s.id,
+        directory: folder(s),
+        title: s.title,
+        time_updated: now - s.ago,
+        time_busy: now - s.ago - 3 * MINUTE,
+        time_idle: now - s.ago,
+        time_viewed: now - s.ago + MINUTE,
+        idle_outcome: 'succeeded',
+      })),
+    ],
+    [
+      'session_message',
+      ['id TEXT', 'session_id TEXT', 'type TEXT', 'seq INTEGER', 'time_created INTEGER', 'data TEXT'],
+      of('opencode').map(s => ({
+        id: `${s.id}-used`,
+        session_id: s.id,
+        type: 'assistant',
+        seq: 1,
+        time_created: usedAt,
+        data: JSON.stringify({
+          time: { created: usedAt, completed: usedAt },
+          tokens: { input: USED.opencode.input, output: USED.opencode.output, reasoning: 0, cache: { read: USED.opencode.cacheRead, write: USED.opencode.cacheWrite } },
+        }),
+      })),
+    ],
+    ['session_part', ['message_id TEXT', 'type TEXT', 'ordinal INTEGER', 'data TEXT', 'time_updated INTEGER'], []],
+  ])
+
+  writeTables(path.join(home, '.gemini', 'antigravity', 'conversation_summaries.db'), [
+    [
+      'conversation_summaries',
+      ['conversation_id TEXT', 'title TEXT', 'preview TEXT', 'status TEXT', 'source TEXT', 'workspace_uris TEXT', 'last_modified_time TEXT', 'last_user_input_time TEXT', 'has_waiting_steps INTEGER', 'parent_conversation_id TEXT'],
+      of('antigravity').map(s => ({
+        conversation_id: s.id,
+        title: s.title,
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        workspace_uris: JSON.stringify([`file:///d%3A/code/${s.project}`]),
+        last_modified_time: new Date(now - s.ago).toISOString(),
+        last_user_input_time: new Date(now - s.ago - 5 * MINUTE).toISOString(),
+        has_waiting_steps: 0,
+      })),
+    ],
+  ])
 }
 
 function write(dir, name) {
@@ -158,8 +349,8 @@ function write(dir, name) {
   }
   dir = path.resolve(fs.realpathSync(parent), path.relative(parent, dir))
   const homeData = path.join(os.homedir(), '.claude')
-  const claude = fs.existsSync(homeData) ? fs.realpathSync(homeData) : path.join(fs.realpathSync(os.homedir()), '.claude')
-  const relative = path.relative(claude, dir)
+  const config = fs.existsSync(homeData) ? fs.realpathSync(homeData) : path.join(fs.realpathSync(os.homedir()), '.claude')
+  const relative = path.relative(config, dir)
   if (relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))) {
     throw new Error('模拟数据不能写入真实 Claude 配置或数据目录')
   }
@@ -176,14 +367,17 @@ function write(dir, name) {
   for (const name of ['snapshots', 'stars', 'requests-v2']) {
     if (fs.existsSync(path.join(dir, name))) throw new Error(`目录含窗口或插件写入的 ${name}：请使用新的模拟数据目录`)
   }
-  for (const file of ['board.json', 'stars.json']) {
+  for (const file of ['board.json', 'stars.json', 'quota.json', 'usage-days.json']) {
     const target = path.join(dir, file)
     if (fs.existsSync(target) && !fs.lstatSync(target).isFile()) throw new Error(`模拟数据文件不是普通文件：${file}`)
+  }
+  for (const name of ['peers', 'projects', 'home']) {
+    const target = path.join(dir, name)
+    if (fs.existsSync(target) && (!fs.lstatSync(target).isDirectory() || fs.lstatSync(target).isSymbolicLink())) throw new Error(`${name} 不是普通目录`)
   }
   const peers = path.join(dir, 'peers')
   const oldPeers = []
   if (fs.existsSync(peers)) {
-    if (!fs.lstatSync(peers).isDirectory() || fs.lstatSync(peers).isSymbolicLink()) throw new Error('peers 不是普通目录')
     const names = new Set(SESSIONS.map(s => `${s.id}.json`))
     for (const entry of fs.readdirSync(peers, { withFileTypes: true })) {
       if (!entry.isFile() || !names.has(entry.name)) throw new Error(`peers 中存在非模拟数据：${entry.name}`)
@@ -192,7 +386,6 @@ function write(dir, name) {
   }
   const projects = path.join(dir, 'projects')
   if (fs.existsSync(projects)) {
-    if (!fs.lstatSync(projects).isDirectory() || fs.lstatSync(projects).isSymbolicLink()) throw new Error('projects 不是普通目录')
     for (const entry of fs.readdirSync(projects, { withFileTypes: true })) {
       if (!entry.isFile() || entry.name !== 'demo.jsonl') throw new Error(`projects 中存在非模拟数据：${entry.name}`)
     }
@@ -200,25 +393,34 @@ function write(dir, name) {
   if (!owned) fs.writeFileSync(marker, 'session-board-demo-v1\n', { flag: 'wx' })
   fs.mkdirSync(projects, { recursive: true })
   const running = Boolean(scenario) && !scenario.writtenAgo && scenario.sessions.some(s => s.isRunning)
-  fs.writeFileSync(
-    path.join(projects, 'demo.jsonl'),
-    // 刚过零点时，早些时候那一笔也要算在今天。
-    usageLine('demo-used', Math.max(new Date(now).setHours(0, 0, 0, 0), now - 10 * MINUTE), USED) +
-      (running ? usageLine('demo-used-now', now, USED_NOW) : ''),
-  )
+  // 刚过零点时，早些时候那一笔也要算在今天。
+  const usedAt = Math.max(new Date(now).setHours(0, 0, 0, 0), now - 10 * MINUTE)
+  fs.writeFileSync(path.join(projects, 'demo.jsonl'), usageLine('demo-used', usedAt, USED.claude) + (running ? usageLine('demo-used-now', now, USED_NOW) : ''))
+  writeJson(path.join(dir, 'usage-days.json'), usageDays(now))
+  writeTools(path.join(dir, 'home'), scenario ? scenario.sessions : [], now, usedAt)
   if (!scenario) {
-    for (const file of ['board.json', 'stars.json']) fs.rmSync(path.join(dir, file), { force: true })
+    for (const file of ['board.json', 'stars.json', 'quota.json']) fs.rmSync(path.join(dir, file), { force: true })
     for (const file of oldPeers) fs.unlinkSync(file)
     return
   }
 
   const writtenAt = now - (scenario.writtenAgo ?? 0)
+  const claude = scenario.sessions.filter(s => !s.tool)
+  writeJson(path.join(dir, 'quota.json'), {
+    version: 1,
+    at: writtenAt,
+    windows: [
+      { label: '5-hour limit', percentUsed: 16, resetsAt: new Date(Math.ceil((now + 3 * HOUR) / (10 * MINUTE)) * 10 * MINUTE).toISOString() },
+      { label: 'Weekly · all models', percentUsed: 65, resetsAt: new Date(nextWeekday(now, 1, 9)).toISOString() },
+      { label: 'Weekly · Fable', percentUsed: 42, resetsAt: new Date(nextWeekday(now, 1, 9)).toISOString() },
+    ],
+  })
   writeJson(path.join(dir, 'board.json'), {
     version: 1,
     writtenAt,
     checkedAt: writtenAt,
     error: null,
-    rows: scenario.sessions.map(s => ({
+    rows: claude.map(s => ({
       id: s.id,
       title: s.title,
       project: s.project,
@@ -231,9 +433,9 @@ function write(dir, name) {
   })
   writeJson(
     path.join(dir, 'stars.json'),
-    scenario.sessions.filter(s => s.starred).map(s => s.id),
+    scenario.sessions.filter(s => s.starred).map(s => (s.tool ? `${s.tool}:${s.id}` : s.id)),
   )
-  for (const s of scenario.sessions) {
+  for (const s of claude) {
     if (!s.peer) continue
     writeJson(path.join(dir, 'peers', `${s.id}.json`), {
       version: 2,
@@ -246,7 +448,7 @@ function write(dir, name) {
       answer: s.peer.answer ?? '',
     })
   }
-  const activePeers = new Set(scenario.sessions.filter(s => s.peer).map(s => path.join(peers, `${s.id}.json`)))
+  const activePeers = new Set(claude.filter(s => s.peer).map(s => path.join(peers, `${s.id}.json`)))
   for (const file of oldPeers) if (!activePeers.has(file)) fs.unlinkSync(file)
 }
 

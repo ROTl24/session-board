@@ -5,6 +5,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -15,23 +16,33 @@ using System.Windows.Threading;
 namespace SessionBoard
 {
     /// <summary>
-    /// 完整窗口的内容：标题栏、会话列表、空状态，最下面是 token 用量的仪表盘。离屏渲染时不挂在窗口上。
-    /// 玻璃只用在浮在内容上面的东西上：列表一直延伸到标题栏底下，停在最上面时标题栏和窗口底色连成一片；
+    /// 完整窗口的内容：标题栏，会话列表（全部或者只看关注）或者用量，最下面是仪表盘。离屏渲染时不挂在窗口上。
+    /// 玻璃只用在浮在内容上面的东西上：内容一直延伸到标题栏底下，停在最上面时标题栏和窗口底色连成一片；
     /// 往下滚后标题栏变成一条玻璃，透出底下模糊过的行。
-    /// 标题栏里的火花对齐列表的图标列，切换的水滴左边对齐列表的文字列。
+    /// 标题栏里的火花对齐列表的图标列，点它选显示哪些工具；切换的水滴左边对齐列表的文字列。
     /// </summary>
     sealed class FullView : Grid
     {
         const double HeaderHeight = 46;
         const double FooterHeight = 100;
-        const double TachRadius = 44;
+        const double SegWidth = 50;
         const double SegHeight = 26;
+        const double SegGap = 2;
+        /// <summary>仪表盘上，“今日 token”最多占多宽，它和油表、油表和转速表各隔多远，油表之间隔多远。</summary>
+        const double TodayWidth = 76;
+        const double TodayGap = 10;
+        const double TachGap = 12;
+        const double FuelGap = 8;
+        /// <summary>切换的几格，存进设置里的写法和显示的字。</summary>
+        static readonly string[] Views = { "all", "starred", "usage" };
+        static readonly string[] ViewNames = { "全部", "关注", "用量" };
 
         readonly IBoardHost host;
         readonly Window window;
         readonly Palette p;
         readonly GlassLook glass;
         readonly BoardList list;
+        readonly UsagePage page;
         readonly ScrollViewer scroller;
         readonly Border pane;
         readonly Border unseen;
@@ -44,22 +55,22 @@ namespace SessionBoard
 
         Border footerLine;
         Grid usageRow;
-        Run usageDigits;
-        Run usageScale;
+        Button todayButton;
+        TextBlock usageTotal;
+        Button fuelsButton;
+        StackPanel fuels;
         Tach tach;
         UsageTip usageTip;
+        QuotaTip quotaTip;
         bool footerLineShown;
 
-        Glass segThumb;
+        Button toolsButton;
+        ContextMenu toolsMenu;
         Spring segX;
-        Spring segW;
-        Button segAll;
-        Button segStar;
-        TextBlock segAllText;
-        TextBlock segStarText;
+        readonly SolidColorBrush[] segInks = new SolidColorBrush[Views.Length];
+        readonly TextBlock[] segTexts = new TextBlock[Views.Length];
         Border pinFill;
         Grid pinGlyphHost;
-        bool thumbPlaced;
 
         public FullView(IBoardHost host, Window window, Palette palette)
         {
@@ -77,7 +88,7 @@ namespace SessionBoard
             RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             RowDefinitions.Add(new RowDefinition { Height = new GridLength(FooterHeight) });
 
-            // 列表从窗口顶边铺到仪表盘上边，上面留出标题栏的高度。滚到标题栏底下的部分由 unseen 裁掉：
+            // 内容从窗口顶边铺到仪表盘上边，上面留出标题栏的高度。滚到标题栏底下的部分由 unseen 裁掉：
             // 这样合成层上的转圈也跟着被裁掉，不会画到标题栏上面；标题栏的玻璃另外按 pane 画出这部分。
             scroller = new ScrollViewer();
             SetRowSpan(scroller, 2);
@@ -85,15 +96,20 @@ namespace SessionBoard
             scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             scroller.Focusable = false;
             list = new BoardList(host, p, Refresh);
+            page = new UsagePage(host, p);
+            page.Visibility = Visibility.Collapsed;
+            Grid content = new Grid();
+            content.Children.Add(list);
+            content.Children.Add(page);
             pane = new Border();
             pane.Padding = new Thickness(0, HeaderHeight + 2, 0, 10);
-            pane.Child = list;
+            pane.Child = content;
             unseen = new Border();
             unseen.Child = pane;
             scroller.Content = unseen;
             Children.Add(scroller);
 
-            // ── 标题栏的玻璃条：窗口底色上画一份模糊过的列表（多画出一圈，模糊的边缘不发虚），再盖一层半透明底色。
+            // ── 标题栏的玻璃条：窗口底色上画一份模糊过的内容（多画出一圈，模糊的边缘不发虚），再盖一层半透明底色。
             barReach = glass.BarBlur * 3;
             bar = new Grid();
             bar.IsHitTestVisible = false;
@@ -130,10 +146,14 @@ namespace SessionBoard
             Children.Add(emptyHost);
 
             scroller.ScrollChanged += delegate { PlaceBar(); };
-            SizeChanged += delegate { PlaceBar(); };
+            SizeChanged += delegate
+            {
+                PlaceBar();
+                ShowQuotas(Clock.Now());
+            };
         }
 
-        /// <summary>按滚动位置重画标题栏底下那一段：裁掉滚到标题栏底下的列表，玻璃条里换成这一段模糊后的样子。</summary>
+        /// <summary>按滚动位置重画标题栏底下那一段：裁掉滚到标题栏底下的内容，玻璃条里换成这一段模糊后的样子。</summary>
         void PlaceBar()
         {
             double w = ActualWidth;
@@ -149,7 +169,7 @@ namespace SessionBoard
             Reveal(footerLine, top < scroller.ScrollableHeight - 0.5, ref footerLineShown);
         }
 
-        /// <summary>列表有一截在标题栏底下时出现玻璃条，下面还有没露出来的时出现分隔线。</summary>
+        /// <summary>内容有一截在标题栏底下时出现玻璃条，下面还有没露出来的时出现分隔线。</summary>
         static void Reveal(UIElement edge, bool show, ref bool shown)
         {
             if (show == shown) return;
@@ -164,9 +184,10 @@ namespace SessionBoard
             scroller.ScrollToVerticalOffset(y);
         }
 
-        bool StarredView
+        /// <summary>离屏渲染时没有窗口，直接画成最后的样子。</summary>
+        bool Animating
         {
-            get { return host.Settings.View == "starred"; }
+            get { return window != null && window.IsVisible; }
         }
 
         // ───────────────────────── 标题栏 ─────────────────────────
@@ -180,9 +201,18 @@ namespace SessionBoard
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            FrameworkElement spark = Ui.Spark(p.Clay, BoardRow.IconSize);
-            spark.Margin = new Thickness(BoardRow.IconX, 0, BoardRow.TextX - BoardRow.IconX - BoardRow.IconSize, 0);
-            header.Children.Add(spark);
+            // 宽是单数，17px 的火花落在正中的整像素上。
+            const double sparkButton = 29;
+            Border opened = new Border();
+            opened.CornerRadius = new CornerRadius(sparkButton / 2);
+            opened.Background = Theme.Solid(p.ToolHover);
+            opened.Visibility = Visibility.Hidden;
+            toolsButton = ToolButton("显示哪些工具", Ui.Spark(p.Clay, BoardRow.IconSize), opened, sparkButton);
+            double around = (sparkButton - BoardRow.IconSize) / 2;
+            toolsButton.Margin = new Thickness(BoardRow.IconX - around, 0, BoardRow.TextX - BoardRow.IconX - BoardRow.IconSize - around, 0);
+            toolsButton.VerticalAlignment = VerticalAlignment.Center;
+            BuildToolsMenu(opened);
+            header.Children.Add(toolsButton);
 
             UIElement seg = BuildSegmented();
             SetColumn(seg, 1);
@@ -197,7 +227,7 @@ namespace SessionBoard
             Brush toolInk = p.Text2;
             Button floater = ToolButton("收起为浮窗", Ui.Glyph(24, 16,
                 Ui.Line(Ui.RoundRect(3.5, 5, 17, 14, 3.5), toolInk, 1.7),
-                Ui.Fill(Ui.RoundRect(11.5, 12, 6.5, 4.5, 1.6), toolInk)), null);
+                Ui.Fill(Ui.RoundRect(11.5, 12, 6.5, 4.5, 1.6), toolInk)), null, 28);
             floater.Click += delegate { host.ShowIsland(); };
             tools.Children.Add(floater);
 
@@ -205,7 +235,7 @@ namespace SessionBoard
             pinFill.CornerRadius = new CornerRadius(14);
             pinFill.Background = Theme.Solid(p.ToolPress);
             pinGlyphHost = new Grid();
-            Button pin = ToolButton("置顶", pinGlyphHost, pinFill);
+            Button pin = ToolButton("置顶", pinGlyphHost, pinFill, 28);
             pin.Margin = new Thickness(2, 0, 0, 0);
             pin.Click += delegate { TogglePin(); };
             tools.Children.Add(pin);
@@ -225,12 +255,46 @@ namespace SessionBoard
             return header;
         }
 
-        Button ToolButton(string tip, UIElement glyph, Border pressedFill)
+        /// <summary>点火花打开的菜单：这台电脑上找到的工具，勾了的才显示。</summary>
+        void BuildToolsMenu(Border opened)
+        {
+            toolsMenu = Ui.Menu(p);
+            toolsMenu.PlacementTarget = this;
+            toolsMenu.Placement = PlacementMode.Custom;
+            toolsMenu.HorizontalOffset = 0;
+            toolsMenu.VerticalOffset = 0;
+            toolsMenu.CustomPopupPlacementCallback = Ui.PlaceAt(this, toolsButton, -3, toolsButton, false, 5.5);
+            // 菜单开着时再点火花，按下时菜单先收起，紧接着的点击不能又把它打开。
+            bool closedByPress = false;
+            toolsButton.Click += delegate
+            {
+                if (closedByPress)
+                {
+                    closedByPress = false;
+                    return;
+                }
+                toolsMenu.Items.Clear();
+                foreach (KeyValuePair<Tool, bool> found in host.Found)
+                {
+                    Tool tool = found.Key;
+                    toolsMenu.Items.Add(Ui.MenuTool(p, tool, found.Value, shown => host.Choose(tool, shown)));
+                }
+                opened.Visibility = Visibility.Visible;
+                toolsMenu.IsOpen = true;
+            };
+            toolsMenu.Closed += delegate
+            {
+                opened.Visibility = Visibility.Hidden;
+                closedByPress = Mouse.LeftButton == MouseButtonState.Pressed && new Rect(toolsButton.RenderSize).Contains(Mouse.GetPosition(toolsButton));
+            };
+        }
+
+        Button ToolButton(string tip, UIElement glyph, Border pressedFill, double size)
         {
             Border surface = new Border();
-            surface.Width = 28;
-            surface.Height = 28;
-            surface.CornerRadius = new CornerRadius(14);
+            surface.Width = size;
+            surface.Height = size;
+            surface.CornerRadius = new CornerRadius(size / 2);
             Grid inner = new Grid();
             if (pressedFill != null) inner.Children.Add(pressedFill);
             inner.Children.Add(glyph);
@@ -288,79 +352,59 @@ namespace SessionBoard
             return b;
         }
 
-        /// <summary>切换看全部还是只看关注：一颗水滴状的小玻璃滑到选中的那一项下面。</summary>
+        /// <summary>切换看全部、只看关注还是看用量：一颗水滴状的小玻璃滑到选中的那一项下面。</summary>
         UIElement BuildSegmented()
         {
             Grid track = new Grid();
             track.VerticalAlignment = VerticalAlignment.Center;
-            segThumb = new Glass(glass.Pill, SegHeight / 2);
-            segThumb.HorizontalAlignment = HorizontalAlignment.Left;
+            Glass thumb = new Glass(glass.Pill, SegHeight / 2);
+            thumb.HorizontalAlignment = HorizontalAlignment.Left;
+            thumb.Width = SegWidth;
             TranslateTransform shift = new TranslateTransform();
-            segThumb.RenderTransform = shift;
-            // 水滴横向滑过去时略微冲过头再回来（阻尼 0.72，约 4%）；宽度不回弹，回弹的宽度看起来像被拉伸。
-            segX = new Spring(0, 0.32, 0.72, 0.05, v => shift.X = v);
-            segW = new Spring(50, 0.32, 1.0, 0.05, v => segThumb.Width = v);
-            track.Children.Add(segThumb);
+            thumb.RenderTransform = shift;
+            // 水滴滑过去时略微冲过头再回来（阻尼 0.72，约 4%）。
+            segX = new Spring(ViewIndex * (SegWidth + SegGap), 0.32, 0.72, 0.05, v => shift.X = v);
+            track.Children.Add(thumb);
 
             StackPanel row = new StackPanel();
             row.Orientation = Orientation.Horizontal;
-            segAll = SegButton("全部", out segAllText);
-            segAll.Click += delegate { SetView("all"); };
-            segStar = SegButton("关注", out segStarText);
-            segStar.Margin = new Thickness(2, 0, 0, 0);
-            segStar.Click += delegate { SetView("starred"); };
-            row.Children.Add(segAll);
-            row.Children.Add(segStar);
+            for (int i = 0; i < Views.Length; i++)
+            {
+                int at = i;
+                SolidColorBrush ink = new SolidColorBrush();
+                segInks[i] = ink;
+                segTexts[i] = Ui.Text(ViewNames[i], 13, ink, FontWeights.Normal);
+                segTexts[i].HorizontalAlignment = HorizontalAlignment.Center;
+                Border surface = new Border();
+                surface.Width = SegWidth;
+                surface.Height = SegHeight;
+                surface.Background = Brushes.Transparent;
+                surface.Child = segTexts[i];
+                Button b = Ui.Bare(surface);
+                b.Margin = new Thickness(i > 0 ? SegGap : 0, 0, 0, 0);
+                AutomationProperties.SetName(b, ViewNames[i]);
+                Ui.Pressable(b);
+                WindowChrome.SetIsHitTestVisibleInChrome(b, true);
+                b.MouseEnter += delegate { Ui.FadeColor(ink, ((SolidColorBrush)p.Text).Color, 140); };
+                b.MouseLeave += delegate { ShadeSegment(at, 180); };
+                b.Click += delegate { SetView(Views[at]); };
+                row.Children.Add(b);
+                ShadeSegment(i, 0);
+            }
             track.Children.Add(row);
-
-            StyleSegments();
-            // 第一次排好版、按钮有了宽度时把滑块放到位（离屏渲染没有 Loaded，所以看大小）；之后只由切换视图来移动。
-            track.SizeChanged += delegate { if (!thumbPlaced) PlaceThumb(false); };
             return track;
         }
 
-        Button SegButton(string label, out TextBlock text)
+        int ViewIndex
         {
-            text = Ui.Text(label, 13, p.Text2, FontWeights.Normal);
-            text.HorizontalAlignment = HorizontalAlignment.Center;
-            Border surface = new Border();
-            surface.Height = SegHeight;
-            surface.Padding = new Thickness(12, 0, 12, 0);
-            surface.Background = Brushes.Transparent;
-            surface.Child = text;
-            Button b = Ui.Bare(surface);
-            AutomationProperties.SetName(b, label);
-            Ui.Pressable(b);
-            WindowChrome.SetIsHitTestVisibleInChrome(b, true);
-            return b;
+            get { return Array.IndexOf(Views, host.Settings.View); }
         }
 
-        void StyleSegments()
+        void ShadeSegment(int i, double ms)
         {
-            bool starred = StarredView;
-            segAllText.Foreground = starred ? p.Text2 : p.Text;
-            segAllText.FontWeight = starred ? FontWeights.Normal : FontWeights.SemiBold;
-            segStarText.Foreground = starred ? p.Text : p.Text2;
-            segStarText.FontWeight = starred ? FontWeights.SemiBold : FontWeights.Normal;
-        }
-
-        void PlaceThumb(bool animate)
-        {
-            bool starred = StarredView;
-            double x = starred ? segAll.ActualWidth + segStar.Margin.Left : 0;
-            double w = starred ? segStar.ActualWidth : segAll.ActualWidth;
-            if (w <= 0) return;
-            thumbPlaced = true;
-            if (animate)
-            {
-                segX.To(x);
-                segW.To(w);
-            }
-            else
-            {
-                segX.Snap(x);
-                segW.Snap(w);
-            }
+            bool on = i == ViewIndex;
+            segTexts[i].FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
+            Ui.FadeColor(segInks[i], ((SolidColorBrush)(on ? p.Text : p.Text2)).Color, ms);
         }
 
         void SetView(string view)
@@ -368,16 +412,18 @@ namespace SessionBoard
             if (host.Settings.View == view) return;
             host.Settings.View = view;
             host.SaveSettings();
-            StyleSegments();
-            // 字重变化会改变按钮宽度，等这一轮布局完成后再移动滑块。
-            Dispatcher.BeginInvoke(new Action(delegate { PlaceThumb(true); }), DispatcherPriority.Loaded);
+            for (int i = 0; i < Views.Length; i++) ShadeSegment(i, 140);
+            segX.To(ViewIndex * (SegWidth + SegGap));
             scroller.ScrollToVerticalOffset(0);
             Refresh();
         }
 
-        // ───────────────────────── token 用量 ─────────────────────────
+        // ───────────────────────── 仪表盘 ─────────────────────────
 
-        /// <summary>窗口最下面的仪表盘：左边是今天用掉的 token，对齐列表的文字；右边的转速表是现在每分钟用多少，对齐列表的时间。</summary>
+        /// <summary>
+        /// 窗口最下面的仪表盘：左边是今天用掉的 token，对齐列表的文字；中间每个订阅一块油表，指着最紧的那一档还剩多少；
+        /// 右边的转速表是现在每分钟用多少，对齐列表的时间。点总数或者油表看用量那一页。
+        /// </summary>
         UIElement BuildFooter()
         {
             Grid footer = new Grid();
@@ -391,64 +437,123 @@ namespace SessionBoard
             usageRow.Background = Brushes.Transparent;
             footer.Children.Add(usageRow);
             StackPanel today = new StackPanel();
-            today.HorizontalAlignment = HorizontalAlignment.Left;
-            today.VerticalAlignment = VerticalAlignment.Center;
-            // 往下错开一点，总数和表盘里的读数写在同一条线上。
-            today.Margin = new Thickness(BoardRow.TextX, 18, 0, 0);
             TextBlock label = Ui.Text("今日 token", 12, p.Text3, FontWeights.Normal);
             Ui.LineHeight(label, 16);
             today.Children.Add(label);
-            TextBlock total = Ui.Figure("", 24, p.Text);
-            Ui.LineHeight(total, 30);
-            usageDigits = new Run();
-            usageScale = new Run { FontFamily = Ui.Font, FontSize = 13, FontWeight = FontWeights.Normal, Foreground = p.Text2 };
-            total.Inlines.Add(usageDigits);
-            total.Inlines.Add(usageScale);
-            today.Children.Add(total);
-            usageRow.Children.Add(today);
-            tach = new Tach(p, TachRadius, true, true);
+            usageTotal = Ui.Figure("", 24, p.Text);
+            Ui.LineHeight(usageTotal, 30);
+            today.Children.Add(usageTotal);
+            todayButton = UsageButton(today);
+            todayButton.HorizontalAlignment = HorizontalAlignment.Left;
+            todayButton.VerticalAlignment = VerticalAlignment.Top;
+            todayButton.Margin = new Thickness(BoardRow.TextX, 18, 0, 0);
+            usageRow.Children.Add(todayButton);
+
+            fuels = new StackPanel();
+            fuels.Orientation = Orientation.Horizontal;
+            fuels.Background = Brushes.Transparent;
+            fuelsButton = UsageButton(fuels);
+            fuelsButton.HorizontalAlignment = HorizontalAlignment.Right;
+            fuelsButton.VerticalAlignment = VerticalAlignment.Center;
+            fuelsButton.Margin = new Thickness(0, 0, BoardRow.End + 2 * Tach.Large + TachGap, 0);
+            usageRow.Children.Add(fuelsButton);
+
+            tach = new Tach(p, true, true);
             tach.HorizontalAlignment = HorizontalAlignment.Right;
             tach.VerticalAlignment = VerticalAlignment.Center;
             tach.Margin = new Thickness(0, 0, BoardRow.End, 0);
             usageRow.Children.Add(tach);
             usageTip = new UsageTip(p, false);
-            usageTip.Attach(usageRow, true, BoardRow.TextX, 4);
+            // 细目里的字也对齐列表的文字。
+            Ui.Detail(usageRow, p, usageTip, Ui.PlaceAt(usageRow, usageRow, BoardRow.TextX - Ui.DetailInset, usageRow, true, 4));
+            quotaTip = new QuotaTip(p);
+            Ui.Detail(fuelsButton, p, quotaTip, Ui.PlaceAt(fuelsButton, usageRow, BoardRow.TextX - Ui.DetailInset, usageRow, true, 4));
             // 第一遍还没数完，或者这台电脑上没有会话记录时，什么都不写。
             Ui.Show(usageRow, false, false);
             return footer;
         }
 
-        /// <summary>换上最新的用量。数字直接换，不做动画；速度由转速表的指针走过去。</summary>
+        Button UsageButton(UIElement content)
+        {
+            Button b = Ui.Bare(content);
+            Ui.Pressable(b);
+            b.Click += delegate { SetView("usage"); };
+            return b;
+        }
+
+        /// <summary>换上最新的用量和额度。数字直接换，不做动画；指针自己走过去。</summary>
         public void ShowUsage()
         {
+            long now = Clock.Now();
+            ShowQuotas(now);
+            if (page.Visibility == Visibility.Visible) page.Show(now);
             if (!host.Usage.HasValue) return;
             Usage usage = host.Usage.Value;
-            bool animate = window != null && window.IsVisible;
             usageTip.Show(usage);
-            string digits, scale;
-            TokenText.Split(usage.Total, out digits, out scale);
-            usageDigits.Text = digits;
-            usageScale.Text = scale.Length > 0 ? " " + scale : "";
-            tach.Show(usage.PerMinute, animate);
-            Ui.Show(usageRow, true, animate);
+            Ui.ShowTokens(usageTotal, usage.Total, 13, p.Text2);
+            AutomationProperties.SetName(todayButton, "今日 token " + TokenText.Short(usage.Total));
+            tach.Show(usage.PerMinute, Animating);
+            Ui.Show(usageRow, true, Animating);
+        }
+
+        /// <summary>油表按工具的顺序放，窗口放得下几块放几块。</summary>
+        void ShowQuotas(long now)
+        {
+            double room = ActualWidth - BoardRow.TextX - TodayWidth - TodayGap - TachGap - 2 * Tach.Large - BoardRow.End;
+            IList<ToolQuota> all = host.Quotas;
+            int fit = Math.Max(0, Math.Min(all.Count, (int)((room + FuelGap) / (2 * Fuel.Large + FuelGap))));
+            // 前面没变的几块留着，不重新走针。
+            int kept = 0;
+            while (kept < Math.Min(fit, fuels.Children.Count) && ((FuelReading)fuels.Children[kept]).Tool == all[kept].Tool) kept++;
+            fuels.Children.RemoveRange(kept, fuels.Children.Count - kept);
+            for (int i = 0; i < fit; i++)
+            {
+                if (i == fuels.Children.Count)
+                {
+                    FuelReading added = new FuelReading(p, all[i].Tool);
+                    added.Margin = new Thickness(i > 0 ? FuelGap : 0, 0, 0, 0);
+                    fuels.Children.Add(added);
+                }
+                ((FuelReading)fuels.Children[i]).Show(all[i].Tightest(now), now, Animating);
+            }
+            AutomationProperties.SetName(fuelsButton, string.Join("，", all.Select(quota => Tools.Name(quota.Tool) + " 剩 " + quota.Tightest(now).Percent(now) + "%")));
+            quotaTip.Show(all, now);
         }
 
         // ───────────────────────── 列表 ─────────────────────────
 
         public void Refresh()
         {
+            IDictionary<Tool, bool> found = host.Found;
+            toolsButton.IsHitTestVisible = found.Count > 1;
+            bool usage = host.Settings.View == "usage";
+            // 换了一页：新的一页整个淡入，列表里的行不再各自从旧位置滑过来。
+            bool turned = usage != (page.Visibility == Visibility.Visible);
+            if (turned)
+            {
+                page.Visibility = usage ? Visibility.Visible : Visibility.Collapsed;
+                list.Visibility = usage ? Visibility.Collapsed : Visibility.Visible;
+                UIElement next = usage ? (UIElement)page : list;
+                Ui.SetOpacity(next, Animating ? 0 : 1);
+                Ui.FadeOpacity(next, 1, 180);
+            }
+            if (usage) ShowEmpty(null, null);
+            else ShowSessions(found, Animating && !turned);
+            ShowUsage();
+        }
+
+        void ShowSessions(IDictionary<Tool, bool> found, bool animate)
+        {
             long now = Clock.Now();
             Snapshot snap = host.Store.Snapshot;
-            bool starred = StarredView;
+            bool starred = host.Settings.View == "starred";
             BoardView view = BoardView.Build(snap, starred, now);
-            bool some = snap.Exists && snap.Rows.Count > 0;
-            string stale = some && host.Store.IsStale(now) ? snap.StaleReason(now) : null;
-            list.Show(view, starred, stale, now, window != null && window.IsVisible);
-            if (!some) ShowEmpty("还没有会话数据", "打开任意一个 Claude 桌面会话\n这里就会列出所有项目的会话");
-            else if (view.Visible > 0) ShowEmpty(null, null);
+            string stale = host.Store.IsStale(now) && view.Any(Tool.Claude) ? snap.StaleReason(now) : null;
+            list.Show(view, starred, stale, found.Values.Count(shown => shown) > 1, now, animate);
+            if (view.Visible > 0) ShowEmpty(null, null);
+            else if (found[Tool.Claude] && snap.Rows.Count == 0) ShowEmpty("还没有会话数据", "打开任意一个 Claude 桌面会话\n这里就会列出所有项目的会话");
             else if (starred) ShowEmpty("还没有关注的会话", "在「全部」里点会话右端的星标");
             else ShowEmpty("24 小时内没有会话活动", null);
-            ShowUsage();
         }
 
         /// <summary>没有会话可列时，窗口中间写清楚原因；title 为 null 时收起。</summary>
@@ -577,8 +682,8 @@ namespace SessionBoard
             turn = new Spring(host.Settings.IdleOpen ? 90 : 0, 0.3, 1.0, 0.2, v => angle.Angle = v);
         }
 
-        /// <summary>换上最新的数据。stale 是数据停更的原因，没停是 null。</summary>
-        public void Show(BoardView view, bool starred, string stale, long now, bool animate)
+        /// <summary>换上最新的数据。stale 是数据停更的原因，没停是 null；marks 是要不要标出每一行是哪个工具的。</summary>
+        public void Show(BoardView view, bool starred, string stale, bool marks, long now, bool animate)
         {
             bannerText.Text = stale ?? "";
             Reveal(banner, stale != null, EnterDelay, animate);
@@ -602,7 +707,7 @@ namespace SessionBoard
                         Children.Add(item.Root);
                     }
                     order.Add(item);
-                    above = item.Update(row, above, starred, now);
+                    above = item.Update(row, above, starred, marks, now);
                     Reveal(item.Root, row.Group != Group.Stopped || host.Settings.IdleOpen, EnterDelay, animate);
                 }
             }
@@ -817,7 +922,8 @@ namespace SessionBoard
     /// 完整窗口里的一行，画法由会话所在的分组定，换了分组就换一行。两行高的：标题和时间一行，
     /// 它现在说的话和项目一行，没有话时第二行直接写项目；停下的只有一行：标题、项目、时间。
     /// 在等你的压在陶土色上，说的话和项目一行放不下时占满宽度换行，最多三行，项目另起一行。
-    /// 每一行的图标、文字、时间都落在同样的几条竖线上，标题栏也用这几条线。
+    /// 每一行的图标、文字、时间都落在同样的几条竖线上，标题栏也用这几条线。图标列上面是状态，下面是哪个工具的；
+    /// 在等你的不画状态，陶土色已经说明了，只画工具；停下的没有状态，也只画工具。
     /// 指针移上来时右端的时间换成关注按钮。
     /// </summary>
     sealed class BoardRow : Panel
@@ -831,7 +937,7 @@ namespace SessionBoard
         public const double Radius = 10;
 
         const double Gap = 10;
-        const double MarkGap = 5;
+        const double StarGap = 5;
         const double TitleHeight = 20;
         const double LineHeight = 18;
         const double SingleHeight = 32;
@@ -839,6 +945,7 @@ namespace SessionBoard
         const double TimeColumn = 56;
         const double ProjectMax = 110;
         const double FollowSize = 26;
+        const double MarkSize = 13;
 
         /// <summary>整行按钮，内容就是这一行；列表里摆的是它。</summary>
         public readonly Button Root;
@@ -858,6 +965,7 @@ namespace SessionBoard
         readonly Border surface = new Border();
         readonly Border divider = new Border();
         readonly Border icon = new Border();
+        readonly Border mark = new Border();
         readonly TextBlock title;
         readonly TextBlock body;
         readonly TextBlock project;
@@ -913,7 +1021,7 @@ namespace SessionBoard
             Ui.Hover(follow, disk, p.ToolHover, p.ToolPress);
             Ui.Pressable(follow);
             follow.Click += delegate { host.ToggleStar(Row); };
-            foreach (UIElement e in new UIElement[] { surface, divider, icon, title, star, body, project, time, follow }) Children.Add(e);
+            foreach (UIElement e in new UIElement[] { surface, divider, icon, mark, title, star, body, project, time, follow }) Children.Add(e);
 
             Root = Ui.Bare(this);
             Root.Visibility = Visibility.Collapsed;
@@ -934,20 +1042,27 @@ namespace SessionBoard
         /// <summary>
         /// 换上这个会话最新的数据，返回写在这一行的时间。above 是上一行的时间：停下的几行时间一样时只写第一行。
         /// </summary>
-        public string Update(Row row, string above, bool starredOnly, long now)
+        public string Update(Row row, string above, bool starredOnly, bool marks, long now)
         {
             Row = row;
+            string tool = Tools.Name(row.Tool);
             bool was = row.WasRunning(host.Store.IsStale(now));
             if (wasRunning != was)
             {
                 wasRunning = was;
-                icon.Child = Ui.Status(Group, was, p, false);
-                icon.ToolTip = lit ? "在等你" : Group == Group.Failed ? "出错了" : Group == Group.Done ? "做完了，还没看"
+                icon.Child = Ui.Status(row, was, p, false);
+                icon.ToolTip = Group == Group.Failed ? "出错了" : Group == Group.Done ? "做完了，还没看"
                     : Group == Group.Running ? (was ? "停更前在运行" : "运行中") : null;
+            }
+            if (lit) icon.ToolTip = marks ? tool + "，在等你" : "在等你";
+            else if (marks != (mark.Child != null))
+            {
+                mark.Child = marks ? Ui.Mark(row.Tool, noteInk, MarkSize) : null;
+                mark.ToolTip = marks ? tool : null;
             }
             string says = row.Says;
             title.Text = row.Title;
-            AutomationProperties.SetName(Root, row.Title);
+            AutomationProperties.SetName(Root, marks ? tool + "，" + row.Title : row.Title);
             body.Text = says.Length > 0 ? says : row.Project;
             body.Foreground = says.Length > 0 ? bodyInk : noteInk;
             project.Text = row.Project;
@@ -976,7 +1091,7 @@ namespace SessionBoard
             ItemCollection items = Root.ContextMenu.Items;
             items.Clear();
             items.Add(Ui.MenuEntry(Row.Starred ? "取消关注" : "关注", delegate { host.ToggleStar(Row); }));
-            items.Add(Ui.MenuEntry("打开会话", delegate { host.OpenSession(Row); }));
+            items.Add(Ui.MenuEntry(Tools.OpenText(Row), delegate { host.OpenSession(Row); }));
             if (!menuHidden) return;
             items.Add(Ui.MenuEntry("放回浮窗", delegate
             {
@@ -1012,12 +1127,12 @@ namespace SessionBoard
         protected override Size MeasureOverride(Size available)
         {
             Size free = new Size(double.PositiveInfinity, double.PositiveInfinity);
-            foreach (UIElement e in new UIElement[] { surface, divider, icon, star, time, follow }) e.Measure(free);
+            foreach (UIElement e in new UIElement[] { surface, divider, icon, mark, star, time, follow }) e.Measure(free);
             double room = Math.Max(0, available.Width - TextX - End);
             project.Measure(new Size(Math.Min(ProjectMax, room * 0.34), double.PositiveInfinity));
             double name = project.Visibility == Visibility.Visible ? project.DesiredSize.Width + Gap : 0;
-            double mark = star.Visibility == Visibility.Visible ? star.DesiredSize.Width + MarkGap : 0;
-            title.Measure(new Size(Math.Max(0, room - TimeWidth - Gap - mark - (single ? name : 0)), double.PositiveInfinity));
+            double starred = star.Visibility == Visibility.Visible ? star.DesiredSize.Width + StarGap : 0;
+            title.Measure(new Size(Math.Max(0, room - TimeWidth - Gap - starred - (single ? name : 0)), double.PositiveInfinity));
             if (single) return new Size(available.Width, SingleHeight);
             body.Measure(free);
             below = lit && name > 0 && body.DesiredSize.Width + name > room;
@@ -1034,8 +1149,9 @@ namespace SessionBoard
             surface.Arrange(new Rect(inset, 0, Math.Max(0, size.Width - 2 * inset), size.Height));
             divider.Arrange(new Rect(TextX, 0, Math.Max(0, right - TextX), 1));
             icon.Arrange(new Rect(IconX, lead + 2, IconSize, IconSize));
+            mark.Arrange(new Rect(IconX + (IconSize - MarkSize) / 2, single ? lead + 4 : lead + TitleHeight + 3, MarkSize, MarkSize));
             title.Arrange(new Rect(TextX, lead, title.DesiredSize.Width, TitleHeight));
-            star.Arrange(new Rect(TextX + title.DesiredSize.Width + MarkGap, lead + 5, star.DesiredSize.Width, star.DesiredSize.Height));
+            star.Arrange(new Rect(TextX + title.DesiredSize.Width + StarGap, lead + 5, star.DesiredSize.Width, star.DesiredSize.Height));
             time.Arrange(new Rect(right - time.DesiredSize.Width, lead, time.DesiredSize.Width, TitleHeight));
             follow.Arrange(new Rect(right - FollowSize + 5, Math.Round((size.Height - FollowSize) / 2), FollowSize, FollowSize));
             double name = project.DesiredSize.Width;
@@ -1064,7 +1180,8 @@ namespace SessionBoard
             Title = "会话看板";
             Width = s.FullWidth;
             Height = s.FullHeight;
-            MinWidth = 320;
+            // 再窄标题栏放不下。
+            MinWidth = 360;
             MinHeight = 360;
             // 上次的位置是物理像素，窗口建好后再挪过去：到了缩放比例不同的显示器上，WPF 会按那块屏的比例重排。
             bool placed = OnScreen(s.FullX, s.FullY, s.FullWidth * Native.ScaleAt(new Point(s.FullX, s.FullY)));

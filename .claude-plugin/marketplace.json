@@ -6,7 +6,7 @@
     {
       "name": "session-board",
       "source": "./",
-      "description": "会话看板：跨项目列出各会话在等你、出错、已完成还是在运行，可关注、可一键跳转；聊天旁的面板之外，Windows 上还有带浮窗的独立窗口"
+      "description": "会话看板：跨项目列出各会话在等你、出错、已完成还是在运行，可关注、可一键跳转；聊天旁的面板之外，Windows 上还有带浮窗的独立窗口，把 Codex、Antigravity、OpenCode 的会话、订阅剩余额度和每天的 token 用量也放在一起"
     }
   ]
 }

@@ -74,6 +74,24 @@ export type PeerSnapshot = {
   answer: string
 }
 
+/** Claude 订阅的一档额度，照 get_usage 给的写。 */
+export type QuotaWindow = {
+  /** 应用给的英文名，比如 “5-hour limit”；窗口里换成中文。 */
+  label: string
+  /** 用掉了百分之几。 */
+  percentUsed: number
+  /** 什么时候恢复，ISO 时间；没给时为 null。 */
+  resetsAt: string | null
+}
+
+/** quota.json：独立窗口开着时约每 2 分钟读一次。按量付费、没有额度时 windows 是空的。 */
+export type QuotaFile = {
+  version: 1
+  /** 读的时间，毫秒时间戳。 */
+  at: number
+  windows: QuotaWindow[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'session-board': {

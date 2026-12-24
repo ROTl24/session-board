@@ -58,13 +58,16 @@ function result(text: string, isError = false) {
 }
 
 /**
- * 假的会话管理工具：list_sessions 返回 sessions()，get_session("self") 返回 self()；
- * 没给 self 时 get_session 报错，看板就不列当前会话。
+ * 假的会话管理工具：list_sessions 返回 sessions()，get_session("self") 返回 self()，get_usage 返回 usage()；
+ * 没给 self 时 get_session 报错，看板就不列当前会话；没给 usage 时和旧版应用一样没有 get_usage。
  */
-function sessionTool(on: On, sessions: () => Fake[], self?: () => Fake) {
+function sessionTool(on: On, sessions: () => Fake[], self?: () => Fake, usage?: () => unknown) {
   const calls: string[] = []
   on('mcp.call', (_, e) => {
     calls.push(e.tool)
+    if (e.tool === 'get_usage') {
+      return usage === undefined ? result('unknown tool get_usage', true) : result(JSON.stringify(usage()))
+    }
     if (e.tool === 'get_session') {
       return self === undefined
         ? result('unknown session self', true)
@@ -175,11 +178,12 @@ function setup(
     self,
     stars,
     present,
-  }: { self?: () => Fake; stars?: string[]; present?: Record<string, string> } = {},
+    usage,
+  }: { self?: () => Fake; stars?: string[]; present?: Record<string, string>; usage?: () => unknown } = {},
 ) {
   const clock = mock.clock(on, { now: NOW })
   const files = fakeFiles(on, stars === undefined ? present : { ...present, '/data/stars.json': JSON.stringify(stars) }, () => clock.now())
-  const calls = sessionTool(on, sessions, self)
+  const calls = sessionTool(on, sessions, self, usage)
   return { clock, files, calls }
 }
 
@@ -452,7 +456,11 @@ const CSC_32 = 'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe'
 const SOURCES = [
   'App.cs',
   'Board.cs',
+  'Storage.cs',
+  'Tools.cs',
   'Usage.cs',
+  'History.cs',
+  'Quota.cs',
   'Tach.cs',
   'Theme.cs',
   'Native.cs',
@@ -460,6 +468,7 @@ const SOURCES = [
   'Glass.cs',
   'Composition.cs',
   'MainWindow.cs',
+  'UsagePage.cs',
   'IslandWindow.cs',
 ]
 const WINMD = 'C:\\Windows\\System32\\WinMetadata'
@@ -1519,6 +1528,84 @@ test('没人在看时：有关注的会话 2 分钟读一次，没有关注的�
   expect(lists()).toBe(2)
 })
 
+test('只关注了别的工具的会话时，没人在看就不读 Claude 的会话列表', async ($, on) => {
+  const { clock, calls } = setup(on, () => [RUNNING], { stars: ['codex:01a2'] })
+  await startSession($, on)
+  await clock.advance(10 * MINUTE)
+  expect(calls).toEqual([])
+})
+
+/** get_usage 的结果：status 是 ok 时带各档额度。 */
+function usageOf(status: string, percentUsed = 16) {
+  return {
+    plan: {
+      status,
+      plan: 'Max',
+      windows: [
+        { label: '5-hour limit', percentUsed, resetsAt: '2026-11-20T12:40:00Z', resetsIn: '2 hr 40 min' },
+        { label: 'Weekly · all models', percentUsed: 62 },
+        { label: '没有用量的' },
+      ],
+    },
+    context: { percentUsed: 30 },
+  }
+}
+
+test('独立窗口开着时 2 分钟读一次剩余额度，写进 quota.json；关上就不读', async ($, on) => {
+  let percentUsed = 16
+  const { clock, calls, files } = setup(on, () => [RUNNING], { usage: () => usageOf('ok', percentUsed) })
+  files.controls.isWindowOpen = true
+  await startSession($, on)
+  const reads = () => calls.filter(tool => tool === 'get_usage').length
+  const saved = () => JSON.parse(files.disk.get('/data/quota.json') ?? 'null')
+
+  await clock.advance(1_500)
+  expect(saved()).toEqual({
+    version: 1,
+    at: NOW + 1_500,
+    windows: [
+      { label: '5-hour limit', percentUsed: 16, resetsAt: '2026-11-20T12:40:00Z' },
+      { label: 'Weekly · all models', percentUsed: 62, resetsAt: null },
+    ],
+  })
+  percentUsed = 17
+  await clock.advance(2 * MINUTE - 1_500)
+  expect(reads()).toBe(1)
+  await clock.advance(5_000)
+  expect(reads()).toBe(2)
+  expect(saved().windows[0].percentUsed).toBe(17)
+
+  files.controls.isWindowOpen = false
+  await clock.advance(10 * MINUTE)
+  expect(reads()).toBe(2)
+})
+
+test('别的会话刚写过 quota.json 时不再读', async ($, on) => {
+  const { clock, calls, files } = setup(on, () => [RUNNING], { usage: () => usageOf('ok'), present: { '/data/quota.json': '{}' } })
+  files.controls.isWindowOpen = true
+  await startSession($, on)
+  await clock.advance(MINUTE)
+  expect(calls).toContain('list_sessions')
+  expect(calls).not.toContain('get_usage')
+})
+
+test('没拿到额度时留着上次的；按量付费没有额度时写成空的', async ($, on) => {
+  let usage: unknown = usageOf('ok')
+  const { clock, files } = setup(on, () => [RUNNING], { usage: () => usage })
+  files.controls.isWindowOpen = true
+  await startSession($, on)
+  await clock.advance(1_500)
+  const first = files.disk.get('/data/quota.json')
+
+  usage = { plan: { status: 'unavailable' } }
+  await clock.advance(3 * MINUTE)
+  expect(files.disk.get('/data/quota.json')).toBe(first)
+
+  usage = { plan: { status: 'not_applicable' } }
+  await clock.advance(3 * MINUTE)
+  expect(JSON.parse(files.disk.get('/data/quota.json') ?? 'null').windows).toEqual([])
+})
+
 test('每次读的条数按上次每条的长度算，结果不超过 4 万字符', async ($, on) => {
   mock.clock(on, { now: NOW })
   fakeFiles(on)
@@ -1613,7 +1700,7 @@ test('刚启动的会话照最新快照里写者算好的条数读，不从 40 �
   files.controls.isWindowOpen = true
   const limits: number[] = []
   on('mcp.call', (_, e) => {
-    if (e.tool === 'get_session') return result('unknown session self', true)
+    if (e.tool !== 'list_sessions') return result(`unknown tool ${e.tool}`, true)
     limits.push(Number(e.args?.limit))
     return result(JSON.stringify([rawOf(WORKTREE)], null, 2))
   })

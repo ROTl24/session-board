@@ -13,6 +13,8 @@ import type {
   BoardGroup,
   BoardRow,
   PeerSnapshot,
+  QuotaFile,
+  QuotaWindow,
   SessionMark,
   WriterSnapshot,
 } from '../types'
@@ -51,6 +53,9 @@ const IDLE_FRESH_MS = 120_000
 const TAKEOVER_MS = 8_000
 /** 本会话自己那一行（get_session "self"）最多隔这么久重读；本会话状态变了会提前重读。 */
 const SELF_REFRESH_MS = 60_000
+/** 独立窗口开着时，隔这么久读一次 Claude 订阅的剩余额度，写进 quota.json 给它用。 */
+const QUOTA_FRESH_MS = 120_000
+const QUOTA_NAME = 'quota'
 /** 独立窗口开着时每 10 秒改一次这个文件的修改时间。 */
 const WINDOW_ALIVE = 'window.alive'
 const WINDOW_ALIVE_MS = 30_000
@@ -84,7 +89,11 @@ const OPENERS = ['explorer.exe', 'open', 'xdg-open'] as const
 const WINDOW_SOURCES = [
   'App.cs',
   'Board.cs',
+  'Storage.cs',
+  'Tools.cs',
   'Usage.cs',
+  'History.cs',
+  'Quota.cs',
   'Tach.cs',
   'Theme.cs',
   'Native.cs',
@@ -92,6 +101,7 @@ const WINDOW_SOURCES = [
   'Glass.cs',
   'Composition.cs',
   'MainWindow.cs',
+  'UsagePage.cs',
   'IslandWindow.cs',
 ] as const
 /** 窗口程序的清单（按每块显示器的缩放比例画），编译时嵌进 exe，内容也算进构建号。 */
@@ -825,6 +835,37 @@ async function refreshOnce($: EngineInterface): Promise<boolean> {
   return true
 }
 
+/** get_usage 结果里的各档额度；按量付费、没有额度时是空列表，这次没拿到时是 null。 */
+export function parseQuota(text: string): QuotaWindow[] | null {
+  const { plan } = JSON.parse(text) as { plan?: { status?: unknown; windows?: unknown } }
+  if (plan?.status === 'not_applicable') return []
+  if (plan?.status !== 'ok' || !Array.isArray(plan.windows)) return null
+  return plan.windows.flatMap(({ label, percentUsed, resetsAt }: Record<string, unknown>) =>
+    typeof label === 'string' && typeof percentUsed === 'number'
+      ? [{ label, percentUsed, resetsAt: typeof resetsAt === 'string' ? resetsAt : null }]
+      : [],
+  )
+}
+
+/** 本会话上次去读额度的时间，成功失败都算。 */
+let quotaAskedAt = 0
+
+/**
+ * 读 Claude 订阅的剩余额度，写进 quota.json。只在刚自己读过会话列表时调用，平时只有一个会话在读；
+ * 换成另一个会话读时，看文件的修改时间，不会提前重读。没拿到就留着上次的。
+ */
+async function refreshQuota($: EngineInterface, now: number): Promise<void> {
+  if (now - quotaAskedAt < QUOTA_FRESH_MS || !(await isWindowOpen($))) return
+  const { dir } = await pluginData($)
+  const saved = await $.fs.stat(`${dir}/${QUOTA_NAME}.json`).catch(() => undefined)
+  if (saved !== undefined && now - saved.mtimeMs < QUOTA_FRESH_MS) return
+  quotaAskedAt = now
+  // 旧版应用没有这个工具。
+  const text = await callTool($, 'get_usage', {}).catch(() => undefined)
+  const windows = text === undefined ? null : parseQuota(text)
+  if (windows !== null) await writeJson($, QUOTA_NAME, { version: 1, at: now, windows } satisfies QuotaFile)
+}
+
 type LatestSnapshot = { name: string; snapshot: WriterSnapshot }
 
 /** snapshots/ 里各文件上次读到的内容，按修改时间和大小判断要不要重读；null 表示读不懂。 */
@@ -894,7 +935,8 @@ async function freshness($: EngineInterface, latest: LatestSnapshot | undefined)
     return isAnyRunning ? BUSY_FRESH_MS : FRESH_MS
   }
   // 读文件而不是 stars 原子：会话刚启动、还没用上任何列表时原子是空的，窗口里点的关注也只在文件里。
-  return (await loadStars($)).length > 0 ? IDLE_FRESH_MS : undefined
+  // 窗口里还能关注别的工具的会话，id 前面带工具名和冒号；会话列表里没有它们，不用为它们读。
+  return (await loadStars($)).some(id => !id.includes(':')) ? IDLE_FRESH_MS : undefined
 }
 
 /**
@@ -1222,6 +1264,7 @@ export const register: Register = on => {
           if (await refresh($)) {
             hasSucceeded = true
             failures = 0
+            await refreshQuota($, now)
           } else if (!hasSucceeded && !(await isOnDesktop($)) && ++failures >= GIVE_UP_AFTER) {
             canPoll = false
           }

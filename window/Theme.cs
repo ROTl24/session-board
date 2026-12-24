@@ -83,6 +83,10 @@ namespace SessionBoard
         public Color Spin, SpinTrack, SpinOnLamp, SpinTrackOnLamp;
         /// <summary>转速表：盘面、盘边的一圈、表心的盖子，和指针、红区的红。</summary>
         public Brush Dial, DialRing, DialCap, Redline;
+        /// <summary>灯条上没亮的格。</summary>
+        public Brush Unlit;
+        /// <summary>每日用量图：没有用量的一格，和从少到多五档。用得最多的几天是红的，和转速表的红区一个意思。</summary>
+        public Brush[] Heat;
         /// <summary>出错、完成角标上的数字。</summary>
         public Color BadgeInk;
 
@@ -304,6 +308,8 @@ namespace SessionBoard
             p.DialRing = Vertical(Shade(0.12), 0, Shade(0.2), 1);
             p.DialCap = Solid(Hex("#2A2825"));
             p.Redline = Solid(Hex("#DC3226"));
+            p.Unlit = Solid(Shade(0.09));
+            p.Heat = new Brush[] { Solid(Shade(0.055)), Solid(Shade(0.15)), Solid(Shade(0.3)), Solid(Shade(0.52)), Solid(Shade(0.8)), p.Redline };
             p.BadgeInk = Hex("#FFFFFF");
 
             p.ThumbScroll = Shade(0.22);
@@ -337,6 +343,8 @@ namespace SessionBoard
             p.DialRing = Vertical(Light(0.28), 0, Light(0.09), 1);
             p.DialCap = Solid(Hex("#2E2C2A"));
             p.Redline = Solid(Hex("#FF5B4A"));
+            p.Unlit = Solid(Light(0.12));
+            p.Heat = new Brush[] { Solid(Light(0.055)), Solid(Light(0.15)), Solid(Light(0.31)), Solid(Light(0.53)), Solid(Light(0.82)), p.Redline };
             p.BadgeInk = Hex("#1F1E1D");
 
             p.ThumbScroll = Light(0.22);

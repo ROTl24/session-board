@@ -1,0 +1,260 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Threading;
+
+namespace SessionBoard
+{
+    /// <summary>订阅里的一档额度，比如“5 小时”“本周”。</summary>
+    sealed class QuotaLine
+    {
+        /// <summary>剩到百分之几算快用完：油表的红区从这里开始，数字也写成红的。</summary>
+        public const int LowPercent = 15;
+
+        public string Name;
+        /// <summary>剩下几分之几，0 到 1，是读到那一刻的。</summary>
+        public double Left;
+        /// <summary>什么时候恢复；0 是没有给。</summary>
+        public long ResetsAt;
+
+        /// <summary>过了恢复的时间就是满的，不用等下一次读到。</summary>
+        public double LeftAt(long now)
+        {
+            return ResetsAt > 0 && ResetsAt <= now ? 1 : Left;
+        }
+
+        public int Percent(long now)
+        {
+            return (int)Math.Round(LeftAt(now) * 100);
+        }
+
+        public bool IsLow(long now)
+        {
+            return Percent(now) <= LowPercent;
+        }
+
+        /// <summary>
+        /// 恢复的时间：半天以内写“16:40”，一周以内写“周一 09:00”，再远写“1 月 3 日”；没有给时间的是空的。
+        /// brief 是写在油表下面的短的写法：“16:40”“周一”“1/3”。
+        /// </summary>
+        public string Resets(long now, bool brief)
+        {
+            if (ResetsAt <= now) return "";
+            DateTime at = Clock.Local(ResetsAt);
+            TimeSpan wait = at - Clock.Local(now);
+            string time = at.ToString("HH:mm", CultureInfo.InvariantCulture);
+            if (wait.TotalHours < 12) return time;
+            if (wait.TotalDays < 7) return TimeText.Weekday(at) + (brief ? "" : " " + time);
+            return brief ? at.Month + "/" + at.Day : TimeText.Date(at);
+        }
+    }
+
+    /// <summary>一个工具的订阅还剩多少。</summary>
+    sealed class ToolQuota
+    {
+        public readonly Tool Tool;
+        /// <summary>什么时候读到的。</summary>
+        public readonly long At;
+        public readonly List<QuotaLine> Lines = new List<QuotaLine>();
+
+        public ToolQuota(Tool tool, long at)
+        {
+            Tool = tool;
+            At = at;
+        }
+
+        public void Add(string name, double left, long resetsAt)
+        {
+            Lines.Add(new QuotaLine { Name = name, Left = Math.Max(0, Math.Min(1, left)), ResetsAt = resetsAt });
+        }
+
+        /// <summary>剩得最少的一档：先用完的是它。</summary>
+        public QuotaLine Tightest(long now)
+        {
+            return Lines.OrderBy(line => line.LeftAt(now)).First();
+        }
+
+        /// <summary>界面上会写出来的内容，变了才重排。</summary>
+        public static string Describe(IEnumerable<ToolQuota> quotas, long now)
+        {
+            return string.Join("|", quotas.SelectMany(quota => quota.Lines.Select(line =>
+                Tools.Name(quota.Tool) + " " + line.Name + "剩 " + line.Percent(now) + "% " + line.Resets(now, false))));
+        }
+
+        /// <summary>多长一档，怎么叫。</summary>
+        public static string Span(long minutes)
+        {
+            if (minutes == 7 * 24 * 60) return "本周";
+            return minutes < 24 * 60 ? minutes / 60 + " 小时" : minutes / 60 / 24 + " 天";
+        }
+
+        /// <summary>
+        /// 插件写的 quota.json：{"version":1,"at":毫秒,"windows":[{"label":"5-hour limit","percentUsed":16,"resetsAt":"…Z"}]}，
+        /// 每一档的名字是应用给的英文。
+        /// </summary>
+        public static ToolQuota Claude(IDictionary<string, object> root)
+        {
+            ToolQuota quota = new ToolQuota(Tool.Claude, Json.Long(root, "at"));
+            foreach (IDictionary<string, object> window in Items(root, "windows"))
+            {
+                string label = Json.Str(window, "label") ?? "";
+                string name = label.StartsWith("Weekly · ", StringComparison.Ordinal) ? "本周 " + label.Substring(9) : label;
+                if (label == "5-hour limit") name = "5 小时";
+                if (label == "Weekly · all models") name = "本周";
+                quota.Add(name, 1 - Json.Num(window, "percentUsed", 0) / 100, Clock.Parse(Json.Str(window, "resetsAt")));
+            }
+            return quota;
+        }
+
+        /// <summary>
+        /// agy usage --json 的输出。Gemini 的模型和别家的模型各有一份额度，每份又分 5 小时和一周两档；
+        /// 每份只留剩得少的那一档，是哪一档看恢复的时间就知道。
+        /// </summary>
+        public static ToolQuota Antigravity(IDictionary<string, object> root, long at)
+        {
+            ToolQuota quota = new ToolQuota(Tool.Antigravity, at);
+            foreach (IDictionary<string, object> group in Items(Child(Child(root, "command"), "data"), "groups"))
+            {
+                IDictionary<string, object> least = Items(group, "buckets").OrderBy(bucket => Json.Num(bucket, "remaining_fraction", 1)).FirstOrDefault();
+                if (least == null) continue;
+                string name = Json.Str(group, "name") ?? "";
+                name = name.StartsWith("Gemini", StringComparison.Ordinal) ? "Gemini" : name.StartsWith("Claude and GPT", StringComparison.Ordinal) ? "Claude/GPT" : name;
+                quota.Add(name, Json.Num(least, "remaining_fraction", 1), Clock.Parse(Json.Str(least, "reset_time")));
+            }
+            return quota;
+        }
+
+        static IDictionary<string, object> Child(IDictionary<string, object> d, string key)
+        {
+            object value;
+            d.TryGetValue(key, out value);
+            return value as IDictionary<string, object> ?? new Dictionary<string, object>();
+        }
+
+        static IEnumerable<IDictionary<string, object>> Items(IDictionary<string, object> d, string key)
+        {
+            object value;
+            d.TryGetValue(key, out value);
+            return (value as List<object> ?? new List<object>()).OfType<IDictionary<string, object>>();
+        }
+    }
+
+    /// <summary>
+    /// 各订阅的剩余额度，三家来路不同：Claude 的由插件写进 quota.json；Codex 每次请求都把剩余额度记在会话记录里，见 CodexUsage；
+    /// Antigravity 的要运行它的 agy usage，一次好几秒，所以用过它以后才去读，而且至少隔十分钟。
+    /// </summary>
+    sealed class Quotas
+    {
+        const long AskEveryMs = 10L * 60 * 1000;
+        const int AskTimeoutMs = 60000;
+
+        readonly string claudePath;
+        /// <summary>agy usage 上一次的输出，重开窗口不用再读一遍。</summary>
+        readonly string antigravityPath;
+        readonly string agy;
+        readonly CodexUsage codex;
+        readonly Func<long> usedAt;
+        readonly Dispatcher dispatcher;
+        readonly Action<string> note;
+        readonly Dictionary<Tool, ToolQuota> read = new Dictionary<Tool, ToolQuota>();
+        string claudeStamp;
+        long askedAt;
+
+        public event Action Changed;
+
+        /// <param name="usedAt">最近一次用 Antigravity 是什么时候；不用读它的额度时是 0。</param>
+        public Quotas(string dir, string home, CodexUsage codex, Func<long> usedAt, Dispatcher dispatcher, Action<string> note)
+        {
+            this.usedAt = usedAt;
+            claudePath = Path.Combine(dir, "quota.json");
+            antigravityPath = Path.Combine(dir, "quota-antigravity.json");
+            agy = Path.Combine(home, @"AppData\Local\agy\bin\agy.exe");
+            this.codex = codex;
+            this.dispatcher = dispatcher;
+            this.note = note;
+            string text = Json.ReadShared(antigravityPath);
+            if (text == null) return;
+            askedAt = Clock.At(File.GetLastWriteTimeUtc(antigravityPath));
+            read[Tool.Antigravity] = ToolQuota.Antigravity(Json.ParseObject(text), askedAt);
+        }
+
+        /// <summary>读到了额度的工具，按 Tool 的顺序。</summary>
+        public IEnumerable<ToolQuota> Current
+        {
+            get { return Tools.All.Where(tool => read.ContainsKey(tool) && read[tool].Lines.Count > 0).Select(tool => read[tool]); }
+        }
+
+        /// <summary>看看 Claude 和 Codex 的有没有变，返回变了没有。</summary>
+        public bool Look()
+        {
+            bool changed = false;
+            FileInfo file = new FileInfo(claudePath);
+            string stamp = file.Exists ? file.LastWriteTimeUtc.Ticks + ":" + file.Length : null;
+            if (stamp != null && stamp != claudeStamp)
+            {
+                string text = Json.ReadShared(claudePath);
+                if (text != null)
+                {
+                    claudeStamp = stamp;
+                    read[Tool.Claude] = ToolQuota.Claude(Json.ParseObject(text));
+                    changed = true;
+                }
+            }
+            ToolQuota latest = codex == null ? null : codex.Quota;
+            ToolQuota known;
+            read.TryGetValue(Tool.Codex, out known);
+            if (latest == null || latest == known) return changed;
+            read[Tool.Codex] = latest;
+            return true;
+        }
+
+        /// <summary>上次读过以后又用了 Antigravity，就再读一次，读到了由 Changed 通知。</summary>
+        public void Ask()
+        {
+            long now = Clock.Now();
+            if (now - askedAt < AskEveryMs || usedAt() <= askedAt || !File.Exists(agy)) return;
+            askedAt = now;
+            Task.Run(() =>
+            {
+                string text = RunAgy();
+                IDictionary<string, object> root = text == null ? null : Json.ParseObject(text);
+                if (root == null || Json.Str(root, "status") != "SUCCESS") throw new IOException("agy usage 没有给出额度");
+                Json.WriteAtomic(antigravityPath, text);
+                return ToolQuota.Antigravity(root, now);
+            }).ContinueWith(done => dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (done.IsFaulted)
+                {
+                    note("读 Antigravity 的额度时出错：" + done.Exception.InnerException.Message);
+                    return;
+                }
+                read[Tool.Antigravity] = done.Result;
+                if (Changed != null) Changed();
+            })));
+        }
+
+        string RunAgy()
+        {
+            ProcessStartInfo info = new ProcessStartInfo(agy, "usage --json");
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            info.RedirectStandardInput = true;
+            info.RedirectStandardOutput = true;
+            info.StandardOutputEncoding = Encoding.UTF8;
+            info.WorkingDirectory = Path.GetDirectoryName(agy);
+            using (Process process = Process.Start(info))
+            {
+                process.StandardInput.Close();
+                Task<string> output = process.StandardOutput.ReadToEndAsync();
+                if (output.Wait(AskTimeoutMs)) return output.Result;
+                process.Kill();
+                return null;
+            }
+        }
+    }
+}

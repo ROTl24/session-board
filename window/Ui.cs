@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Input;
@@ -28,6 +31,12 @@ namespace SessionBoard
         public const string StarSmall = "M8 1.2l2.1 4.3 4.7.7-3.4 3.3.8 4.7L8 12l-4.2 2.2.8-4.7L1.2 6.2l4.7-.7z";
         public const string StarTool = "M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z";
         public const string Cross = "M6 6l12 12M18 6L6 18";
+
+        // 各工具的标记，按 24×24 的 viewBox 画；Claude 的就是火花。
+        const string CodexMark = "M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z";
+        const string AntigravityMark = "M3.4 20.4C7.6 20.4 7.7 4.4 12 4.4S16.4 20.4 20.6 20.4";
+        const string OpenCodeMark = "M4.5 2.5h15v19h-15zM8.4 6.4v11.2h7.2V6.4z";
+        const string T3Mark = "M2 6.2h10v3H8.7v9.6H5.3V9.2H2zM13.2 6.2h8.8v2.4l-3 3.3c2.1.4 3.4 1.7 3.4 3.5 0 2.2-1.9 3.7-4.7 3.7-1.7 0-3.3-.5-4.4-1.3l1.2-2.5c.9.6 2 1 3.1 1 1.1 0 1.7-.4 1.7-1.1s-.6-1.1-1.8-1.1h-1.6v-2l2.4-2.8h-5.1z";
 
         // 状态符号按 16×16 的 viewBox 画。
         const string MarkFailed = "M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4";
@@ -76,6 +85,26 @@ namespace SessionBoard
             return t;
         }
 
+        /// <summary>把 figure 换成一个 token 数：“2.87 亿”的数字照旧，“亿”换成正文的字体，小一号、浅一点。</summary>
+        public static void ShowTokens(TextBlock figure, long tokens, double unitSize, Brush unitInk)
+        {
+            string digits, scale;
+            TokenText.Split(tokens, out digits, out scale);
+            figure.Inlines.Clear();
+            figure.Inlines.Add(new Run(digits));
+            if (scale.Length > 0) figure.Inlines.Add(new Run(" " + scale) { FontFamily = Font, FontSize = unitSize, FontWeight = FontWeights.Normal, Foreground = unitInk });
+        }
+
+        /// <summary>
+        /// 在 OnRender 里写一个短标签，竖着以 anchor 居中，横着从 anchor 开始（align 是 0）或者以它居中（0.5）；起点落在整像素上。
+        /// </summary>
+        public static void DrawLabel(DrawingContext dc, Visual owner, string text, Typeface face, double size, Brush ink, Point anchor, double align)
+        {
+            double dpi = VisualTreeHelper.GetDpi(owner).PixelsPerDip;
+            FormattedText label = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, size, ink, null, TextFormattingMode.Display, dpi);
+            dc.DrawText(label, new Point(Math.Round((anchor.X - label.Width * align) * dpi) / dpi, Math.Round((anchor.Y - label.Height / 2) * dpi) / dpi));
+        }
+
         /// <summary>固定行高：中文和英文的字体行高不同，不固定的话换一段内容，这一行就上下跳一两个像素。</summary>
         public static void LineHeight(TextBlock text, double height)
         {
@@ -115,7 +144,18 @@ namespace SessionBoard
 
         public static FrameworkElement Spark(Brush color, double size)
         {
-            FrameworkElement glyph = Glyph(24, size, Line(SparkPath, color, 2.1));
+            // 小于 15px 时线细一点，11 道光才分得开。
+            FrameworkElement glyph = Glyph(24, size, Line(SparkPath, color, size < 15 ? 1.7 : 2.1));
+            glyph.UseLayoutRounding = true;
+            return glyph;
+        }
+
+        /// <summary>工具的标记。都用字的颜色，不用各家自己的：界面上只有在等你的会话是陶土色。</summary>
+        public static FrameworkElement Mark(Tool tool, Brush color, double size)
+        {
+            if (tool == Tool.Claude) return Spark(color, size);
+            FrameworkElement glyph = Glyph(24, size, tool == Tool.Antigravity ? Line(AntigravityMark, color, 3.8)
+                : Fill(Geometry.Parse(tool == Tool.Codex ? CodexMark : tool == Tool.OpenCode ? OpenCodeMark : T3Mark), color));
             glyph.UseLayoutRounding = true;
             return glyph;
         }
@@ -126,14 +166,14 @@ namespace SessionBoard
         }
 
         /// <summary>
-        /// 会话状态的符号：在等你的是压在陶土色上的深色火花，出错是实心的红圈，做完了是一个对勾，
+        /// 会话状态的符号：在等你的是压在陶土色上的深色的工具标记，出错是实心的红圈，做完了是一个对勾，
         /// 运行中是转圈。停下的不画。
         /// </summary>
-        public static FrameworkElement Status(Group group, bool wasRunning, Palette p, bool island)
+        public static FrameworkElement Status(Row row, bool wasRunning, Palette p, bool island)
         {
-            switch (group)
+            switch (row.Group)
             {
-                case Group.Waiting: return Spark(Theme.Solid(p.Ink), 17);
+                case Group.Waiting: return Mark(row.Tool, Theme.Solid(p.Ink), 17);
                 case Group.Failed:
                     return Glyph(16, 17,
                         Fill(new EllipseGeometry(new Point(8, 8), 7, 7), Theme.Solid(p.Failed)),
@@ -479,6 +519,78 @@ namespace SessionBoard
             item.Header = row;
             item.Click += delegate { action(); };
             return item;
+        }
+
+        /// <summary>显示哪些工具：左边是它的标记，勾了的右边带对勾、没勾的变浅。点一下就勾上或去掉，菜单不收起。</summary>
+        public static MenuItem MenuTool(Palette p, Tool tool, bool on, Action<bool> choose)
+        {
+            SolidColorBrush ink = new SolidColorBrush();
+            DockPanel row = new DockPanel();
+            row.MinWidth = 159;
+            row.MinHeight = 20;
+            row.Margin = new Thickness(-3, 0, 0, 0);
+            FrameworkElement check = Glyph(24, 12, Line("M5 12.5l4.5 4.5L19 7.5", ink, 2.4));
+            DockPanel.SetDock(check, Dock.Right);
+            row.Children.Add(check);
+            FrameworkElement mark = Mark(tool, ink, 15);
+            mark.Margin = new Thickness(0, 0, 10, 0);
+            row.Children.Add(mark);
+            row.Children.Add(Text(Tools.Name(tool), 13, ink, FontWeights.Normal));
+            MenuItem item = new MenuItem();
+            item.Header = row;
+            item.StaysOpenOnClick = true;
+            AutomationProperties.SetName(item, Tools.Name(tool));
+            Action paint = delegate
+            {
+                ink.Color = ((SolidColorBrush)(on ? p.Text : p.Text3)).Color;
+                check.Visibility = on ? Visibility.Visible : Visibility.Hidden;
+                AutomationProperties.SetItemStatus(item, on ? "显示" : "不显示");
+            };
+            paint();
+            item.Click += delegate
+            {
+                on = !on;
+                paint();
+                choose(on);
+            };
+            return item;
+        }
+
+        /// <summary>细目的字离它的边多远（左右）。</summary>
+        public const double DetailInset = 15;
+
+        /// <summary>指针停在 owner 上时弹出来的一块细目，比平常的提示大，圆角也大。place 决定摆在哪里，见 PlaceAt。</summary>
+        public static void Detail(FrameworkElement owner, Palette p, UIElement content, CustomPopupPlacementCallback place)
+        {
+            ToolTip tip = new ToolTip();
+            tip.Template = GlassPopup(p, typeof(ToolTip), 16, new Thickness(DetailInset - 1, 10, DetailInset - 1, 11), new FrameworkElementFactory(typeof(ContentPresenter)));
+            tip.Content = content;
+            tip.Placement = PlacementMode.Custom;
+            tip.HorizontalOffset = 0;
+            tip.VerticalOffset = 0;
+            tip.CustomPopupPlacementCallback = place;
+            owner.ToolTip = tip;
+            ToolTipService.SetInitialShowDelay(owner, 250);
+            ToolTipService.SetShowDuration(owner, 60000);
+        }
+
+        /// <summary>
+        /// 弹出来的玻璃摆在 anchor 的上边（above）或下边，离它 gap，那边放不下就换另一边；看得见的左边离 column 的左边 x。
+        /// owner 是它挂着的元素。位置自己算：别的摆法在系统设成惯用右手时会变成右边对齐。
+        /// </summary>
+        public static CustomPopupPlacementCallback PlaceAt(FrameworkElement owner, FrameworkElement column, double x, FrameworkElement anchor, bool above, double gap)
+        {
+            return (popup, target, offset) =>
+            {
+                // 给的大小和要还回去的位置都是物理像素。
+                double scale = VisualTreeHelper.GetDpi(owner).DpiScaleX;
+                double left = (column.TranslatePoint(new Point(x, 0), owner).X - PopupMargin.Left) * scale;
+                double top = anchor.TranslatePoint(new Point(), owner).Y;
+                double over = (top - gap + PopupMargin.Bottom) * scale - popup.Height;
+                double under = (top + anchor.ActualHeight + gap - PopupMargin.Top) * scale;
+                return new[] { above ? over : under, above ? under : over }
+                    .Select(y => new CustomPopupPlacement(new Point(left, y), PopupPrimaryAxis.Horizontal)).ToArray();
+            };
         }
 
         public static Separator MenuDivider(Palette p)

@@ -35,6 +35,10 @@ namespace SessionBoard
             FoldedRowsReady();
             ShadowsArePictures();
             TokenUsage();
+            ToolMarks();
+            ToolMenu();
+            QuotaGauges();
+            UsageView();
 
             Console.WriteLine("Window interaction tests: " + (checks - failures) + " passed, " + failures + " failed");
             return failures == 0 ? 0 : 1;
@@ -305,11 +309,11 @@ namespace SessionBoard
             double wide = island.ToolbarWidth;
             Check(Shows(full, "今日 token") && Shows(full, "2.85 亿") && Shown(large), "完整窗口写今日用量，旁边是转速表");
             Check(Shows(island, "2.85 亿") && Shown(small) && wide > bare, "浮窗工具条加宽，写今日用量，旁边是转速表");
-            Check(Points(large, 1.18) && Points(small, 1.18) && Shows(large, "118"), "指针指着现在的速度，大表里写着数字");
+            Check(Points(large, 1.18 / 8) && Points(small, 1.18 / 8) && Shows(large, "118"), "指针指着现在的速度，大表里写着数字");
             use(286000000, 85000);
-            Check(Points(large, 0.085) && Points(small, 0.085) && Shows(large, "8.5") && island.ToolbarWidth == wide, "速度变了指针跟着走，工具条不变宽变窄");
+            Check(Points(large, 0.085 / 8) && Points(small, 0.085 / 8) && Shows(large, "8.5") && island.ToolbarWidth == wide, "速度变了指针跟着走，工具条不变宽变窄");
             use(286000000, 23450000);
-            Check(Points(large, 8.2) && Points(small, 8.2) && Shows(large, "2345"), "速度超出表盘时指针顶在头上，数字照实写");
+            Check(Points(large, 8.2 / 8) && Points(small, 8.2 / 8) && Shows(large, "2345"), "速度超出表盘时指针顶在头上，数字照实写");
 
             use(286000000, 0);
             Check(Points(large, 0) && Points(small, 0) && large.Opacity < 1 && small.Opacity < 1, "没有请求时指针回到 0，表暗下去");
@@ -320,19 +324,166 @@ namespace SessionBoard
             full.Refresh();
             island.Refresh();
             Check(Shows(island, "停在") && !Shows(island, "2.86 亿") && !Shown(small), "看板停更时，工具条改写停在什么时候");
-            Check(Shows(full, "2.86 亿") && Points(large, 1.18), "看板停更不影响用量，完整窗口照常写");
+            Check(Shows(full, "2.86 亿") && Points(large, 1.18 / 8), "看板停更不影响用量，完整窗口照常写");
             use(287000000, 1180000);
             Check(Shows(island, "停在") && !Shows(island, "2.87 亿"), "停更时用量有变化，工具条上的字也不换");
             host.Store.Snapshot.WrittenAt = Clock.Now();
             island.Refresh();
-            Check(Shows(island, "2.87 亿") && Shown(small) && Points(small, 1.18) && !Shows(island, "停在") && island.ToolbarWidth == wide, "恢复更新后换回最新的用量");
+            Check(Shows(island, "2.87 亿") && Shown(small) && Points(small, 1.18 / 8) && !Shows(island, "停在") && island.ToolbarWidth == wide, "恢复更新后换回最新的用量");
         }
 
-        /// <summary>指针指着表盘上的第几格：0 在 8 点钟方向，一格 30 度。</summary>
-        static bool Points(Tach tach, double mark)
+        /// <summary>显示几种工具时，每一行标出是哪个工具的；只有一种时不标。</summary>
+        static void ToolMarks()
         {
-            double angle = tach.Children.Cast<UIElement>().Select(part => part.RenderTransform).OfType<RotateTransform>().Single().Angle;
-            return Math.Abs(angle - (30 * mark - 120)) < 0.01;
+            Row waiting = Session("codex:waiting", Group.Waiting), running = Session("running", Group.Running), desktop = Session("t3:done", Group.Done);
+            waiting.Tool = Tool.Codex;
+            desktop.Tool = Tool.T3;
+            FakeHost host = new FakeHost(waiting, running, desktop);
+            FullView full = new FullView(host, null, Theme.Current);
+            IslandView island = new IslandView(host, null, Theme.Current, false, null);
+            full.Refresh();
+            island.Open();
+            Check(!Tips(full).Contains("Claude") && !Tips(island).Contains("Claude") && Tips(full).Contains("在等你"), "只显示一种工具时不标是哪个工具");
+
+            host.Found[Tool.Codex] = host.Found[Tool.T3] = true;
+            full.Refresh();
+            island.Refresh();
+            Check(Tips(full).Contains("Codex，在等你") && Tips(full).Contains("Claude") && Tips(full).Contains("T3 Code"), "显示几种工具时，完整窗口每一行标出工具");
+            Check(Tips(island).Contains("Claude") && Tips(island).Contains("T3 Code"), "浮窗的卡片也标出工具");
+            Check(Tips(island).Contains("回到会话里回复") && Tips(island).Contains("打开 T3 Code"), "不能直达会话的，回复按钮写明打开的是程序");
+            string[] entries = Descendants(full).OfType<Button>().Where(button => button.ContextMenu != null)
+                .SelectMany(button => button.ContextMenu.Items.OfType<MenuItem>()).Select(item => item.Header as string).ToArray();
+            Check(entries.Count(entry => entry == "打开会话") == 2 && entries.Contains("打开 T3 Code"), "右键菜单也写明打开的是会话还是程序");
+
+            host.Found[Tool.Codex] = host.Found[Tool.T3] = false;
+            full.Refresh();
+            island.Refresh();
+            Check(!Tips(full).Contains("Claude") && !Tips(island).Contains("Claude"), "只剩一种工具时标记收起来");
+        }
+
+        /// <summary>点火花选显示哪些工具：点一项就勾上或去掉，菜单不关。</summary>
+        static void ToolMenu()
+        {
+            FakeHost host = new FakeHost(Session("menu", Group.Running));
+            FullView full = new FullView(host, null, Theme.Current);
+            full.Refresh();
+            Button spark = FindButton(full, "显示哪些工具");
+            Check(!spark.IsHitTestVisible, "只找到 Claude 时，火花不能点");
+            host.Found[Tool.Codex] = true;
+            full.Refresh();
+            Check(spark.IsHitTestVisible, "找到别的工具后，火花可以点");
+
+            MenuItem item = Ui.MenuTool(Theme.Current, Tool.Codex, true, shown => host.Choose(Tool.Codex, shown));
+            Check(item.StaysOpenOnClick, "点一项后菜单不关，可以接着选");
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Expect(host, "点勾着的一项，不再显示它", "choose:Codex:False");
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Expect(host, "再点一下又显示", "choose:Codex:True");
+        }
+
+        /// <summary>剩余额度：完整窗口每个订阅一块油表，指着最紧的一档；工具条上只有一块，指着所有订阅里最紧的。</summary>
+        static void QuotaGauges()
+        {
+            FakeHost host = new FakeHost(Session("quota", Group.Running));
+            host.Usage = new Usage { CacheRead = 285000000, PerMinute = 1180000 };
+            FullView full = new FullView(host, null, Theme.Current);
+            IslandView island = new IslandView(host, null, Theme.Current, false, null);
+            full.Refresh();
+            Fuel small = Descendants(island).OfType<Fuel>().Single();
+            double bare = island.ToolbarWidth;
+            Check(!Descendants(full).OfType<Fuel>().Any() && !Shown(small), "没读到额度时没有油表");
+
+            long now = Clock.Now();
+            ToolQuota claude = new ToolQuota(Tool.Claude, now), codex = new ToolQuota(Tool.Codex, now), antigravity = new ToolQuota(Tool.Antigravity, now);
+            claude.Add("5 小时", 0.84, now + 3600000);
+            claude.Add("本周", 0.35, now + 3 * 86400000L);
+            codex.Add("本周", 0.62, now + 2 * 86400000L);
+            antigravity.Add("Gemini", 0.91, now + 86400000);
+            host.Quotas.Add(claude);
+            host.Quotas.Add(codex);
+            host.Quotas.Add(antigravity);
+            Action refresh = delegate
+            {
+                full.ShowUsage();
+                island.ShowUsage();
+            };
+            Arrange(full, 380);
+            refresh();
+            Fuel[] fuels = Descendants(full).OfType<Fuel>().ToArray();
+            Check(fuels.Length == 2 && Points(fuels[0], 0.35) && Points(fuels[1], 0.62) && Shows(full, "35%") && Shows(full, "62%"), "窗口窄时放得下两块油表，各指着最紧的一档");
+            Arrange(full, 420);
+            Check(Descendants(full).OfType<Fuel>().Take(2).SequenceEqual(fuels) && Descendants(full).OfType<Fuel>().Count() == 3 && Shows(full, "91%"), "窗口宽一点放三块，原来的两块不重建");
+            double wide = island.ToolbarWidth;
+            Check(Shown(small) && Points(small, 0.35) && !Shows(island, "35%") && wide > bare, "工具条上的油表指着所有订阅里最紧的一档，不写数字");
+
+            codex.Lines[0].Left = 0.08;
+            refresh();
+            Check(Points(small, 0.08) && Shows(island, "8%") && island.ToolbarWidth > wide, "快用完时工具条上写出剩百分之几");
+            claude.Lines[0].Left = 0;
+            refresh();
+            Check(Points(fuels[0], 0) && Shows(full, claude.Lines[0].Resets(now, true)) && !Shows(full, "0%"), "用完了，油表下面写什么时候恢复");
+            claude.Lines[0].ResetsAt = now - 1;
+            refresh();
+            Check(Points(fuels[0], 0.35), "过了恢复的时间就按满的算");
+
+            host.Usage = new Usage();
+            refresh();
+            Check(Shown(small) && Shows(island, "0"), "刚过零点还没有用量时，额度照样显示");
+        }
+
+        /// <summary>“用量”一页：额度、每日用量图和选中那天各工具的用量。</summary>
+        static void UsageView()
+        {
+            FakeHost host = new FakeHost(Session("day", Group.Running));
+            host.Found[Tool.Codex] = true;
+            host.Usage = new Usage { CacheRead = 300000000 };
+            DateTime today = DateTime.Today, busy = today.AddDays(-9);
+            host.Days[today] = new long[] { 200000000, 100000000, 0, 0, 0 };
+            host.Days[busy] = new long[] { 0, 56780000, 0, 0, 0 };
+            ToolQuota codex = new ToolQuota(Tool.Codex, Clock.Now());
+            codex.Add("本周", 0.62, 0);
+            host.Quotas.Add(codex);
+            FullView full = new FullView(host, null, Theme.Current);
+            Arrange(full, 380);
+            full.Refresh();
+            BoardList list = Descendants(full).OfType<BoardList>().Single();
+            DayChart chart = Descendants(full).OfType<DayChart>().Single();
+            Check(Shown(list) && !Shown(chart), "平时显示会话列表");
+
+            click.Invoke(Descendants(full).OfType<Button>().Single(b => System.Windows.Automation.AutomationProperties.GetName(b) == "用量"), null);
+            Arrange(full, 380);
+            Check(!Shown(list) && Shown(chart) && host.Settings.View == "usage", "点“用量”换成用量那一页");
+            Check(Shows(full, "今天") && Shows(full, "3.00 亿") && Shows(full, "2.00 亿") && Shows(full, "1.00 亿") && Shows(full, "本周"), "写着今天各工具用了多少，和各档额度");
+            chart.Hover(busy);
+            Check(Shows(full, TimeText.Date(busy)) && Shows(full, "5678 万") && !Shows(full, "今天"), "指针停在哪一天，下面就写哪一天的");
+            chart.Hover(null);
+            Check(Shows(full, "今天"), "指针移开后回到今天");
+            full.Refresh();
+            Check(!Shown(list) && Shown(chart), "数据更新后还在用量那一页");
+            host.Settings.View = "all";
+            full.Refresh();
+            Check(Shown(list) && !Shown(chart), "回到会话列表");
+        }
+
+        static void Arrange(FrameworkElement view, double width)
+        {
+            Size size = new Size(width, 700);
+            view.Measure(size);
+            view.Arrange(new Rect(size));
+            view.UpdateLayout();
+        }
+
+        /// <summary>指针指在 at：0 在 8 点钟方向，顺时针转 240 度是 1。</summary>
+        static bool Points(Gauge gauge, double at)
+        {
+            double angle = gauge.Children.Cast<UIElement>().Select(part => part.RenderTransform).OfType<RotateTransform>().Single().Angle;
+            return Math.Abs(angle - (240 * at - 120)) < 0.01;
+        }
+
+        /// <summary>看得见的提示文字。</summary>
+        static string[] Tips(DependencyObject root)
+        {
+            return Descendants(root).OfType<FrameworkElement>().Where(Shown).Select(element => element.ToolTip).OfType<string>().ToArray();
         }
 
         static bool Shows(DependencyObject root, string text)
@@ -394,8 +545,11 @@ namespace SessionBoard
         sealed class FakeHost : IBoardHost
         {
             public readonly List<string> Actions = new List<string>();
+            public readonly Dictionary<DateTime, long[]> Days = new Dictionary<DateTime, long[]>();
             readonly BoardStore store;
             readonly Settings settings = new Settings();
+            readonly List<ToolQuota> quotas = new List<ToolQuota>();
+            readonly Dictionary<Tool, bool> found = new Dictionary<Tool, bool> { { Tool.Claude, true } };
 
             public FakeHost(params Row[] rows)
             {
@@ -409,6 +563,10 @@ namespace SessionBoard
             public BoardStore Store { get { return store; } }
             public Settings Settings { get { return settings; } }
             public Usage? Usage { get; set; }
+            public long[] UsageOn(DateTime day) { return Days.ContainsKey(day) ? Days[day] : new long[Tools.All.Length]; }
+            public IList<ToolQuota> Quotas { get { return quotas; } }
+            public IDictionary<Tool, bool> Found { get { return found; } }
+            public void Choose(Tool tool, bool shown) { Actions.Add("choose:" + tool + ":" + shown); }
             public bool Quitting { get { return false; } }
             public void SaveSettings() { }
             public void OpenSession(Row row) { Actions.Add("open:" + row.Id); }

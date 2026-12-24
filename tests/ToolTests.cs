@@ -1,0 +1,517 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Threading;
+
+namespace SessionBoard
+{
+    /// <summary>读别的工具的会话、用量和额度。它们的库和记录都是照着真的结构现建的，只使用调用方的测试目录，不碰这台电脑上真的。</summary>
+    static class ToolTests
+    {
+        const long Minute = 60000, Hour = 60 * Minute, Day = 24 * Hour;
+        /// <summary>整秒：有的库里时间只记到秒。</summary>
+        static readonly long now = Clock.Now() / 1000 * 1000;
+        static int assertions;
+
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            // 测试里把自己复制成 agy.exe，读额度时窗口运行的就是它。
+            if (args.Length == 2 && args[0] == "usage" && args[1] == "--json") return FakeAgy();
+            try
+            {
+                string root = Path.GetFullPath(args[0]);
+                CodexSessions(Path.Combine(root, "codex"));
+                OpenCodeSessions(Path.Combine(root, "opencode"));
+                OpenCodeTokens(Path.Combine(root, "opencode-usage"));
+                AntigravitySessions(Path.Combine(root, "antigravity"));
+                T3Sessions(Path.Combine(root, "t3"));
+                OneToolFails(Path.Combine(root, "fails"));
+                OpenPrograms();
+                Openers(root);
+                QuotaTexts();
+                ReadsQuotas(Path.Combine(root, "quota"));
+                Console.WriteLine("Tools: " + assertions + " assertions passed");
+                return 0;
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                return 1;
+            }
+        }
+
+        static void CodexSessions(string home)
+        {
+            string dir = Path.Combine(home, ".codex");
+            // 升级后换了文件名，旧的还留着：10 比 9 新。
+            using (Database old = new Database(Path.Combine(dir, "state_9.sqlite"))) old.Run("CREATE TABLE threads (id TEXT)");
+            using (Database threads = new Database(Path.Combine(dir, "state_10.sqlite")))
+            using (Database history = new Database(Path.Combine(dir, "thread_history_1.sqlite")))
+            using (Database settings = new Database(Path.Combine(dir, ".codex-global-state.sqlite")))
+            {
+                threads.Run("PRAGMA journal_mode = WAL; CREATE TABLE threads (id TEXT, name TEXT, title TEXT, preview TEXT, cwd TEXT, updated_at_ms INTEGER, archived INTEGER, attached_thread_parent_id TEXT, source TEXT)");
+                history.Run("CREATE TABLE thread_turns (thread_id TEXT, rollout_ordinal INTEGER, status TEXT, error_json TEXT, started_at INTEGER, completed_at INTEGER);" +
+                    "CREATE TABLE thread_items (thread_id TEXT, rollout_ordinal INTEGER, item_type TEXT, item_json TEXT, created_at_ms INTEGER)");
+                settings.Run("CREATE TABLE settings (scope TEXT, key TEXT, value TEXT)");
+                settings.Insert("settings", "scope", "global", "key", "electron-thread-read-state-v1", "value", "{\"unreadByIdentity\":{\"某个账号\":{\"local\":[\"done\"]}}}");
+
+                Action<string, long, string> thread = (id, ago, more) =>
+                    threads.Run("INSERT INTO threads VALUES ('" + id + "', NULL, '标题 " + id + "', '第一句话', 'D:\\code\\" + id + "', " + (now - ago) + ", 0, NULL, 'vscode'); " + more);
+                Action<string, string, long, long> turn = (id, status, startedAgo, completedAgo) =>
+                    history.Insert("thread_turns", "thread_id", id, "rollout_ordinal", 1L, "status", status, "started_at", (now - startedAgo) / 1000, "completed_at", completedAgo < 0 ? null : (object)((now - completedAgo) / 1000),
+                        "error_json", status == "failed" ? "{\"message\":\"流量用完了\"}" : null);
+                int ordinal = 0;
+                Action<string, string, long, string> item = (id, type, ago, json) =>
+                    history.Insert("thread_items", "thread_id", id, "rollout_ordinal", (long)++ordinal, "item_type", type, "item_json", json, "created_at_ms", now - ago);
+
+                thread("running", Minute, "");
+                turn("running", "inProgress", 10 * Minute, -1);
+                item("running", "agentMessage", 2 * Minute, "{\"text\":\"我先看看\"}");
+                item("running", "commandExecution", Minute, "{\"status\":\"inProgress\",\"command\":\"pwsh -c x\",\"commandActions\":[{\"type\":\"unknown\",\"command\":\"npm test\"}]}");
+                thread("asked", 5 * Minute, "UPDATE threads SET name = '改过的名字' WHERE id = 'asked'");
+                turn("asked", "completed", 9 * Minute, 5 * Minute);
+                item("asked", "agentMessage", 6 * Minute, "{\"text\":\"两种办法\",\"questions\":[{\"title\":\"用哪种办法？\"}]}");
+                thread("answered", 4 * Minute, "");
+                turn("answered", "completed", 9 * Minute, 4 * Minute);
+                item("answered", "agentMessage", 6 * Minute, "{\"text\":\"两种办法\",\"questions\":[{\"title\":\"用哪种办法？\"}]}");
+                item("answered", "userMessage", 5 * Minute, "{}");
+                item("answered", "agentMessage", 4 * Minute, "{\"text\":\"**改好了**，`a.cs` 里\\n第二行\"}");
+                thread("done", 7 * Minute, "");
+                turn("done", "completed", 9 * Minute, 7 * Minute);
+                thread("failed", 8 * Minute, "");
+                turn("failed", "failed", 9 * Minute, 8 * Minute);
+                thread("quiet", 2 * Hour, "");
+                turn("quiet", "inProgress", 3 * Hour, -1);
+                thread("old", 30 * Hour, "");
+                turn("old", "failed", 31 * Hour, 30 * Hour);
+                thread("archived", Minute, "UPDATE threads SET archived = 1 WHERE id = 'archived'");
+                thread("child", Minute, "UPDATE threads SET attached_thread_parent_id = 'done' WHERE id = 'child'");
+                thread("script", Minute, "UPDATE threads SET source = 'exec' WHERE id = 'script'");
+                thread("empty", Minute, "UPDATE threads SET preview = '' WHERE id = 'empty'");
+
+                CodexReader reader = new CodexReader(home);
+                Open open = new Open { { "codex", now - Day } };
+                Check(reader.Refresh(now, new string[0], open), "第一次读");
+                Equal(Groups(reader), "answered:Stopped asked:Waiting done:Done failed:Failed quiet:Stopped running:Running", "24 小时内的，子代理的、归档的、脚本开的和没说过话的不列");
+                Row row = Find(reader, "codex:running");
+                Equal(row.Title + "|" + row.Project + "|" + row.Activity, "标题 running|running|正在运行命令：npm test", "运行中的写出正在做什么");
+                Check(row.RunningSince == now - 10 * Minute && !row.CanStop && !row.WasRunning(true), "用这一轮开始的时间排，不能从窗口停，也不受 Claude 停更影响");
+                row = Find(reader, "codex:asked");
+                Equal(row.Title + "|" + row.Answer + "|" + row.LastActivityAt, "改过的名字|用哪种办法？|" + (now - 6 * Minute), "问了问题还没回答，就是在等你");
+                Equal(Find(reader, "codex:answered").Answer, "改好了，a.cs 里", "回复的第一行，去掉 Markdown 记号");
+                Equal(Find(reader, "codex:failed").Answer, "流量用完了", "出错时写原因");
+                Equal(reader.State.UsedAt, now - Minute, "最近一次用它的时间");
+
+                Check(!reader.Refresh(now + 1000, new string[0], open), "库没变就不重读");
+                // 程序开着时，新写的都在 -wal 里。
+                threads.Run("UPDATE threads SET title = '新标题' WHERE id = 'running'");
+                Check(reader.Refresh(now + 2000, new string[0], open) && Find(reader, "codex:running").Title == "新标题", "写进 -wal 的也看得到");
+                Check(reader.Refresh(now + 2000, new[] { "codex:old", "a" }, open) && Find(reader, "codex:old").Group == Group.Stopped, "关注了的再久也列，太久以前的失败不再提醒");
+                Check(reader.Refresh(now + 40000, new[] { "codex:old", "a" }, new Open()) && Find(reader, "codex:running").Group == Group.Stopped, "库没变也半分钟重看一次：程序关了就不再当它在运行");
+                reader.Refresh(now + 80000, new string[0], new Open { { "codex", now - Minute } });
+                Equal(Find(reader, "codex:running").Group, Group.Stopped, "程序是这一轮开始以后才开的，说明中途断过");
+            }
+        }
+
+        static void OpenCodeSessions(string home)
+        {
+            using (Database db = OpenCode(home))
+            {
+                Action<string, string, long?, long?, string> session = (id, parent, busyAgo, idleAgo, outcome) =>
+                    db.Insert("session_v2", "id", id, "parent_id", parent, "directory", "D:/code/app/.claude/worktrees/x", "title", "标题 " + id, "time_updated", now - Minute,
+                        "time_busy", busyAgo.HasValue ? now - busyAgo.Value : (object)null, "time_idle", idleAgo.HasValue ? now - idleAgo.Value : (object)null, "idle_outcome", outcome);
+                long seq = 0;
+                Action<string, string, string, string> part = (id, type, message, data) =>
+                {
+                    db.Insert("session_message", "id", "m" + ++seq, "session_id", id, "type", "assistant", "seq", seq, "time_created", now, "data", message);
+                    db.Insert("session_part", "message_id", "m" + seq, "type", type, "ordinal", 1L, "data", data, "time_updated", now - 2 * Minute);
+                };
+                session("running", null, 5 * Minute, 9 * Minute, "succeeded");
+                part("running", "text", "{}", "{\"text\":\"先读一下\"}");
+                part("running", "tool", "{}", "{\"name\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"path\":\"D:\\\\code\\\\app\\\\README.md\"}}}");
+                session("asked", null, 5 * Minute, null, null);
+                part("asked", "tool", "{}", "{\"name\":\"question\",\"state\":{\"status\":\"running\",\"input\":{\"questions\":[{\"question\":\"删掉旧的吗？\"}]}}}");
+                session("done", null, 9 * Minute, 3 * Minute, "succeeded");
+                part("done", "text", "{}", "{\"text\":\"都改完了\"}");
+                session("viewed", null, 9 * Minute, 3 * Minute, "succeeded");
+                db.Run("UPDATE session_v2 SET time_viewed = " + now + " WHERE id = 'viewed'");
+                session("failed", null, 9 * Minute, 3 * Minute, "failed");
+                part("failed", "text", "{\"error\":{\"message\":\"连不上服务器\"}}", "{\"text\":\"开始\"}");
+                session("child", "done", 5 * Minute, null, null);
+
+                OpenCodeReader reader = new OpenCodeReader(home);
+                reader.Refresh(now, new string[0], new Open { { "opencode", now - Hour } });
+                Equal(Groups(reader), "asked:Waiting done:Done failed:Failed running:Running viewed:Stopped", "停下以后没打开看过的是完成");
+                Row row = Find(reader, "opencode:running");
+                Equal(row.Activity + "|" + row.Project, "已读 README.md|app", "运行中的写出刚做了什么；工作树写原来的项目名");
+                Equal(Find(reader, "opencode:asked").Answer, "删掉旧的吗？", "在等你时写它问的问题");
+                Equal(Find(reader, "opencode:done").Answer, "都改完了", "做完的写最后的回复");
+                Equal(Find(reader, "opencode:failed").Answer, "连不上服务器", "出错时写原因");
+                reader.Refresh(now + Minute, new string[0], new Open());
+                Equal(Find(reader, "opencode:asked").Group, Group.Stopped, "程序关了，问的问题也没法回答了");
+            }
+        }
+
+        static void OpenCodeTokens(string home)
+        {
+            DateTime today = DateTime.Today;
+            using (Database db = OpenCode(home))
+            {
+                Action<string, DateTime, DateTime?, string> request = (id, created, completed, tokens) =>
+                    db.Insert("session_message", "id", id, "session_id", "s", "type", id == "compact" ? "compaction" : id == "user" ? "user" : "assistant", "seq", 1L, "time_created", Clock.At(created.ToUniversalTime()),
+                        "data", "{\"time\":{" + (completed.HasValue ? "\"completed\":" + Clock.At(completed.Value.ToUniversalTime()) : "") + "}" + (tokens == null ? "" : ",\"tokens\":" + tokens) + "}");
+                Func<long, string> used = read => "{\"input\":1,\"output\":2,\"reasoning\":3,\"cache\":{\"read\":" + read + ",\"write\":4}}";
+                request("yesterday", today.AddHours(-3), today.AddHours(-3).AddMinutes(1), used(5000000));
+                request("late", today.AddMinutes(-2), today.AddMinutes(1), used(100));
+                request("compact", today.AddHours(1), today.AddHours(1).AddMinutes(1), used(20));
+                request("user", today.AddHours(1), today.AddHours(1), used(7000));
+                request("unfinished", today.AddHours(2), null, null);
+                request("next", today.AddHours(3), today.AddHours(3).AddMinutes(1), used(3));
+
+                UsageMeter meter = new UsageMeter(new[] { new OpenCodeUsage(home) }, Dispatcher.CurrentDispatcher, text => { throw new Exception(text); });
+                Func<Usage> count = () => meter.Count(today.AddHours(4))[(int)Tool.OpenCode];
+                Usage usage = count();
+                Equal(usage.CacheRead, 100 + 20 + 3, "按做完的时间算是哪一天，压缩会话的那次也算");
+                Equal(usage.Input + "," + usage.CacheWrite + "," + usage.Output, "3,12,15", "输出里含思考的");
+                Equal(count().Total, usage.Total, "库没变时不重复算");
+                db.Run("UPDATE session_message SET data = '{\"time\":{\"completed\":" + Clock.At(today.AddHours(3).AddMinutes(30).ToUniversalTime()) + "},\"tokens\":" + used(4000) + "}' WHERE id = 'unfinished'");
+                Equal(count().CacheRead, 4123, "先发出的后做完，也不会漏");
+                DayCounter.Fill(UsageDays.In(home), new OpenCodeUsage(home), today, text => { throw new Exception(text); });
+                Equal(UsageDays.Load(UsageDays.In(home)).On(today.AddDays(-1))[(int)Tool.OpenCode], 5000010, "昨天的只算昨天做完的");
+            }
+        }
+
+        static void AntigravitySessions(string home)
+        {
+            string desktop = Path.Combine(home, @".gemini\antigravity"), terminal = Path.Combine(home, @".gemini\antigravity-cli");
+            const string table = "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, status TEXT, source TEXT, workspace_uris TEXT, last_modified_time TEXT, last_user_input_time TEXT, has_waiting_steps INTEGER, parent_conversation_id TEXT)";
+            using (Database app = new Database(Path.Combine(desktop, "conversation_summaries.db")))
+            using (Database cli = new Database(Path.Combine(terminal, "conversation_summaries.db")))
+            {
+                app.Run(table);
+                cli.Run(table);
+                Action<Database, string, string, long, long, string> add = (db, id, status, ago, inputAgo, more) =>
+                    db.Run("INSERT INTO conversation_summaries VALUES ('" + id + "', '标题 " + id + "', '', 'CASCADE_RUN_STATUS_" + status + "', '', '[\"file:///d%3A/code/my%20app\"]', '" + Iso(now - ago) + "', '" + Iso(now - inputAgo) + "', 0, ''); " + more);
+                add(app, "running", "RUNNING", Minute, 5 * Minute, "");
+                add(app, "waiting", "RUNNING", Minute, 5 * Minute, "UPDATE conversation_summaries SET has_waiting_steps = 1 WHERE conversation_id = 'waiting'");
+                add(app, "unseen", "IDLE", 3 * Minute, 5 * Minute, "");
+                add(app, "seen", "IDLE", 3 * Minute, 5 * Minute, "");
+                add(app, "mirrored", "IDLE", Minute, Minute, "UPDATE conversation_summaries SET source = 'CORTEX_TRAJECTORY_SOURCE_CLI' WHERE conversation_id = 'mirrored'");
+                add(app, "child", "IDLE", Minute, Minute, "UPDATE conversation_summaries SET parent_conversation_id = 'seen' WHERE conversation_id = 'child'");
+                add(app, "broken", "IDLE", Minute, Minute, "UPDATE conversation_summaries SET last_modified_time = '0001-01-01T00:00:00Z' WHERE conversation_id = 'broken'");
+                Directory.CreateDirectory(Path.Combine(desktop, "annotations"));
+                Annotate(desktop, "unseen", now - 4 * Minute);
+                Annotate(desktop, "seen", now - Minute);
+                // 命令行里手打的，和脚本用 agy -p 开的。
+                add(cli, "typed", "IDLE", 2 * Minute, 5 * Minute, "");
+                add(cli, "script", "IDLE", 2 * Minute, 20 * Minute, "");
+                File.WriteAllText(Path.Combine(terminal, "history.jsonl"), "{\"timestamp\":" + (now - 5 * Minute + 900) + ",\"display\":\"x\"}\n");
+
+                AntigravityReader reader = new AntigravityReader(home);
+                reader.Refresh(now, new string[0], new Open { { "antigravity", now - Hour } });
+                Equal(Groups(reader), "running:Running seen:Stopped typed:Stopped unseen:Done waiting:Waiting", "子代理的、脚本开的和时间坏掉的不列，两个库里都有的只列一次");
+                Row row = Find(reader, "antigravity:running");
+                Equal(row.Folder + "|" + row.Project + "|" + row.InTerminal, "d:\\code\\my app|my app|False", "目录从链接里解出来");
+                Check(Find(reader, "antigravity:typed").InTerminal, "命令行里开的，要回命令行里打开");
+            }
+        }
+
+        static void T3Sessions(string home)
+        {
+            using (Database db = new Database(Path.Combine(home, @".t3\userdata\statev2.sqlite")))
+            {
+                db.Run("CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, title TEXT, updated_at TEXT, payload_json TEXT, archived_at TEXT, deleted_at TEXT);" +
+                    "CREATE TABLE projection_projects (project_id TEXT, workspace_root TEXT);" +
+                    "CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, ordinal INTEGER, status TEXT, requested_at TEXT, completed_at TEXT);" +
+                    "CREATE TABLE orchestration_v2_projection_turn_items (thread_id TEXT, ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);" +
+                    "CREATE TABLE orchestration_v2_projection_runtime_requests (thread_id TEXT, created_at TEXT, resolved_at TEXT);" +
+                    "CREATE TABLE orchestration_v2_projection_messages (thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);" +
+                    "CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, payload_json TEXT);" +
+                    "INSERT INTO projection_projects VALUES ('p', 'D:\\code\\shop')");
+                Action<string, string, long, string> thread = (id, status, completedAgo, payload) =>
+                {
+                    db.Insert("orchestration_v2_projection_threads", "thread_id", id, "project_id", "p", "title", "标题 " + id, "updated_at", Iso(now - Minute), "payload_json", payload);
+                    if (status == null) return;
+                    db.Insert("orchestration_v2_projection_runs", "thread_id", id, "ordinal", 1L, "status", status, "requested_at", Iso(now - 9 * Minute), "completed_at", completedAgo < 0 ? null : Iso(now - completedAgo));
+                };
+                thread("running", "running", -1, "{}");
+                db.Insert("orchestration_v2_projection_turn_items", "thread_id", "running", "ordinal", 1L, "type", "command_execution", "status", "completed", "updated_at", Iso(now - Minute), "payload_json", "{\"input\":\"npm run build\"}");
+                db.Insert("orchestration_v2_projection_provider_threads", "thread_id", "running", "payload_json", "{\"nativeThreadRef\":{\"nativeId\":\"driven\"}}");
+                thread("asked", "running", -1, "{}");
+                db.Insert("orchestration_v2_projection_turn_items", "thread_id", "asked", "ordinal", 1L, "type", "user_input_request", "status", "running", "updated_at", Iso(now - Minute), "payload_json", "{\"questions\":[{\"question\":\"发布吗？\"}]}");
+                db.Insert("orchestration_v2_projection_runtime_requests", "thread_id", "asked", "created_at", Iso(now - 2 * Minute));
+                thread("done", "completed", 3 * Minute, "{\"lastVisitedAt\":\"" + Iso(now - 5 * Minute) + "\"}");
+                db.Insert("orchestration_v2_projection_messages", "thread_id", "done", "role", "assistant", "created_at", Iso(now), "payload_json", "{\"text\":\"改完了\"}");
+                thread("viewed", "completed", 3 * Minute, "{\"lastVisitedAt\":\"" + Iso(now - Minute) + "\"}");
+                thread("child", "completed", 3 * Minute, "{\"lineage\":{\"relationshipToParent\":\"subagent\"}}");
+                thread("imported", null, 0, "{}");
+
+                T3Reader reader = new T3Reader(home);
+                reader.Refresh(now, new string[0], new Open { { "T3 Code", now - Hour } });
+                Equal(Groups(reader), "asked:Waiting done:Done running:Running viewed:Stopped", "子代理的和从别处导入、没跑过的不列");
+                Equal(Find(reader, "t3:running").Activity + "|" + Find(reader, "t3:running").Project, "已运行命令：npm run build|shop", "运行中的写出刚做了什么");
+                Equal(Find(reader, "t3:asked").Answer + "|" + Find(reader, "t3:done").Answer, "发布吗？|改完了", "在等你的写问题，做完的写回复");
+
+                ToolState codex = new ToolState { Tool = Tool.Codex, UsedAt = now, Rows = { new Row { Tool = Tool.Codex, Id = "codex:driven" }, new Row { Tool = Tool.Codex, Id = "codex:mine" } } };
+                Settings settings = new Settings();
+                Func<string> shown = () => string.Join(" ", ToolState.Merge(new[] { codex, reader.State }, settings, now).Select(row => row.Id));
+                Equal(shown(), "codex:driven codex:mine", "T3 Code 默认不显示，它在 Codex 里开的那个照常显示");
+                settings.Chosen[Tool.T3] = true;
+                Check(!shown().Contains("codex:driven") && shown().Contains("codex:mine") && shown().Contains("t3:running"), "勾上 T3 Code 后，同一个会话只留它那边的一行");
+                settings.Chosen[Tool.Codex] = false;
+                Check(!shown().Contains("codex:"), "去掉勾的不显示");
+                codex.UsedAt = now - 31 * Day;
+                settings.Chosen.Clear();
+                Equal(shown(), "", "一个月没用过的默认不显示");
+            }
+        }
+
+        /// <summary>一个工具的库坏了或者改了结构，别的照样读，原因只记一次。</summary>
+        static void OneToolFails(string home)
+        {
+            using (Database db = OpenCode(home))
+            {
+                db.Insert("session_v2", "id", "ok", "directory", "D:/code/app", "title", "照常", "time_updated", now, "time_busy", now - Minute, "time_idle", now);
+            }
+            string path = Path.Combine(home, @".t3\userdata\statev2.sqlite");
+            using (Database db = new Database(path)) db.Run("CREATE TABLE something_else (id TEXT)");
+            List<string> notes = new List<string>();
+            using (ToolSessions sessions = new ToolSessions(home, Dispatcher.CurrentDispatcher, notes.Add))
+            {
+                Equal(sessions.States.Sum(state => state.Rows.Count), 0, "读之前是空的");
+                sessions.Read();
+                sessions.Read();
+                Equal(sessions.States.Single(state => state.Tool == Tool.OpenCode).Rows.Single().Id, "opencode:ok", "别的工具照样读");
+                Check(notes.Count == 1 && notes[0].Contains("T3 Code"), "原因只记一次：" + string.Join("；", notes));
+
+                ToolSessions.Every = TimeSpan.FromMilliseconds(30);
+                int changes = 0;
+                sessions.Changed += delegate { changes++; };
+                sessions.Start();
+                using (Database db = new Database(OpenCodeReader.Database(home))) db.Run("UPDATE session_v2 SET title = '改了'");
+                Until(() => changes > 0, "库变了会通知");
+                Equal(sessions.States.Single(state => state.Tool == Tool.OpenCode).Rows.Single().Title, "改了", "换上新读到的");
+            }
+
+            ToolReader reader = new OpenCodeReader(home);
+            reader.Refresh(now, new string[0], new Open());
+            Check(!reader.Fail(now + 30000) && reader.State.Rows.Count == 1, "偶尔读不成时先留着上次的");
+            Check(reader.Fail(now + 90000) && reader.State.Rows.Count == 0 && reader.State.UsedAt == now, "一直读不成就不再显示，但还记得用过它");
+            Equal(new ToolSessions(Path.Combine(home, "没有"), Dispatcher.CurrentDispatcher, notes.Add).States.Sum(state => state.UsedAt), 0, "没装的工具当作没用过");
+        }
+
+        static void OpenPrograms()
+        {
+            using (Programs programs = new Programs())
+            using (Process self = Process.GetCurrentProcess())
+            {
+                Check(programs.Since(self.ProcessName, Clock.Now()), "看得到开着的程序");
+                Check(!programs.Since(self.ProcessName, Clock.Now() - Day * 365), "它那时候还没启动");
+                Check(!programs.Since("没有这样的程序", Clock.Now()), "没开的看不到");
+            }
+        }
+
+        static void Openers(string folder)
+        {
+            Equal(Tools.Opener(new Row { Id = "x", Link = "claude://session/x" }).FileName, "claude://session/x", "Claude 用应用给的链接");
+            Check(Tools.Opener(new Row { Id = "x", Link = "file:///c:/windows/system32/calc.exe" }) == null && Tools.Opener(new Row { Id = "x" }) == null, "别的链接不打开");
+            Check(Tools.Opener(new Row { Tool = Tool.Codex, Id = "codex:a & calc" }) == null, "id 里有别的字符时不拼进命令");
+            ProcessStartInfo codex = Tools.Opener(new Row { Tool = Tool.Codex, Id = "codex:0199-a", Folder = folder }), openCode = Tools.Opener(new Row { Tool = Tool.OpenCode, Id = "opencode:ses_1", Folder = folder });
+            Check(codex.FileName == "codex://threads/0199-a" || codex.FileName == "cmd.exe" && codex.Arguments == "/k codex resume 0199-a", "Codex 直达会话，没装桌面版时用命令行");
+            Check(openCode.FileName == "opencode://session/ses_1" || openCode.FileName == "cmd.exe" && openCode.Arguments == "/k opencode --session ses_1", "OpenCode 也是");
+            Row typed = new Row { Tool = Tool.Antigravity, Id = "antigravity:c1", InTerminal = true, Folder = folder };
+            Equal(Tools.Opener(typed).Arguments + "|" + Tools.Opener(typed).WorkingDirectory, "/k agy --conversation c1|" + folder, "命令行里开的，在它的目录里接着用");
+            typed.Folder = Path.Combine(folder, "已经删掉的目录");
+            Equal(Tools.Opener(typed).WorkingDirectory, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "目录没了就用用户目录");
+            Check(Tools.Direct(typed) && !Tools.Direct(new Row { Tool = Tool.Antigravity }) && !Tools.Direct(new Row { Tool = Tool.T3 }), "Antigravity 桌面版和 T3 Code 只能打开程序");
+            Equal(Tools.OpenText(new Row { Tool = Tool.T3 }) + "|" + Tools.OpenText(typed), "打开 T3 Code|打开会话", "按钮上写明打开的是什么");
+        }
+
+        static void QuotaTexts()
+        {
+            long at = Clock.At(new DateTime(2026, 12, 24, 14, 0, 0, DateTimeKind.Local).ToUniversalTime());
+            Func<double, long, QuotaLine> line = (left, wait) => new QuotaLine { Name = "本周", Left = left, ResetsAt = at + wait };
+            Func<long, string> resets = wait => line(1, wait).Resets(at, false) + "|" + line(1, wait).Resets(at, true);
+            Equal(resets(2 * Hour + 40 * Minute), "16:40|16:40", "半天以内写几点");
+            Equal(resets(3 * Day + 19 * Hour), "周一 09:00|周一", "一周以内写周几");
+            Equal(resets(10 * Day), "1 月 3 日|1/3", "再远写日期");
+            Equal(resets(0), "|", "已经恢复了就不写");
+            Equal(new QuotaLine { ResetsAt = 0 }.Resets(at, false), "", "没有给时间就不写");
+            Check(line(0.15, Hour).IsLow(at) && !line(0.16, Hour).IsLow(at) && !line(0, -1).IsLow(at) && line(0, -1).Percent(at) == 100, "剩 15% 以内算快用完，过了恢复的时间就是满的");
+            Equal(ToolQuota.Span(300) + "|" + ToolQuota.Span(7 * 24 * 60) + "|" + ToolQuota.Span(30 * 24 * 60), "5 小时|本周|30 天", "多长一档怎么叫");
+        }
+
+        static void ReadsQuotas(string root)
+        {
+            string home = Path.Combine(root, "home"), agy = Path.Combine(home, @"AppData\Local\agy\bin\agy.exe"), asked = Path.Combine(Path.GetDirectoryName(agy), "asked");
+            Directory.CreateDirectory(Path.GetDirectoryName(agy));
+            File.Copy(Assembly.GetExecutingAssembly().Location, agy, true);
+            List<string> notes = new List<string>();
+            long usedAt = 0;
+            Func<Quotas> start = () => new Quotas(root, home, null, () => usedAt, Dispatcher.CurrentDispatcher, notes.Add);
+            Func<Quotas, string> all = q => ToolQuota.Describe(q.Current.ToList(), now);
+            Quotas quotas = start();
+            Check(!quotas.Look() && !quotas.Current.Any(), "什么都没有时是空的");
+            Json.WriteAtomic(Path.Combine(root, "quota.json"), "{\"version\":1,\"at\":5,\"windows\":[{\"label\":\"5-hour limit\",\"percentUsed\":16,\"resetsAt\":null},"
+                + "{\"label\":\"Weekly · all models\",\"percentUsed\":65.4,\"resetsAt\":null},{\"label\":\"Weekly · Fable\",\"percentUsed\":120,\"resetsAt\":null},{\"label\":\"Something new\",\"percentUsed\":1,\"resetsAt\":null}]}");
+            Check(quotas.Look() && !quotas.Look(), "插件写了新的才换");
+            Equal(all(quotas), "Claude 5 小时剩 84% |Claude 本周剩 35% |Claude 本周 Fable剩 0% |Claude Something new剩 99% ", "英文名字换成中文，不认识的照写");
+            Equal(quotas.Current.Single().Tightest(now).Name, "本周 Fable", "剩得最少的一档");
+
+            quotas.Ask();
+            Pump(100);
+            Check(!File.Exists(asked), "没用过 Antigravity 就不去问");
+            usedAt = Clock.Now() + Hour;
+            int changes = 0;
+            quotas.Changed += () => changes++;
+            quotas.Ask();
+            Until(() => changes == 1, "用过以后去问，问到了通知");
+            Equal(string.Join("|", quotas.Current.Last().Lines.Select(l => l.Name + " " + l.Percent(now))), "Gemini 91|Claude/GPT 40", "每组只留剩得少的一档");
+            quotas.Ask();
+            Pump(300);
+            Equal(File.ReadAllText(asked), "1", "十分钟内不再问");
+            quotas = start();
+            quotas.Ask();
+            Equal(string.Join("|", quotas.Current.Last().Lines.Select(l => l.Name + " " + l.Percent(now))), "Gemini 91|Claude/GPT 40", "重开窗口先用上次问到的");
+            Pump(300);
+            Equal(File.ReadAllText(asked) + notes.Count, "10", "重开窗口也不马上再问，没有出过错");
+        }
+
+        /// <summary>agy usage --json 的输出，顺便在旁边记下被运行了几次。</summary>
+        static int FakeAgy()
+        {
+            string asked = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "asked");
+            File.WriteAllText(asked, ((File.Exists(asked) ? int.Parse(File.ReadAllText(asked)) : 0) + 1).ToString());
+            Console.Write("{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[" +
+                "{\"name\":\"Gemini Models\",\"buckets\":[{\"remaining_fraction\":1,\"reset_time\":\"\"},{\"remaining_fraction\":0.91,\"reset_time\":\"\"}]}," +
+                "{\"name\":\"Claude and GPT models\",\"buckets\":[{\"remaining_fraction\":0.4,\"reset_time\":\"\"},{\"remaining_fraction\":0.7,\"reset_time\":\"\"}]}]}}}");
+            return 0;
+        }
+
+        static Database OpenCode(string home)
+        {
+            Database db = new Database(OpenCodeReader.Database(home));
+            db.Run("CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_updated INTEGER, time_archived INTEGER, time_busy INTEGER, time_idle INTEGER, time_viewed INTEGER, idle_outcome TEXT);" +
+                "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);" +
+                "CREATE TABLE session_part (message_id TEXT, type TEXT, ordinal INTEGER, data TEXT, time_updated INTEGER)");
+            return db;
+        }
+
+        static void Annotate(string desktop, string id, long viewedAt)
+        {
+            File.WriteAllText(Path.Combine(desktop, "annotations", id + ".pbtxt"), "last_user_view_time:{seconds:" + viewedAt / 1000 + " nanos:5}");
+        }
+
+        static string Iso(long at)
+        {
+            return DateTimeOffset.FromUnixTimeMilliseconds(at).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>读到的会话和各在哪一组，按 id 排。</summary>
+        static string Groups(ToolReader reader)
+        {
+            return string.Join(" ", reader.State.Rows.OrderBy(row => row.Id, StringComparer.Ordinal).Select(row => row.Id.Substring(row.Id.IndexOf(':') + 1) + ":" + row.Group));
+        }
+
+        static Row Find(ToolReader reader, string id)
+        {
+            return reader.State.Rows.Single(row => row.Id == id);
+        }
+
+        static void Until(Func<bool> done, string label)
+        {
+            Stopwatch wait = Stopwatch.StartNew();
+            while (!done() && wait.ElapsedMilliseconds < 10000) Pump(10);
+            Check(done(), label);
+        }
+
+        static void Pump(int ms)
+        {
+            DispatcherFrame frame = new DispatcherFrame();
+            DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            timer.Tick += delegate { timer.Stop(); frame.Continue = false; };
+            timer.Start();
+            Dispatcher.PushFrame(frame);
+        }
+
+        static void Equal<T>(T actual, T expected, string label)
+        {
+            Check(EqualityComparer<T>.Default.Equals(actual, expected), label + "：应为 " + expected + "，实际 " + actual);
+        }
+
+        static void Check(bool valid, string label)
+        {
+            if (!valid) throw new Exception(label);
+            assertions++;
+        }
+
+        /// <summary>假装开着的程序：名字和什么时候启动的。</summary>
+        sealed class Open : Programs, System.Collections.IEnumerable
+        {
+            readonly Dictionary<string, long> started = new Dictionary<string, long>();
+
+            public void Add(string name, long at)
+            {
+                started[name] = at;
+            }
+
+            public override bool Since(string name, long at)
+            {
+                return started.ContainsKey(name) && started[name] <= at;
+            }
+
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()
+            {
+                return started.GetEnumerator();
+            }
+        }
+
+        /// <summary>给测试建库、改库。窗口自己的 Sqlite 只读。</summary>
+        sealed class Database : IDisposable
+        {
+            const string Dll = "winsqlite3.dll";
+            const int ReadWriteCreate = 0x6;
+
+            [DllImport(Dll, CallingConvention = CallingConvention.StdCall)]
+            static extern int sqlite3_open_v2(byte[] file, out IntPtr db, int flags, IntPtr vfs);
+            [DllImport(Dll, CallingConvention = CallingConvention.StdCall)]
+            static extern int sqlite3_exec(IntPtr db, byte[] sql, IntPtr callback, IntPtr arg, IntPtr error);
+            [DllImport(Dll, CallingConvention = CallingConvention.StdCall)]
+            static extern IntPtr sqlite3_errmsg(IntPtr db);
+            [DllImport(Dll, CallingConvention = CallingConvention.StdCall)]
+            static extern int sqlite3_close_v2(IntPtr db);
+
+            readonly IntPtr db;
+
+            public Database(string path)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                if (sqlite3_open_v2(Encoding.UTF8.GetBytes(path + "\0"), out db, ReadWriteCreate, IntPtr.Zero) != 0) throw new Exception("建不了 " + path);
+            }
+
+            public void Run(string sql)
+            {
+                if (sqlite3_exec(db, Encoding.UTF8.GetBytes(sql + "\0"), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) != 0) throw new Exception(Marshal.PtrToStringAnsi(sqlite3_errmsg(db)) + "：" + sql);
+            }
+
+            /// <param name="pairs">列名、值、列名、值……值是 string、long 或 null。</param>
+            public void Insert(string table, params object[] pairs)
+            {
+                object[] columns = pairs.Where((x, i) => i % 2 == 0).ToArray(), values = pairs.Where((x, i) => i % 2 == 1).ToArray();
+                Run("INSERT INTO " + table + " (" + string.Join(", ", columns) + ") VALUES (" + string.Join(", ", values.Select(v => v == null ? "NULL" : v is string ? "'" + ((string)v).Replace("'", "''") + "'" : v.ToString())) + ")");
+            }
+
+            public void Dispose()
+            {
+                sqlite3_close_v2(db);
+            }
+        }
+    }
+}

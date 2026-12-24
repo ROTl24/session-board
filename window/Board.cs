@@ -12,11 +12,16 @@ namespace SessionBoard
 
     sealed class Row
     {
+        public Tool Tool;
+        /// <summary>Claude 的会话是应用给的 id；别的工具的前面加了工具名，如 codex:0199…。</summary>
         public string Id;
         public string Title;
         public string Project;
         public string Mark;
         public string Link;
+        /// <summary>别的工具的会话在哪个目录里，和是不是在命令行里开的；打开它时用，见 Tools.Opener。</summary>
+        public string Folder;
+        public bool InTerminal;
         public bool IsRunning;
         /// <summary>插件写快照时记下的关注状态，只在 stars.json 还不存在时使用。</summary>
         public bool SnapshotStarred;
@@ -26,6 +31,7 @@ namespace SessionBoard
         public Group Group;
 
         // 下面几项来自会话自己的插件写的 peers/<id>.json；没装新版插件的会话都是默认值。
+        // 别的工具的会话由 ToolReader 填 Activity、Answer 和 RunningSince，不能从这里停。
 
         /// <summary>这个会话的插件 30 秒内写过动态，说明它还开着、能接停止请求。</summary>
         public bool PeerAlive;
@@ -39,7 +45,7 @@ namespace SessionBoard
         public string Answer = "";
         /// <summary>已经从窗口发出停止请求，插件还没报告这一轮结束。</summary>
         public bool Stopping;
-        /// <summary>窗口第一次看到它在运行时，它的最后活动时间；不在运行时是 0。</summary>
+        /// <summary>窗口第一次看到它在运行时，它的最后活动时间（别的工具是这一轮开始的时间）；不在运行时是 0。</summary>
         public long RunningSince;
 
         /// <summary>
@@ -58,11 +64,11 @@ namespace SessionBoard
 
         /// <summary>
         /// 只知道它停更前在运行：会话列表已经没人更新（stale），它自己的插件也没说还在跑。
-        /// 界面这时不能再画成转圈。
+        /// 界面这时不能再画成转圈。别的工具的会话由窗口自己读，不会停更。
         /// </summary>
         public bool WasRunning(bool stale)
         {
-            return stale && Group == Group.Running && !TurnRunning;
+            return stale && Tool == Tool.Claude && Group == Group.Running && !TurnRunning;
         }
 
         /// <summary>
@@ -92,6 +98,7 @@ namespace SessionBoard
         public string Answer;
     }
 
+    /// <summary>要显示的会话。Rows 里有别的工具的，其余几项只说插件写的 Claude 会话列表。</summary>
     sealed class Snapshot
     {
         public bool Exists;
@@ -109,7 +116,7 @@ namespace SessionBoard
         public string StaleCause(long now)
         {
             if (!Exists || WrittenAt == 0) return "新开或重新打开一个 Claude 会话后就有了";
-            if (!string.IsNullOrEmpty(Error) && now - CheckedAt < 60000) return "读不到会话列表：" + Error;
+            if (!string.IsNullOrEmpty(Error) && now - CheckedAt < 60000) return "读不到 Claude 的会话列表：" + Error;
             return "没有开着的 Claude 会话在更新";
         }
 
@@ -126,7 +133,26 @@ namespace SessionBoard
 
         public static long Now()
         {
-            return (long)(DateTime.UtcNow - Epoch).TotalMilliseconds;
+            return At(DateTime.UtcNow);
+        }
+
+        public static long At(DateTime utc)
+        {
+            return (long)(utc - Epoch).TotalMilliseconds;
+        }
+
+        public static DateTime Local(long ms)
+        {
+            return Epoch.AddMilliseconds(ms).ToLocalTime();
+        }
+
+        /// <summary>没写时区的当作世界时间；没有或读不懂时是 0。</summary>
+        public static long Parse(string text)
+        {
+            DateTime at;
+            bool valid = DateTime.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out at);
+            return valid ? Math.Max(0, At(at)) : 0;
         }
     }
 
@@ -495,6 +521,10 @@ namespace SessionBoard
         readonly Dictionary<string, long> runningSince = new Dictionary<string, long>();
         /// <summary>上次通知界面时，界面要显示的内容的摘要。</summary>
         string shown = "";
+        /// <summary>插件写的 Claude 会话；和别的工具的会话合在一起是 Snapshot.Rows。</summary>
+        List<Row> claude = new List<Row>();
+        List<Row> others = new List<Row>();
+        bool showClaude = true;
 
         public Snapshot Snapshot { get; private set; }
         public event EventHandler Changed;
@@ -570,9 +600,37 @@ namespace SessionBoard
             debounce.Start();
         }
 
+        /// <summary>Claude 的会话列表停更了。</summary>
         public bool IsStale(long now)
         {
-            return Snapshot.Exists && now - Snapshot.WrittenAt > StaleAfterMs;
+            return showClaude && Snapshot.Exists && now - Snapshot.WrittenAt > StaleAfterMs;
+        }
+
+        /// <summary>没有新数据可以显示：Claude 的列表没有或者停更了，也没有别的工具的会话。</summary>
+        public bool NoData(long now)
+        {
+            return showClaude && others.Count == 0 && (!Snapshot.Exists || IsStale(now));
+        }
+
+        /// <summary>所有关注的会话 id。</summary>
+        public IEnumerable<string> Stars
+        {
+            get { return stars ?? new HashSet<string>(); }
+        }
+
+        /// <summary>换上别的工具的会话；showClaude 是要不要显示 Claude 的。</summary>
+        public void Combine(bool showClaude, List<Row> others)
+        {
+            this.showClaude = showClaude;
+            this.others = others;
+            Merge();
+            ApplyStars();
+            NotifyIfChanged(Clock.Now());
+        }
+
+        void Merge()
+        {
+            Snapshot.Rows = showClaude ? claude.Concat(others).ToList() : others;
         }
 
         public void ToggleStar(string id)
@@ -580,7 +638,7 @@ namespace SessionBoard
             HashSet<string> current = ReadStars();
             if (current == null)
             {
-                current = stars != null ? new HashSet<string>(stars) : new HashSet<string>(Snapshot.Rows.Where(r => r.SnapshotStarred).Select(r => r.Id));
+                current = stars != null ? new HashSet<string>(stars) : new HashSet<string>(claude.Where(r => r.SnapshotStarred).Select(r => r.Id));
             }
             if (!current.Remove(id)) current.Add(id);
             Dictionary<string, object> value = new Dictionary<string, object>();
@@ -645,6 +703,11 @@ namespace SessionBoard
         {
             long now = Clock.Now();
             Load(now);
+            NotifyIfChanged(now);
+        }
+
+        void NotifyIfChanged(long now)
+        {
             string next = Summary(now);
             if (next == shown) return;
             shown = next;
@@ -712,16 +775,22 @@ namespace SessionBoard
             // 同请求开始时间按写者文件名 ordinal 排序，避免目录枚举顺序改变结果。
             KeyValuePair<string, SnapshotFile>[] ordered = snapshots.OrderByDescending(pair => pair.Value.Snapshot.RequestedAt)
                 .ThenBy(pair => Path.GetFileName(pair.Key), StringComparer.Ordinal).ToArray();
-            if (ordered.Length == 0) Snapshot = new Snapshot();
+            if (ordered.Length == 0)
+            {
+                Snapshot = new Snapshot();
+                claude = new List<Row>();
+            }
             else
             {
                 Snapshot best = ordered[0].Value.Snapshot;
-                Snapshot = new Snapshot { Exists = true, RequestedAt = best.RequestedAt, WrittenAt = best.WrittenAt, CheckedAt = best.WrittenAt, Rows = best.Rows };
+                claude = best.Rows;
+                Snapshot = new Snapshot { Exists = true, RequestedAt = best.RequestedAt, WrittenAt = best.WrittenAt, CheckedAt = best.WrittenAt };
                 Snapshot failure = snapshots.Values.Select(file => file.Snapshot)
                     .Where(value => !string.IsNullOrEmpty(value.Error) && value.CheckedAt >= best.WrittenAt + 20000)
                     .OrderByDescending(value => value.CheckedAt).FirstOrDefault();
                 if (failure != null) { Snapshot.CheckedAt = failure.CheckedAt; Snapshot.Error = failure.Error; }
             }
+            Merge();
             starsStamp = "";
         }
 
@@ -815,7 +884,7 @@ namespace SessionBoard
                     if (!running || peer.TurnId != stopping[id].TurnId || now - stopping[id].At > StopPendingMs) stopping.Remove(id);
                 }
             }
-            foreach (Row row in Snapshot.Rows)
+            foreach (Row row in claude)
             {
                 Peer peer;
                 bool known = peers.TryGetValue(row.Id, out peer);
@@ -852,7 +921,7 @@ namespace SessionBoard
                 sb.Append(row.Id).Append('|').Append(row.Title).Append('|').Append(row.Project).Append('|')
                   .Append(row.Mark).Append('|').Append(row.Link).Append('|').Append(row.IsRunning).Append(row.Starred)
                   .Append(row.PeerAlive).Append(row.TurnRunning).Append(row.Stopping).Append((int)row.Group).Append('|').Append(row.TurnId).Append('|')
-                  .Append(row.LastActivityAt).Append('|').Append(row.Activity).Append('|').Append(row.Answer).Append('\n');
+                  .Append(row.LastActivityAt).Append('|').Append(row.RunningSince).Append('|').Append(row.Activity).Append('|').Append(row.Answer).Append('\n');
             }
             return sb.ToString();
         }
@@ -936,7 +1005,7 @@ namespace SessionBoard
                     if (list == null) return null;
                     current = new HashSet<string>(list.OfType<string>());
                 }
-                else current = new HashSet<string>(Snapshot.Rows.Where(row => row.SnapshotStarred).Select(row => row.Id));
+                else current = new HashSet<string>(claude.Where(row => row.SnapshotStarred).Select(row => row.Id));
                 if (Directory.Exists(starsDir))
                 {
                     foreach (string file in Directory.GetFiles(starsDir, "*.json"))
@@ -1005,6 +1074,12 @@ namespace SessionBoard
             get { return Waiting.Count + Failed.Count + Done.Count + Running.Count + Stopped.Count; }
         }
 
+        /// <summary>显示的会话里有没有这个工具的。</summary>
+        public bool Any(Tool tool)
+        {
+            return new[] { Waiting, Failed, Done, Running, Stopped }.Any(list => list.Any(row => row.Tool == tool));
+        }
+
         public static BoardView Build(Snapshot snapshot, bool starredOnly, long now)
         {
             BoardView view = new BoardView();
@@ -1065,12 +1140,25 @@ namespace SessionBoard
             long s = Seconds(at, now);
             return s < 60 ? "刚开始等" : "等了 " + Span(s);
         }
+
+        /// <summary>“12 月 3 日”。</summary>
+        public static string Date(DateTime day)
+        {
+            return day.Month + " 月 " + day.Day + " 日";
+        }
+
+        /// <summary>“周四”。</summary>
+        public static string Weekday(DateTime day)
+        {
+            return "周" + "日一二三四五六"[(int)day.DayOfWeek];
+        }
     }
 
     /// <summary>窗口自己的偏好，存在数据目录的 window.json 里。</summary>
     sealed class Settings
     {
         public string Mode = "full";
+        /// <summary>完整窗口显示哪一页：all 全部，starred 关注，usage 用量。</summary>
         public string View = "all";
         public bool Pinned;
         public bool IdleOpen;
@@ -1082,6 +1170,8 @@ namespace SessionBoard
         /// 会话列表只取最近的一批，暂时不在列表里的 ID 也留着，再出现时仍然不打扰。
         /// </summary>
         public readonly HashSet<string> IslandHidden = new HashSet<string>();
+        /// <summary>用户在菜单里勾过或去掉过的工具；没动过的按 Shows、Counts 里的规则来。</summary>
+        public readonly Dictionary<Tool, bool> Chosen = new Dictionary<Tool, bool>();
         /// <summary>浮窗吸在哪条屏幕边上：平时缩成边上的一小块，指针移上去再展开。</summary>
         public DockEdge IslandDock;
         /// <summary>
@@ -1095,7 +1185,28 @@ namespace SessionBoard
         public double IslandX = double.NaN;
         public double IslandY = double.NaN;
 
+        /// <summary>这么久没用过的工具，会话和额度默认不显示。</summary>
+        const long UnusedMs = 30L * 24 * 60 * 60 * 1000;
+
         string path;
+
+        /// <summary>
+        /// 显示不显示这个工具的会话和额度。usedAt 是最近一次用它的时间，0 是没用过。
+        /// T3 Code 默认不显示：它开的 Codex、OpenCode 会话在那两个工具下面已经有了。
+        /// </summary>
+        public bool Shows(Tool tool, long usedAt, long now)
+        {
+            bool chosen;
+            if (Chosen.TryGetValue(tool, out chosen)) return chosen;
+            return tool != Tool.T3 && now - usedAt < UnusedMs;
+        }
+
+        /// <summary>它用掉的 token 算不算进合计和每日用量图。以前用过、现在不用的也算。</summary>
+        public bool Counts(Tool tool)
+        {
+            bool chosen;
+            return !Chosen.TryGetValue(tool, out chosen) || chosen;
+        }
 
         public static Settings Load(string dir)
         {
@@ -1108,7 +1219,8 @@ namespace SessionBoard
                 IDictionary<string, object> d = Json.ParseObject(text);
                 if (d == null) return s;
                 s.Mode = Json.Str(d, "mode") == "island" ? "island" : "full";
-                s.View = Json.Str(d, "view") == "starred" ? "starred" : "all";
+                string view = Json.Str(d, "view");
+                if (view == "starred" || view == "usage") s.View = view;
                 s.Pinned = Json.Bool(d, "pinned");
                 s.IdleOpen = Json.Bool(d, "idleOpen");
                 s.IslandStarred = Json.Bool(d, "islandStarred");
@@ -1119,6 +1231,15 @@ namespace SessionBoard
                 }
                 object hidden;
                 if (d.TryGetValue("islandHidden", out hidden) && hidden is List<object>) s.IslandHidden.UnionWith(((List<object>)hidden).OfType<string>());
+                object tools;
+                if (d.TryGetValue("tools", out tools) && tools is IDictionary<string, object>)
+                {
+                    foreach (Tool tool in Tools.All)
+                    {
+                        object chosen;
+                        if (((IDictionary<string, object>)tools).TryGetValue(Tools.Key(tool), out chosen) && chosen is bool) s.Chosen[tool] = (bool)chosen;
+                    }
+                }
                 switch (Json.Str(d, "islandDock"))
                 {
                     case "top": s.IslandDock = DockEdge.Top; break;
@@ -1152,6 +1273,7 @@ namespace SessionBoard
             d["islandStarred"] = IslandStarred;
             d["glass"] = Glass.ToString().ToLowerInvariant();
             d["islandHidden"] = IslandHidden;
+            if (Chosen.Count > 0) d["tools"] = Chosen.ToDictionary(pair => Tools.Key(pair.Key), pair => (object)pair.Value);
             if (IslandDock != DockEdge.None) d["islandDock"] = IslandDock.ToString().ToLowerInvariant();
             if (!double.IsNaN(FullX)) d["fullX"] = Math.Round(FullX);
             if (!double.IsNaN(FullY)) d["fullY"] = Math.Round(FullY);

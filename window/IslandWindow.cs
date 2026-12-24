@@ -177,8 +177,8 @@ namespace SessionBoard
     }
 
     /// <summary>
-    /// 浮窗里一个会话的卡片：左边是状态，右边第一行标题和时间，第二行是它现在说的话，占满整行。
-    /// 在等你的会话整张点亮成陶土色。卡片跟着会话一直在，数据变了只改变了的部分。
+    /// 浮窗里一个会话的卡片：左边是状态和哪个工具的，右边第一行标题和时间，第二行是它现在说的话，占满整行。
+    /// 在等你的会话整张点亮成陶土色，左边只画哪个工具的。卡片跟着会话一直在，数据变了只改变了的部分。
     /// 指针移上来时操作按钮盖在右端，底下的字往右淡出去让位，平时按钮不占标题的地方。
     /// 位置、缩放、透明度各由一个弹簧带着，目标由 Tray 定。
     /// </summary>
@@ -189,6 +189,7 @@ namespace SessionBoard
         public const double Right = 16;
         const double IconWidth = 17;
         const double IconGap = 10;
+        const double MarkSize = 13;
         const double ButtonSize = 26;
         const double ButtonGap = 4;
         /// <summary>按钮左边，字从看得清到看不见的那一段。</summary>
@@ -212,6 +213,7 @@ namespace SessionBoard
         readonly Glass glass;
         readonly Grid face;
         readonly Border statusHost;
+        readonly Border markHost;
         readonly TextBlock title;
         readonly FrameworkElement star;
         readonly TextSwap line;
@@ -223,6 +225,7 @@ namespace SessionBoard
         readonly Button follow;
         readonly GlyphPart followGlyph;
         readonly Button open;
+        readonly Button reply;
         readonly Button stop;
         readonly Button dismiss;
         readonly Spring hover;
@@ -260,8 +263,11 @@ namespace SessionBoard
             face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(IconGap) });
             face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             statusHost = new Border();
-            statusHost.VerticalAlignment = VerticalAlignment.Center;
             face.Children.Add(statusHost);
+            markHost = new Border();
+            markHost.VerticalAlignment = VerticalAlignment.Bottom;
+            markHost.Margin = new Thickness(0, 0, 0, 1);
+            face.Children.Add(markHost);
 
             texts = new Grid();
             texts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -303,7 +309,7 @@ namespace SessionBoard
             follow = ActionButton("关注", Ui.Glyph(16, 14, followGlyph));
             follow.Click += delegate { view.ToggleStar(this); };
             buttons.Children.Add(follow);
-            Button reply = ActionButton("回到会话里回复", Ui.Glyph(24, 13,
+            reply = ActionButton("", Ui.Glyph(24, 13,
                 Ui.Line("M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5V20", titleInk, 2.2)));
             reply.Margin = new Thickness(ButtonGap, 0, 0, 0);
             reply.Click += delegate { view.Reply(this); };
@@ -445,7 +451,7 @@ namespace SessionBoard
             menu.Items.Clear();
             Row row = Row;
             menu.Items.Add(Ui.MenuEntry(row.Starred ? "取消关注" : "关注", delegate { view.ToggleStar(this); }));
-            menu.Items.Add(Ui.MenuEntry("打开会话", delegate { view.Reply(this); }));
+            menu.Items.Add(Ui.MenuEntry(Tools.OpenText(row), delegate { view.Reply(this); }));
             if (row.CanStop) menu.Items.Add(Ui.MenuEntry("停止这一轮", delegate { view.Stop(this); }));
         }
 
@@ -470,11 +476,21 @@ namespace SessionBoard
             Row = row;
             Group g = row.Group;
             bool was = row.WasRunning(view.IsStale(now));
+            string tool = Tools.Name(row.Tool);
+            bool marked = view.Marks && g != Group.Waiting;
+            if (marked != (markHost.Child != null))
+            {
+                markHost.Child = marked ? Ui.Mark(row.Tool, p.Text3, MarkSize) : null;
+                markHost.ToolTip = marked ? tool : null;
+            }
+            // 底下有标记时，状态和标题排在一行。
+            statusHost.VerticalAlignment = marked ? VerticalAlignment.Top : VerticalAlignment.Center;
+            statusHost.Margin = new Thickness(0, marked ? 1 : 0, 0, 0);
             if (g != shownGroup || was != wasRunning)
             {
                 shownGroup = g;
                 wasRunning = was;
-                FrameworkElement icon = Ui.Status(g, was, p, true);
+                FrameworkElement icon = Ui.Status(row, was, p, true);
                 statusHost.Child = icon;
                 if (icon != null && animate && !Spring.Instant)
                 {
@@ -486,7 +502,8 @@ namespace SessionBoard
                 else lamp.Snap(lit);
             }
             if (title.Text != row.Title) title.Text = row.Title;
-            AutomationProperties.SetName(open, row.Title);
+            AutomationProperties.SetName(open, view.Marks ? tool + "，" + row.Title : row.Title);
+            reply.ToolTip = Tools.Direct(row) ? "回到会话里回复" : Tools.OpenText(row);
             // 只看关注时每张卡片都是关注的，不用再标。
             star.Visibility = row.Starred && !view.StarredOnly ? Visibility.Visible : Visibility.Collapsed;
             followGlyph.Fill = row.Starred ? titleInk : null;
@@ -885,6 +902,9 @@ namespace SessionBoard
         const int AlertMs = 6500;
         const int AlertLingerMs = 2500;
 
+        /// <summary>工具条和下面的卡片隔多远。</summary>
+        const double CardGap = 8;
+
         const double ToolWidth = 34;
         const double ToolHeight = 30;
         const double ToolGap = 2;
@@ -900,12 +920,12 @@ namespace SessionBoard
         const double BellBadgeGap = 1.5;
         const double ToolbarEnd = 6;
         /// <summary>
-        /// 工具条上状态图标后面的字和转速表：字的行高，表的半径、离字多远，用量和“停在……”各自离图标多远，
-        /// 它们右边到分隔线留多少；什么都没有时分隔线离图标 WordsNone。表宽是单数，正中的刻度和指针落在整像素上。
+        /// 工具条上状态图标后面的字和两块表：字的行高，表离字多远、两块表隔多远，用量和“停在……”各自离图标多远，
+        /// 它们右边到分隔线留多少；什么都没有时分隔线离图标 WordsNone。
         /// </summary>
         const double WordsHeight = 16;
-        const double TachRadius = 14.5;
-        const double TachGap = 8;
+        const double GaugeGap = 8;
+        const double GaugesGap = 5;
         const double UsageLeft = 7;
         const double UsageRight = 9;
         const double StatusLeft = 6;
@@ -948,7 +968,7 @@ namespace SessionBoard
         /// <summary>工具条的左半：状态图标和它后面的字。</summary>
         readonly StackPanel statusArea;
         readonly TranslateTransform statusShift = new TranslateTransform();
-        /// <summary>状态图标后面：平时是今天的 token 用量和转速表，数据停了时写停在什么时候。</summary>
+        /// <summary>状态图标后面：平时是今天的 token 用量、油表和转速表，数据停了时写停在什么时候。</summary>
         readonly Canvas words;
         readonly RectangleGeometry wordsClip = new RectangleGeometry();
         /// <summary>这一截露出来多宽，分隔线就在它的右边。</summary>
@@ -959,8 +979,13 @@ namespace SessionBoard
         readonly TextSwap statusLabel;
         readonly StackPanel usageRow;
         readonly TextBlock usageTotal;
+        /// <summary>指着所有订阅里最紧的一档；快用完时后面写着剩百分之几。</summary>
+        readonly Fuel fuel;
+        readonly TextBlock fuelLow;
         readonly Tach tach;
         readonly UsageTip usageTip;
+        readonly QuotaTip quotaTip;
+        readonly FrameworkElement quotaPart;
         readonly Grid alertSlot;
         readonly TranslateTransform alertShift = new TranslateTransform();
         readonly ScaleTransform alertScale = new ScaleTransform(1, 1);
@@ -1006,7 +1031,7 @@ namespace SessionBoard
         string footerKey;
         /// <summary>工具条上现在写着的字；没有的是空的。</summary>
         string statusText;
-        string totalText = "";
+        string usageText = "";
 
         /// <param name="blurred">玻璃底下有背景模糊（模糊层开着，或离屏渲染里模拟的）；没有时玻璃用不透明的底色。</param>
         public IslandView(IBoardHost host, IslandWindow window, Palette palette, bool blurred, IslandView previous)
@@ -1076,27 +1101,43 @@ namespace SessionBoard
             statusArea.Children.Add(fullIndicator);
             // 字和表放在 Canvas 上，占多宽由 FitToolbar 定：正在淡出的还画着，但不占位置。
             words = new Canvas();
-            words.Height = 2 * TachRadius;
+            words.Height = 2 * Tach.Small;
             words.Clip = wordsClip;
             statusArea.Children.Add(words);
             usageRow = new StackPanel();
             usageRow.Orientation = Orientation.Horizontal;
             usageRow.Background = Brushes.Transparent;
             Canvas.SetLeft(usageRow, UsageLeft);
-            usageTotal = Ui.Numeric("", 12, p.Text);
+            usageTotal = Ui.Numeric("", 13, p.Text);
             Ui.LineHeight(usageTotal, WordsHeight);
             usageRow.Children.Add(usageTotal);
-            tach = new Tach(p, TachRadius, false, true);
-            tach.Margin = new Thickness(TachGap, 0, 0, 0);
+            fuel = new Fuel(p, null, true);
+            fuel.Margin = new Thickness(GaugeGap, 0, 0, 0);
+            fuel.Visibility = Visibility.Collapsed;
+            usageRow.Children.Add(fuel);
+            fuelLow = Ui.Figure("", 13, p.Redline);
+            Ui.LineHeight(fuelLow, WordsHeight);
+            fuelLow.Margin = new Thickness(5, 0, 1, 0);
+            fuelLow.Visibility = Visibility.Collapsed;
+            usageRow.Children.Add(fuelLow);
+            tach = new Tach(p, false, true);
+            tach.Margin = new Thickness(GaugeGap, 0, 0, 0);
             usageRow.Children.Add(tach);
+            StackPanel detail = new StackPanel();
+            detail.Width = CardWidth - 2 * Ui.DetailInset;
             usageTip = new UsageTip(p, true);
-            // 离工具条的下沿 6。
-            usageTip.Attach(usageRow, false, 0, CapsuleHeight / 2 - TachRadius + 6);
+            detail.Children.Add(usageTip);
+            StackPanel quota = new StackPanel();
+            quota.Children.Add(new Border { Height = 1, Background = p.Separator, Margin = new Thickness(0, 11, 0, 7) });
+            quotaTip = new QuotaTip(p);
+            quota.Children.Add(quotaTip);
+            quotaPart = quota;
+            detail.Children.Add(quota);
             Ui.Show(usageRow, false, false);
             words.Children.Add(usageRow);
             statusLabel = new TextSwap(12, WordsHeight, p.Text2);
             Canvas.SetLeft(statusLabel, StatusLeft);
-            Canvas.SetTop(statusLabel, TachRadius - WordsHeight / 2);
+            Canvas.SetTop(statusLabel, Tach.Small - WordsHeight / 2);
             words.Children.Add(statusLabel);
             full.Children.Add(statusArea);
             tools = new StackPanel();
@@ -1235,7 +1276,7 @@ namespace SessionBoard
             // ── 提醒：有会话刚做完、在等你或出错时，那张卡片从工具条下面落下来，停几秒再收回去。
             alertSlot = new Grid();
             alertSlot.Width = CardWidth;
-            alertSlot.Margin = new Thickness(0, 8, 0, 0);
+            alertSlot.Margin = new Thickness(0, CardGap, 0, 0);
             alertSlot.VerticalAlignment = VerticalAlignment.Top;
             alertSlot.Visibility = Visibility.Collapsed;
             TransformGroup alertMotion = new TransformGroup();
@@ -1263,13 +1304,15 @@ namespace SessionBoard
             // ── 卡片区
             tray = new Tray();
             tray.Width = CardWidth;
-            tray.Margin = new Thickness(0, 8, 0, 0);
+            tray.Margin = new Thickness(0, CardGap, 0, 0);
             tray.VerticalAlignment = VerticalAlignment.Top;
             tray.RenderTransform = trayShift;
             tray.Visibility = Visibility.Hidden;
             // 打开卡片区时提醒正在收回，两张同样的卡片在同一个位置一个淡出、一个淡入。
             body.Children.Add(tray);
             body.Children.Add(alertSlot);
+            // 用量的细目和卡片一样宽，摆在卡片的位置。
+            Ui.Detail(usageRow, p, detail, Ui.PlaceAt(usageRow, tray, 0, capsule, false, CardGap));
 
             pixel = VisualTreeHelper.GetDpi(this).DpiScaleX;
             Loaded += delegate { SetPixel(VisualTreeHelper.GetDpi(this).DpiScaleX); };
@@ -1344,6 +1387,9 @@ namespace SessionBoard
         {
             get { return host.Settings.IslandStarred; }
         }
+
+        /// <summary>卡片上要不要标出是哪个工具的：只显示一种工具时不用。</summary>
+        public bool Marks { get; private set; }
 
         public bool IsStale(long now)
         {
@@ -1842,7 +1888,7 @@ namespace SessionBoard
             Snapshot snap = host.Store.Snapshot;
             BoardView board = BoardView.Build(snap, StarredOnly, now);
             TrackTransitions(snap, now);
-            bool stale = host.Store.IsStale(now);
+            Marks = host.Found.Values.Count(shown => shown) > 1;
 
             // 卡片顺序和完整窗口一致：在等你、出错、做完未读、正在跑的。要你处理的排在前面。
             // 角标只数最要紧的那一种：颜色说明是哪种状态，数字就是这种状态有几个。
@@ -1859,8 +1905,9 @@ namespace SessionBoard
             }
 
             bool animate = Animating;
-            int running = board.Running.Count;
-            bool noData = !snap.Exists || stale;
+            bool stale = host.Store.IsStale(now);
+            int running = board.Running.Count(row => !row.WasRunning(stale));
+            bool noData = host.Store.NoData(now);
             Indicator.Kind kind = noData ? Indicator.Kind.Stale
                 : running > 0 ? Indicator.Kind.Running : Indicator.Kind.Idle;
             fullIndicator.Set(kind, animate);
@@ -1897,7 +1944,8 @@ namespace SessionBoard
                 else alertCard.Update(latest, now, animate);
             }
 
-            UpdateTray(rows, snap, stale, now, animate && open && reveal.Value > 0.01);
+            string cause = noData || stale && rows.Any(row => row.Tool == Tool.Claude) ? snap.StaleCause(now) : null;
+            UpdateTray(rows, cause, now, animate && open && reveal.Value > 0.01);
         }
 
         /// <summary>
@@ -1923,21 +1971,39 @@ namespace SessionBoard
         }
 
         /// <summary>
-        /// 换上最新的 token 用量。数字直接换，不做动画；速度由转速表的指针走过去。数据停了时这里写着停在什么时候，不显示用量。
+        /// 换上最新的 token 用量和额度。数字直接换，不做动画，指针自己走过去。数据停了时这里写着停在什么时候，不显示用量。
         /// </summary>
         public void ShowUsage()
         {
+            long now = Clock.Now();
             Usage usage = host.Usage.GetValueOrDefault();
+            IList<ToolQuota> quotas = host.Quotas;
+            QuotaLine tightest = quotas.Select(quota => quota.Tightest(now)).OrderBy(line => line.LeftAt(now)).FirstOrDefault();
             bool animate = Animating;
             usageTip.Show(usage);
+            quotaPart.Visibility = tightest != null ? Visibility.Visible : Visibility.Collapsed;
+            quotaTip.Show(quotas, now);
             // 工具条收成小块时看不见表，指针直接到位，不走针。
-            tach.Show(usage.PerMinute, animate && awake.Value > 0.5);
-            string total = statusText.Length == 0 && usage.Total > 0 ? TokenText.Short(usage.Total) : "";
-            if (total == totalText) return;
-            totalText = total;
-            // 没有了的数字不擦掉，让它淡出去。
-            if (total.Length > 0) usageTotal.Text = total;
-            Ui.Show(usageRow, total.Length > 0, animate);
+            bool sweep = animate && awake.Value > 0.5;
+            tach.Show(usage.PerMinute, sweep);
+            if (tightest != null) fuel.Show(tightest, now, sweep);
+
+            // 刚过零点还没有用量时，有额度也照样显示；第一遍还没数完时都不显示。
+            bool shown = statusText.Length == 0 && host.Usage.HasValue && (usage.Total > 0 || tightest != null);
+            string low = tightest != null && tightest.IsLow(now) ? tightest.Percent(now) + "%" : "";
+            string text = shown ? TokenText.Short(usage.Total) + "|" + (tightest != null) + low : "";
+            if (text == usageText) return;
+            usageText = text;
+            // 没有了的不擦掉，让它淡出去。
+            if (shown)
+            {
+                usageTotal.Text = TokenText.Short(usage.Total);
+                fuel.Visibility = tightest != null ? Visibility.Visible : Visibility.Collapsed;
+                fuelLow.Text = low;
+                fuelLow.Visibility = low.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+                tach.Margin = new Thickness(tightest != null ? GaugesGap : GaugeGap, 0, 0, 0);
+            }
+            Ui.Show(usageRow, shown, animate);
             FitToolbar(animate);
         }
 
@@ -1957,10 +2023,12 @@ namespace SessionBoard
             double wide = WordsNone;
             // TextSwap 里旧的一行在换完之前还占着位置，按新字单独量。
             if (statusText.Length > 0) wide = StatusLeft + WidthOf(Ui.Text(statusText, 12, p.Text2, FontWeights.Normal)) + StatusRight;
-            else if (totalText.Length > 0)
+            else if (usageText.Length > 0)
             {
-                usageTotal.Measure(any);
-                wide = UsageLeft + usageTotal.DesiredSize.Width + TachGap + 2 * TachRadius + UsageRight;
+                // 刚换过的字还没有报给这一排，要它重新量。
+                usageRow.InvalidateMeasure();
+                usageRow.Measure(any);
+                wide = UsageLeft + usageRow.DesiredSize.Width + UsageRight;
             }
             words.Width = PxUp(wide);
             // 里面的大小变了，外面一层才会重新量，所以从里往外量。
@@ -1988,10 +2056,11 @@ namespace SessionBoard
             double lag = fullWidth.Target - fullWidth.Value;
             statusShift.X = lag / 2;
             toolsShift.X = lag / 2 - (wordsWidth.Target - wordsWidth.Value);
-            wordsClip.Rect = new Rect(0, 0, wordsWidth.Value, 2 * TachRadius);
+            wordsClip.Rect = new Rect(0, 0, wordsWidth.Value, 2 * Tach.Small);
         }
 
-        void UpdateTray(List<Row> rows, Snapshot snap, bool stale, long now, bool animate)
+        /// <param name="staleCause">Claude 的数据为什么停了；没停、没有显示 Claude 的会话时是 null。</param>
+        void UpdateTray(List<Row> rows, string staleCause, long now, bool animate)
         {
             int shown = Math.Min(MaxCards, rows.Count);
             List<SessionCard> list = new List<SessionCard>();
@@ -2021,13 +2090,11 @@ namespace SessionBoard
             tray.SetCards(list, animate);
 
             string key;
-            bool noData = !snap.Exists || stale;
-            if (noData)
+            if (staleCause != null)
             {
-                // 数据停了：不管有没有卡片，都说明为什么（卡片是停之前的样子）。停在什么时候写在工具条上。
-                string text = snap.StaleCause(now);
-                key = "stale|" + text;
-                if (key != footerKey) tray.SetFooter(QuietCard(text, true), false);
+                // 数据停了：不管有没有卡片，都说明为什么（卡片是停之前的样子）。
+                key = "stale|" + staleCause;
+                if (key != footerKey) tray.SetFooter(QuietCard(staleCause, true), false);
             }
             else if (shown == 0)
             {
