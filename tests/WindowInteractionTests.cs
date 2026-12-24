@@ -28,11 +28,14 @@ namespace SessionBoard
             FullViewActions(Group.Waiting);
             FullViewActions(Group.Stopped);
             IslandActions();
+            ClosingIslandQuits();
             StackedCardActions();
             HiddenSessionStaysQuiet();
             StaleReasonRefresh();
             StaleRunning();
             FoldedRowsReady();
+            DroppedListStops();
+            UnchangedRowsStay();
             ShadowsArePictures();
             TokenUsage();
             ToolMarks();
@@ -75,6 +78,15 @@ namespace SessionBoard
 
             click.Invoke(rowButton, null);
             Expect(host, "完整窗口 " + group + " 整行仍可激活", "open:" + row.Id);
+        }
+
+        /// <summary>系统让浮窗关闭时（任务管理器结束任务、taskkill），和完整窗口一样退出整个看板。</summary>
+        static void ClosingIslandQuits()
+        {
+            FakeHost host = new FakeHost();
+            new IslandWindow(host).Close();
+            Dispatcher.CurrentDispatcher.Invoke(new Action(delegate { }), DispatcherPriority.Background);
+            Expect(host, "关闭浮窗就退出看板", "quit");
         }
 
         static void IslandActions()
@@ -269,6 +281,39 @@ namespace SessionBoard
             Check(rows.All(row => row.Root.Visibility == Visibility.Collapsed), "排好版的会话仍然收着");
         }
 
+        /// <summary>换主题会把整个界面换掉。旧列表不在窗口里了，没排完的行再也排不成：还一直试的话，界面线程会占满一个核。</summary>
+        static void DroppedListStops()
+        {
+            FakeHost host = new FakeHost(Enumerable.Range(0, 20).Select(i => Session("dropped-" + i, Group.Stopped)).ToArray());
+            FullView view = new FullView(host, null, Theme.Current);
+            Grid window = new Grid();
+            window.Children.Add(view);
+            view.Refresh();
+            Arrange(window, 380);
+            window.Children.Clear();
+            bool idle = false;
+            Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.SystemIdle, TimeSpan.FromSeconds(3), new Action(delegate { idle = true; }));
+            Check(idle && Descendants(view).OfType<BoardRow>().Any(row => !row.Ready), "界面换掉以后，旧列表不再试着排版");
+        }
+
+        /// <summary>几个会话一起跑时，一秒要来好几次通知，每次整个列表都过一遍：没变的行不能跟着重新排版。</summary>
+        static void UnchangedRowsStay()
+        {
+            Row talking = Session("talking", Group.Running);
+            talking.Activity = "正在读文件";
+            FullView view = new FullView(new FakeHost(talking, Session("asking", Group.Waiting), Session("resting", Group.Done)), null, Theme.Current);
+            view.Refresh();
+            Arrange(view, 380);
+            BoardRow[] rows = Descendants(view).OfType<BoardRow>().ToArray();
+            view.Refresh();
+            Check(rows.Length == 3 && rows.All(row => row.IsMeasureValid), "数据没变时，一行都不重新排版");
+            talking.Activity = "正在运行测试";
+            view.Refresh();
+            Check(rows.All(row => row.IsMeasureValid == (row.Row != talking)), "一个会话说的话变了，只重新排它那一行");
+            Arrange(view, 380);
+            Check(Shows(view, "正在运行测试"), "变了的话写到那一行上");
+        }
+
         /// <summary>DropShadowEffect 每一帧都重新模糊，展开几张卡片就赶不上屏幕刷新：浮窗里不能用。</summary>
         static void ShadowsArePictures()
         {
@@ -310,6 +355,12 @@ namespace SessionBoard
             Check(Shows(full, "今日 token") && Shows(full, "2.85 亿") && Shown(large), "完整窗口写今日用量，旁边是转速表");
             Check(Shows(island, "2.85 亿") && Shown(small) && wide > bare, "浮窗工具条加宽，写今日用量，旁边是转速表");
             Check(Points(large, 1.18 / 8) && Points(small, 1.18 / 8) && Shows(large, "118"), "指针指着现在的速度，大表里写着数字");
+            int moves = 0;
+            Action count = delegate { moves++; };
+            Frames.Changed += count;
+            large.Show(2360000, false);
+            Frames.Changed -= count;
+            Check(moves == 0 && Points(large, 2.36 / 8), "指针只在表里转，转圈和玻璃不用跟着它重算位置");
             use(286000000, 85000);
             Check(Points(large, 0.085 / 8) && Points(small, 0.085 / 8) && Shows(large, "8.5") && island.ToolbarWidth == wide, "速度变了指针跟着走，工具条不变宽变窄");
             use(286000000, 23450000);
@@ -458,8 +509,10 @@ namespace SessionBoard
             Check(Shows(full, TimeText.Date(busy)) && Shows(full, "5678 万") && !Shows(full, "今天"), "指针停在哪一天，下面就写哪一天的");
             chart.Hover(null);
             Check(Shows(full, "今天"), "指针移开后回到今天");
+            TextBlock heading = Descendants(full).OfType<TextBlock>().Single(block => block.Text == "今天");
             full.Refresh();
             Check(!Shown(list) && Shown(chart), "数据更新后还在用量那一页");
+            Check(Descendants(full).Contains(heading), "用量没变时，当天的明细不重建");
             host.Settings.View = "all";
             full.Refresh();
             Check(Shown(list) && !Shown(chart), "回到会话列表");

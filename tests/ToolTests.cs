@@ -33,6 +33,7 @@ namespace SessionBoard
                 AntigravitySessions(Path.Combine(root, "antigravity"));
                 T3Sessions(Path.Combine(root, "t3"));
                 OneToolFails(Path.Combine(root, "fails"));
+                LogStaysSmall(Path.Combine(root, "log"));
                 OpenPrograms();
                 Openers(root);
                 QuotaTexts();
@@ -98,7 +99,7 @@ namespace SessionBoard
 
                 CodexReader reader = new CodexReader(home);
                 Open open = new Open { { "codex", now - Day } };
-                Check(reader.Refresh(now, new string[0], open), "第一次读");
+                Check(reader.Refresh(now, new string[0], true, open), "第一次读");
                 Equal(Groups(reader), "answered:Stopped asked:Waiting done:Done failed:Failed quiet:Stopped running:Running", "24 小时内的，子代理的、归档的、脚本开的和没说过话的不列");
                 Row row = Find(reader, "codex:running");
                 Equal(row.Title + "|" + row.Project + "|" + row.Activity, "标题 running|running|正在运行命令：npm test", "运行中的写出正在做什么");
@@ -109,13 +110,13 @@ namespace SessionBoard
                 Equal(Find(reader, "codex:failed").Answer, "流量用完了", "出错时写原因");
                 Equal(reader.State.UsedAt, now - Minute, "最近一次用它的时间");
 
-                Check(!reader.Refresh(now + 1000, new string[0], open), "库没变就不重读");
+                Check(!reader.Refresh(now + 1000, new string[0], true, open), "库没变就不重读");
                 // 程序开着时，新写的都在 -wal 里。
                 threads.Run("UPDATE threads SET title = '新标题' WHERE id = 'running'");
-                Check(reader.Refresh(now + 2000, new string[0], open) && Find(reader, "codex:running").Title == "新标题", "写进 -wal 的也看得到");
-                Check(reader.Refresh(now + 2000, new[] { "codex:old", "a" }, open) && Find(reader, "codex:old").Group == Group.Stopped, "关注了的再久也列，太久以前的失败不再提醒");
-                Check(reader.Refresh(now + 40000, new[] { "codex:old", "a" }, new Open()) && Find(reader, "codex:running").Group == Group.Stopped, "库没变也半分钟重看一次：程序关了就不再当它在运行");
-                reader.Refresh(now + 80000, new string[0], new Open { { "codex", now - Minute } });
+                Check(reader.Refresh(now + 2000, new string[0], true, open) && Find(reader, "codex:running").Title == "新标题", "写进 -wal 的也看得到");
+                Check(reader.Refresh(now + 2000, new[] { "codex:old", "a" }, true, open) && Find(reader, "codex:old").Group == Group.Stopped, "关注了的再久也列，太久以前的失败不再提醒");
+                Check(reader.Refresh(now + 40000, new[] { "codex:old", "a" }, true, new Open()) && Find(reader, "codex:running").Group == Group.Stopped, "库没变也半分钟重看一次：程序关了就不再当它在运行");
+                reader.Refresh(now + 80000, new string[0], true, new Open { { "codex", now - Minute } });
                 Equal(Find(reader, "codex:running").Group, Group.Stopped, "程序是这一轮开始以后才开的，说明中途断过");
             }
         }
@@ -147,14 +148,14 @@ namespace SessionBoard
                 session("child", "done", 5 * Minute, null, null);
 
                 OpenCodeReader reader = new OpenCodeReader(home);
-                reader.Refresh(now, new string[0], new Open { { "opencode", now - Hour } });
+                reader.Refresh(now, new string[0], true, new Open { { "opencode", now - Hour } });
                 Equal(Groups(reader), "asked:Waiting done:Done failed:Failed running:Running viewed:Stopped", "停下以后没打开看过的是完成");
                 Row row = Find(reader, "opencode:running");
                 Equal(row.Activity + "|" + row.Project, "已读 README.md|app", "运行中的写出刚做了什么；工作树写原来的项目名");
                 Equal(Find(reader, "opencode:asked").Answer, "删掉旧的吗？", "在等你时写它问的问题");
                 Equal(Find(reader, "opencode:done").Answer, "都改完了", "做完的写最后的回复");
                 Equal(Find(reader, "opencode:failed").Answer, "连不上服务器", "出错时写原因");
-                reader.Refresh(now + Minute, new string[0], new Open());
+                reader.Refresh(now + Minute, new string[0], true, new Open());
                 Equal(Find(reader, "opencode:asked").Group, Group.Stopped, "程序关了，问的问题也没法回答了");
             }
         }
@@ -183,6 +184,18 @@ namespace SessionBoard
                 Equal(count().Total, usage.Total, "库没变时不重复算");
                 db.Run("UPDATE session_message SET data = '{\"time\":{\"completed\":" + Clock.At(today.AddHours(3).AddMinutes(30).ToUniversalTime()) + "},\"tokens\":" + used(4000) + "}' WHERE id = 'unfinished'");
                 Equal(count().CacheRead, 4123, "先发出的后做完，也不会漏");
+
+                request("interrupted", today.AddHours(3).AddMinutes(1), null, null);
+                for (int i = 0; i < 20; i++) request("r" + i, today.AddHours(3).AddMinutes(2 + i), today.AddHours(3).AddMinutes(2 + i), used(1));
+                int given = 0;
+                UsageSource source = new OpenCodeUsage(home);
+                Action again = () => source.Read(today, record => given++, text => { throw new Exception(text); });
+                again();
+                Equal(given, 4 + 20, "头一次从零点读起");
+                request("last", today.AddHours(3).AddMinutes(40), today.AddHours(3).AddMinutes(40), used(1));
+                given = 0;
+                again();
+                Equal(given, 2, "中断了的请求一直没有结果，后面的也不用每次都重读");
                 DayCounter.Fill(UsageDays.In(home), new OpenCodeUsage(home), today, text => { throw new Exception(text); });
                 Equal(UsageDays.Load(UsageDays.In(home)).On(today.AddDays(-1))[(int)Tool.OpenCode], 5000010, "昨天的只算昨天做完的");
             }
@@ -215,7 +228,7 @@ namespace SessionBoard
                 File.WriteAllText(Path.Combine(terminal, "history.jsonl"), "{\"timestamp\":" + (now - 5 * Minute + 900) + ",\"display\":\"x\"}\n");
 
                 AntigravityReader reader = new AntigravityReader(home);
-                reader.Refresh(now, new string[0], new Open { { "antigravity", now - Hour } });
+                reader.Refresh(now, new string[0], true, new Open { { "antigravity", now - Hour } });
                 Equal(Groups(reader), "running:Running seen:Stopped typed:Stopped unseen:Done waiting:Waiting", "子代理的、脚本开的和时间坏掉的不列，两个库里都有的只列一次");
                 Row row = Find(reader, "antigravity:running");
                 Equal(row.Folder + "|" + row.Project + "|" + row.InTerminal, "d:\\code\\my app|my app|False", "目录从链接里解出来");
@@ -252,9 +265,14 @@ namespace SessionBoard
                 thread("viewed", "completed", 3 * Minute, "{\"lastVisitedAt\":\"" + Iso(now - Minute) + "\"}");
                 thread("child", "completed", 3 * Minute, "{\"lineage\":{\"relationshipToParent\":\"subagent\"}}");
                 thread("imported", null, 0, "{}");
+                thread("old", "completed", 3 * Day, "{\"lastVisitedAt\":\"" + Iso(now) + "\"}");
+                thread("older", "completed", 3 * Day, "{\"lastVisitedAt\":\"" + Iso(now) + "\"}");
+                db.Run("UPDATE orchestration_v2_projection_threads SET updated_at = '" + Iso(now - 3 * Day) + "' WHERE thread_id LIKE 'old%'");
 
                 T3Reader reader = new T3Reader(home);
-                reader.Refresh(now, new string[0], new Open { { "T3 Code", now - Hour } });
+                reader.Refresh(now, new[] { "t3:older", "t3:done", "codex:old" }, true, new Open { { "T3 Code", now - Hour } });
+                Equal(Groups(reader), "asked:Waiting done:Done older:Stopped running:Running viewed:Stopped", "关注了的，过了 24 小时也列出来，列一次");
+                reader.Refresh(now, new string[0], true, new Open { { "T3 Code", now - Hour } });
                 Equal(Groups(reader), "asked:Waiting done:Done running:Running viewed:Stopped", "子代理的和从别处导入、没跑过的不列");
                 Equal(Find(reader, "t3:running").Activity + "|" + Find(reader, "t3:running").Project, "已运行命令：npm run build|shop", "运行中的写出刚做了什么");
                 Equal(Find(reader, "t3:asked").Answer + "|" + Find(reader, "t3:done").Answer, "发布吗？|改完了", "在等你的写问题，做完的写回复");
@@ -300,11 +318,67 @@ namespace SessionBoard
                 Equal(sessions.States.Single(state => state.Tool == Tool.OpenCode).Rows.Single().Title, "改了", "换上新读到的");
             }
 
+            Sometimes busy = new Sometimes(path);
+            Func<long, bool, string> after = (seconds, shown) => busy.Try(now + seconds * 1000, shown) + busy.Reads;
+            Equal(after(0, true) + after(2, true), "读了1没读1", "没变就不重读");
+            busy.Fails = true;
+            Equal(after(30, true) + after(32, true) + after(34, true) + after(60, true) + after(62, true), "没成2没成3没读3没读3没成4", "头一次没读成马上再试，连着不成就半分钟试一次");
+            File.AppendAllText(path, " ");
+            Equal(after(64, true) + after(66, true), "没成5没读5", "库变了也再试一次");
+            busy.Fails = false;
+            Equal(after(94, true) + after(96, true), "读了6没读6", "读成以后照旧");
+            File.AppendAllText(path, " ");
+            Equal(after(98, false) + after(600, false) + after(602, true), "没读6没读6读了7", "没有勾上的，变了也不读；勾上马上读");
+            Equal(after(1201, false) + after(1202, false), "没读7读了8", "没有勾上的十分钟读一次");
+
             ToolReader reader = new OpenCodeReader(home);
-            reader.Refresh(now, new string[0], new Open());
+            reader.Refresh(now, new string[0], true, new Open());
             Check(!reader.Fail(now + 30000) && reader.State.Rows.Count == 1, "偶尔读不成时先留着上次的");
             Check(reader.Fail(now + 90000) && reader.State.Rows.Count == 0 && reader.State.UsedAt == now, "一直读不成就不再显示，但还记得用过它");
             Equal(new ToolSessions(Path.Combine(home, "没有"), Dispatcher.CurrentDispatcher, notes.Add).States.Sum(state => state.UsedAt), 0, "没装的工具当作没用过");
+        }
+
+        /// <summary>每次刷新都出的错，日志里只写一次。</summary>
+        static void LogStaysSmall(string dir)
+        {
+            for (int i = 0; i < 600; i++)
+            {
+                Log.Write(dir, "刷新界面时出错");
+                Log.Write(dir, "读不了第 " + i + " 个文件");
+            }
+            string[] lines = File.ReadAllLines(Path.Combine(dir, @"window\window.log"));
+            Check(lines.Length == 500 && lines.Count(line => line.EndsWith("刷新界面时出错")) == 1, "同一句只写一次，一共不超过 500 条");
+        }
+
+        /// <summary>只数读了几次、想让它读不成就读不成的工具。</summary>
+        sealed class Sometimes : ToolReader
+        {
+            readonly string path;
+            public bool Fails;
+            public int Reads;
+
+            public Sometimes(string path) : base(Tool.T3)
+            {
+                this.path = path;
+            }
+
+            protected override IEnumerable<string> Files() { return new[] { path }; }
+
+            protected override void Read(ToolState state, long now, HashSet<string> starred, Programs programs)
+            {
+                Reads++;
+                if (Fails) throw new IOException("库正忙");
+            }
+
+            public string Try(long at, bool shown)
+            {
+                try { return Refresh(at, new string[0], shown, new Open()) ? "读了" : "没读"; }
+                catch (IOException)
+                {
+                    Fail(at);
+                    return "没成";
+                }
+            }
         }
 
         static void OpenPrograms()
@@ -323,11 +397,13 @@ namespace SessionBoard
             Equal(Tools.Opener(new Row { Id = "x", Link = "claude://session/x" }).FileName, "claude://session/x", "Claude 用应用给的链接");
             Check(Tools.Opener(new Row { Id = "x", Link = "file:///c:/windows/system32/calc.exe" }) == null && Tools.Opener(new Row { Id = "x" }) == null, "别的链接不打开");
             Check(Tools.Opener(new Row { Tool = Tool.Codex, Id = "codex:a & calc" }) == null, "id 里有别的字符时不拼进命令");
+            string cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
             ProcessStartInfo codex = Tools.Opener(new Row { Tool = Tool.Codex, Id = "codex:0199-a", Folder = folder }), openCode = Tools.Opener(new Row { Tool = Tool.OpenCode, Id = "opencode:ses_1", Folder = folder });
-            Check(codex.FileName == "codex://threads/0199-a" || codex.FileName == "cmd.exe" && codex.Arguments == "/k codex resume 0199-a", "Codex 直达会话，没装桌面版时用命令行");
-            Check(openCode.FileName == "opencode://session/ses_1" || openCode.FileName == "cmd.exe" && openCode.Arguments == "/k opencode --session ses_1", "OpenCode 也是");
+            Check(codex.FileName == "codex://threads/0199-a" || codex.FileName == cmd && codex.Arguments == "/k codex resume 0199-a", "Codex 直达会话，没装桌面版时用命令行");
+            Check(openCode.FileName == "opencode://session/ses_1" || openCode.FileName == cmd && openCode.Arguments == "/k opencode --session ses_1", "OpenCode 也是");
             Row typed = new Row { Tool = Tool.Antigravity, Id = "antigravity:c1", InTerminal = true, Folder = folder };
             Equal(Tools.Opener(typed).Arguments + "|" + Tools.Opener(typed).WorkingDirectory, "/k agy --conversation c1|" + folder, "命令行里开的，在它的目录里接着用");
+            Equal(Tools.Opener(typed).FileName, cmd, "写全路径，不会启动那个目录里同名的程序");
             typed.Folder = Path.Combine(folder, "已经删掉的目录");
             Equal(Tools.Opener(typed).WorkingDirectory, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "目录没了就用用户目录");
             Check(Tools.Direct(typed) && !Tools.Direct(new Row { Tool = Tool.Antigravity }) && !Tools.Direct(new Row { Tool = Tool.T3 }), "Antigravity 桌面版和 T3 Code 只能打开程序");
@@ -359,6 +435,15 @@ namespace SessionBoard
             Func<Quotas, string> all = q => ToolQuota.Describe(q.Current.ToList(), now);
             Quotas quotas = start();
             Check(!quotas.Look() && !quotas.Current.Any(), "什么都没有时是空的");
+            foreach (string bad in new[] { "", "[]", "\0\0\0", "{\"version\":1", "{\"a\":\"\\uZZZZ\"}" })
+            {
+                File.WriteAllText(Path.Combine(root, "quota.json"), bad);
+                File.WriteAllText(Path.Combine(root, "quota-antigravity.json"), bad);
+                quotas = start();
+                Check(!quotas.Look() && !quotas.Current.Any(), "存的文件坏了，当作没有");
+            }
+            File.Delete(Path.Combine(root, "quota-antigravity.json"));
+            quotas = start();
             Json.WriteAtomic(Path.Combine(root, "quota.json"), "{\"version\":1,\"at\":5,\"windows\":[{\"label\":\"5-hour limit\",\"percentUsed\":16,\"resetsAt\":null},"
                 + "{\"label\":\"Weekly · all models\",\"percentUsed\":65.4,\"resetsAt\":null},{\"label\":\"Weekly · Fable\",\"percentUsed\":120,\"resetsAt\":null},{\"label\":\"Something new\",\"percentUsed\":1,\"resetsAt\":null}]}");
             Check(quotas.Look() && !quotas.Look(), "插件写了新的才换");
@@ -374,6 +459,7 @@ namespace SessionBoard
             quotas.Ask();
             Until(() => changes == 1, "用过以后去问，问到了通知");
             Equal(string.Join("|", quotas.Current.Last().Lines.Select(l => l.Name + " " + l.Percent(now))), "Gemini 91|Claude/GPT 40", "每组只留剩得少的一档");
+            Equal(File.ReadAllText(asked + "-home"), Path.Combine(root, "agy-home") + " 0", "给它一个空的用户目录，它就不会把用户配置的 MCP 服务都开起来");
             quotas.Ask();
             Pump(300);
             Equal(File.ReadAllText(asked), "1", "十分钟内不再问");
@@ -382,13 +468,36 @@ namespace SessionBoard
             Equal(string.Join("|", quotas.Current.Last().Lines.Select(l => l.Name + " " + l.Percent(now))), "Gemini 91|Claude/GPT 40", "重开窗口先用上次问到的");
             Pump(300);
             Equal(File.ReadAllText(asked) + notes.Count, "10", "重开窗口也不马上再问，没有出过错");
+            File.SetLastWriteTimeUtc(Path.Combine(root, "quota-antigravity.json"), DateTime.UtcNow.AddMinutes(-11));
+            quotas = start();
+            quotas.Changed += () => changes++;
+            quotas.Ask();
+            Until(() => changes == 2, "过了十分钟、又用过，再问一次");
+            Equal(File.ReadAllText(asked + "-home"), Path.Combine(root, "agy-home") + " 0", "上次留在用户目录里的日志清掉了");
+
+            File.WriteAllText(asked + "-child", "");
+            File.SetLastWriteTimeUtc(Path.Combine(root, "quota-antigravity.json"), DateTime.UtcNow.AddMinutes(-11));
+            quotas = start();
+            quotas.Changed += () => changes++;
+            quotas.Ask();
+            Until(() => changes == 3, "它开了别的进程没有关，也不用等");
+            int child = int.Parse(File.ReadAllText(asked + "-child"));
+            Until(() => Process.GetProcesses().All(process => process.Id != child), "它开的进程跟着结束");
         }
 
-        /// <summary>agy usage --json 的输出，顺便在旁边记下被运行了几次。</summary>
+        /// <summary>agy usage --json 的输出，顺便在旁边记下被运行了几次、用户目录在哪里、里面有几样东西。它自己也往用户目录里写。</summary>
         static int FakeAgy()
         {
             string asked = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "asked");
             File.WriteAllText(asked, ((File.Exists(asked) ? int.Parse(File.ReadAllText(asked)) : 0) + 1).ToString());
+            string home = Environment.GetEnvironmentVariable("USERPROFILE");
+            File.WriteAllText(asked + "-home", home + " " + Directory.GetFileSystemEntries(home).Length);
+            File.WriteAllText(Path.Combine(home, "cli.log"), "");
+            if (File.Exists(asked + "-child"))
+            {
+                Process child = Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 60 127.0.0.1 > nul") { UseShellExecute = false });
+                File.WriteAllText(asked + "-child", child.Id.ToString());
+            }
             Console.Write("{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[" +
                 "{\"name\":\"Gemini Models\",\"buckets\":[{\"remaining_fraction\":1,\"reset_time\":\"\"},{\"remaining_fraction\":0.91,\"reset_time\":\"\"}]}," +
                 "{\"name\":\"Claude and GPT models\",\"buckets\":[{\"remaining_fraction\":0.4,\"reset_time\":\"\"},{\"remaining_fraction\":0.7,\"reset_time\":\"\"}]}]}}}");

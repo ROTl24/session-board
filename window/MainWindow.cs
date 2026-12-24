@@ -731,7 +731,7 @@ namespace SessionBoard
 
         /// <summary>
         /// 收着的行还没排过版。第一次排一行要一毫秒多，几十个停下的会话等到展开时一起排，窗口会卡住好几帧。
-        /// 所以趁空闲一行一行先排好，展开时只剩显示。
+        /// 所以趁空闲一行一行先排好，展开时只剩显示。没排成就停下：换主题时旧的列表已经不在窗口里，再试也排不成。
         /// </summary>
         void Prepare()
         {
@@ -741,7 +741,7 @@ namespace SessionBoard
             next.Root.Measure(new Size(ActualWidth, double.PositiveInfinity));
             next.Root.Arrange(new Rect(0, 0, ActualWidth, next.Root.DesiredSize.Height));
             next.Root.Visibility = Visibility.Collapsed;
-            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(Prepare));
+            if (next.Ready) Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(Prepare));
         }
 
         /// <summary>出现时晚 delay 毫秒开始淡入，收起时直接不见。</summary>
@@ -1063,7 +1063,13 @@ namespace SessionBoard
             string says = row.Says;
             title.Text = row.Title;
             AutomationProperties.SetName(Root, marks ? tool + "，" + row.Title : row.Title);
-            body.Text = says.Length > 0 ? says : row.Project;
+            string words = says.Length > 0 ? says : row.Project;
+            if (body.Text != words)
+            {
+                body.Text = words;
+                // 说的话占几行、项目要不要另起一行，都要重新量才知道。别的字变了，WPF 会按它自己的宽度决定要不要重排这一行。
+                InvalidateMeasure();
+            }
             body.Foreground = says.Length > 0 ? bodyInk : noteInk;
             project.Text = row.Project;
             project.Visibility = single || says.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -1082,7 +1088,6 @@ namespace SessionBoard
                 follow.ToolTip = row.Starred ? "取消关注" : "关注";
                 FillMenu();
             }
-            InvalidateMeasure();
             return at;
         }
 

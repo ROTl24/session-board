@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -43,9 +44,9 @@ namespace SessionBoard
         const string MarkCheck = "M3.3 8.5l3 3 6.4-6.6";
 
         static ControlTemplate bareButton;
-        static readonly System.Collections.Generic.Dictionary<Palette, MenuLook> menuLooks = new System.Collections.Generic.Dictionary<Palette, MenuLook>();
+        static readonly ConditionalWeakTable<Palette, MenuLook> menuLooks = new ConditionalWeakTable<Palette, MenuLook>();
 
-        /// <summary>一套配色下右键菜单的外观，建一次反复用。</summary>
+        /// <summary>一套配色下右键菜单的外观，建一次反复用；换了深浅色，旧的跟着旧配色一起回收。</summary>
         sealed class MenuLook
         {
             public ControlTemplate Menu;
@@ -236,10 +237,10 @@ namespace SessionBoard
             public Tween Tween;
         }
 
-        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SolidColorBrush, ColorFade> colorFades
-            = new System.Runtime.CompilerServices.ConditionalWeakTable<SolidColorBrush, ColorFade>();
-        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UIElement, OpacityFade> opacityFades
-            = new System.Runtime.CompilerServices.ConditionalWeakTable<UIElement, OpacityFade>();
+        static readonly ConditionalWeakTable<SolidColorBrush, ColorFade> colorFades
+            = new ConditionalWeakTable<SolidColorBrush, ColorFade>();
+        static readonly ConditionalWeakTable<UIElement, OpacityFade> opacityFades
+            = new ConditionalWeakTable<UIElement, OpacityFade>();
 
         /// <summary>先快后慢（三次方缓出）。</summary>
         public static double EaseOut(double t)
@@ -493,7 +494,7 @@ namespace SessionBoard
             look.Item = style;
             look.Divider = divider;
             look.Check = p.Text;
-            menuLooks[p] = look;
+            menuLooks.Add(p, look);
             return look;
         }
 
@@ -681,6 +682,8 @@ namespace SessionBoard
             public int Users;
             double pending;
 
+            public bool InPlace { get { return true; } }
+
             public void Step(double dt)
             {
                 pending += dt;
@@ -739,7 +742,7 @@ namespace SessionBoard
 
         /// <summary>
         /// 动画改了界面之后触发：这一帧的动画都推进完通知一次，弹簧直接到位时立即一次。
-        /// 转圈的合成层靠它跟上界面的位置和透明度。
+        /// 转圈的合成层和浮窗的模糊层靠它跟上界面的位置和透明度，所以只在原地动的动画（IAnimated.InPlace）不通知。
         /// </summary>
         public static event Action Changed;
 
@@ -812,8 +815,13 @@ namespace SessionBoard
                 return;
             }
             // 推进中动画可能停下、也可能接着启动别的动画：按这一帧开始时的名单推进，新启动的下一帧再动。
-            foreach (IAnimated item in running.ToArray()) item.Step(dt);
-            Notify();
+            bool moved = false;
+            foreach (IAnimated item in running.ToArray())
+            {
+                item.Step(dt);
+                moved |= !item.InPlace;
+            }
+            if (moved) Notify();
         }
 
         /// <summary>
@@ -858,6 +866,9 @@ namespace SessionBoard
     {
         /// <summary>dt 是距上一帧的秒数。已经停下的不用理会。</summary>
         void Step(double dt);
+
+        /// <summary>只在原地动，不挪位置也不改透明度，比如表的指针。</summary>
+        bool InPlace { get; }
     }
 
     /// <summary>
@@ -870,6 +881,8 @@ namespace SessionBoard
         double duration;
         double elapsed;
         bool running;
+
+        public bool InPlace { get; set; }
 
         /// <summary>走完时调用；中途 Stop 或重新 Play 的不调用。</summary>
         public event Action Done;
@@ -889,7 +902,7 @@ namespace SessionBoard
             {
                 Stop();
                 apply(1);
-                Frames.Notify();
+                if (!InPlace) Frames.Notify();
                 RaiseDone();
                 return;
             }
@@ -943,13 +956,20 @@ namespace SessionBoard
         public Brush Stroke
         {
             get { return stroke; }
-            set { stroke = value; if (Changed != null) Changed(); }
+            set { Paint(ref stroke, value); }
         }
 
         public Brush Fill
         {
             get { return fill; }
-            set { fill = value; if (Changed != null) Changed(); }
+            set { Paint(ref fill, value); }
+        }
+
+        void Paint(ref Brush ink, Brush next)
+        {
+            if (ink == next) return;
+            ink = next;
+            if (Changed != null) Changed();
         }
     }
 
@@ -1055,6 +1075,8 @@ namespace SessionBoard
         double target;
         bool running;
 
+        public bool InPlace { get; set; }
+
         public event Action Settled;
 
         public Spring(double initial, double response, double dampingRatio, Action<double> apply)
@@ -1124,7 +1146,7 @@ namespace SessionBoard
             velocity = 0;
             Stop();
             apply(v);
-            Frames.Notify();
+            if (!InPlace) Frames.Notify();
             RaiseSettled();
         }
 

@@ -58,8 +58,9 @@ namespace SessionBoard
         public Sqlite(string path)
         {
             name = Path.GetFileName(path);
-            // 没有 -wal 文件说明没有程序开着这个库：声明它不会变再读，不然 SQLite 会在旁边留下两个空的辅助文件。
-            string mode = File.Exists(path + "-wal") ? "mode=ro" : "immutable=1";
+            // 有 -wal 时连旁边的 -shm 也只读，不碰那个工具正在用的东西。没有 -wal 时声明这个库不会变再读：这样不加锁，
+            // 不会挡住正在写它的工具，也不会在旁边留下两个空的辅助文件；代价是偶尔会读到写了一半的，见 CodexReader.Unread。
+            string mode = File.Exists(path + "-wal") ? "mode=ro&readonly_shm=1" : "immutable=1";
             string uri = "file:///" + path.Replace('\\', '/').Replace("%", "%25").Replace("?", "%3f").Replace("#", "%23") + "?" + mode;
             int result = sqlite3_open_v2(Utf8(uri), out db, OpenReadOnly | OpenUri, IntPtr.Zero);
             if (result != 0)
@@ -160,7 +161,7 @@ namespace SessionBoard
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
         static extern int archive_read_next_header(IntPtr archive, out IntPtr entry);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
-        static extern IntPtr archive_read_data(IntPtr archive, byte[] buffer, IntPtr size);
+        static extern IntPtr archive_read_data(IntPtr archive, ref byte buffer, IntPtr size);
 
         IntPtr archive;
 
@@ -190,10 +191,8 @@ namespace SessionBoard
 
         public override int Read(byte[] buffer, int offset, int count)
         {
-            byte[] into = offset == 0 ? buffer : new byte[count];
-            long n = archive_read_data(archive, into, new IntPtr(count)).ToInt64();
+            long n = archive_read_data(archive, ref buffer[offset], new IntPtr(count)).ToInt64();
             if (n < 0) throw new IOException("压缩文件不完整");
-            if (offset > 0) Buffer.BlockCopy(into, 0, buffer, offset, (int)n);
             return (int)n;
         }
 

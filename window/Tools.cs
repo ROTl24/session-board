@@ -86,7 +86,8 @@ namespace SessionBoard
 
         static ProcessStartInfo Terminal(string command, string folder)
         {
-            ProcessStartInfo info = new ProcessStartInfo("cmd.exe", "/k " + command);
+            // 写全路径：只写 cmd.exe 的话，会话目录里要是有个同名的程序，启动的就是它。
+            ProcessStartInfo info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/k " + command);
             info.WorkingDirectory = Directory.Exists(folder) ? folder : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             return info;
         }
@@ -106,7 +107,8 @@ namespace SessionBoard
                 listed = true;
                 all = Process.GetProcesses();
             }
-            return all.Any(p => p.ProcessName.StartsWith(name, StringComparison.OrdinalIgnoreCase) && StartedAt(p) <= at);
+            // 会话号是 0 的是系统服务，不算：Codex 装的沙盒服务名字也以 codex 开头，一直开着。
+            return all.Any(p => p.ProcessName.StartsWith(name, StringComparison.OrdinalIgnoreCase) && p.SessionId > 0 && StartedAt(p) <= at);
         }
 
         static long StartedAt(Process p)
@@ -146,6 +148,7 @@ namespace SessionBoard
     /// <summary>
     /// 读一个工具存在本机的会话库：只读，不改、不联网。它的库文件变了才重读；另外每半分钟重读一次，
     /// 因为“还在不在运行”要看它的程序是不是还开着，“24 小时内”也随时间变。
+    /// 没有勾上的工具只要知道最近什么时候用过它，隔很久才读一次。
     /// </summary>
     abstract class ToolReader
     {
@@ -154,13 +157,18 @@ namespace SessionBoard
         /// <summary>程序被强行关掉时，库里的状态会一直停在“正在运行”。这么久没动静就不信它。</summary>
         const long QuietMs = 60L * 60 * 1000;
         const long RereadMs = 30000;
+        /// <summary>没有勾上的隔这么久读一次。</summary>
+        const long HiddenMs = 10L * 60 * 1000;
         /// <summary>读不出来时，上次读到的最多再留这么久。</summary>
         const long KeepMs = 60000;
         protected const int MaxRows = 100;
 
         readonly Tool tool;
         string stamp;
-        long readAt;
+        /// <summary>上次去读、上次读成是什么时候。</summary>
+        long triedAt, readAt;
+        /// <summary>连着几次没读成。</summary>
+        int failures;
         public ToolState State { get; private set; }
 
         protected ToolReader(Tool tool)
@@ -173,25 +181,30 @@ namespace SessionBoard
         protected abstract IEnumerable<string> Files();
         protected abstract void Read(ToolState state, long now, HashSet<string> starred, Programs programs);
 
-        /// <summary>有变化就重读，返回有没有重读。starred 是所有关注的会话 id。</summary>
-        public bool Refresh(long now, IEnumerable<string> starred, Programs programs)
+        /// <summary>有变化就重读，返回有没有重读。starred 是所有关注的会话 id，shown 是界面上勾没勾它。</summary>
+        public bool Refresh(long now, IEnumerable<string> starred, bool shown, Programs programs)
         {
+            if (!shown && triedAt > 0 && now - triedAt < HiddenMs) return false;
             string prefix = Tools.Key(tool) + ":";
             HashSet<string> mine = new HashSet<string>(starred.Where(id => id.StartsWith(prefix, StringComparison.Ordinal)).Select(id => id.Substring(prefix.Length)));
             List<string> files = Files().Where(File.Exists).ToList();
             string next = string.Join("|", files.Select(Stamp).Concat(mine));
-            if (next == stamp && now - readAt < RereadMs) return false;
+            // 头一次没读成多半是库正忙，马上再试；连着不成（比如工具升级改了库的结构），就等库变了或者过半分钟再试。
+            if (next == stamp && now - triedAt < RereadMs && failures != 1) return false;
+            stamp = next;
+            triedAt = now;
             ToolState state = new ToolState { Tool = tool };
             if (files.Count > 0) Read(state, now, mine, programs);
             State = state;
-            stamp = next;
             readAt = now;
+            failures = 0;
             return true;
         }
 
         /// <summary>这一次没读成。读到的太旧就不再显示，免得一直转圈。返回显示的有没有变。</summary>
         public bool Fail(long now)
         {
+            failures++;
             if (State.Rows.Count == 0 || now - readAt < KeepMs) return false;
             State = new ToolState { Tool = tool, UsedAt = State.UsedAt };
             return true;
@@ -305,6 +318,8 @@ namespace SessionBoard
         const string Threads = "SELECT id, name, title, preview, cwd, updated_at_ms FROM threads WHERE archived = 0 AND preview <> '' " +
             "AND attached_thread_parent_id IS NULL AND source IN ('cli', 'vscode', '{\"custom\":\"atlas\"}', '{\"custom\":\"chatgpt\"}') ";
         readonly string dir;
+        /// <summary>桌面版记着的没看过的会话。</summary>
+        HashSet<string> unread = new HashSet<string>();
 
         public CodexReader(string home) : base(Tool.Codex)
         {
@@ -313,10 +328,11 @@ namespace SessionBoard
 
         string ReadState { get { return Path.Combine(dir, ".codex-global-state.sqlite"); } }
 
-        /// <summary>库的文件名带版本号，升级后会换一个新的：取号最大的。</summary>
+        /// <summary>库的文件名带版本号（state_5.sqlite），升级后会换一个新的：取号最大的。别人留下的副本名字不是这样，不算。</summary>
         string Newest(string name)
         {
-            return Directory.GetFiles(dir, name + "_*.sqlite").OrderByDescending(file => int.Parse(Regex.Match(file, @"(\d+)\.sqlite$").Groups[1].Value)).FirstOrDefault();
+            return Directory.GetFiles(dir, name + "_*.sqlite").Select(file => new { file, version = Regex.Match(Path.GetFileName(file), "^" + name + @"_(\d{1,9})\.sqlite$") })
+                .Where(found => found.version.Success).OrderByDescending(found => int.Parse(found.version.Groups[1].Value)).Select(found => found.file).FirstOrDefault();
         }
 
         protected override IEnumerable<string> Files()
@@ -326,7 +342,10 @@ namespace SessionBoard
 
         protected override void Read(ToolState state, long now, HashSet<string> starred, Programs programs)
         {
-            HashSet<string> unread = Unread();
+            // 记这个的库可能正好写到一半，读坏了就先用上次的，会话照样读。
+            try { unread = Unread(); }
+            catch (IOException) { }
+            catch (FormatException) { }
             using (Sqlite threads = new Sqlite(Newest("state")))
             using (Sqlite history = new Sqlite(Newest("thread_history")))
             {
@@ -336,16 +355,15 @@ namespace SessionBoard
                     state.UsedAt = Math.Max(state.UsedAt, at);
                     if (now - at > RecentMs) break;
                     starred.Remove(Json.Str(thread, "id"));
-                    state.Rows.Add(Thread(thread, history, unread, now, programs));
+                    state.Rows.Add(Thread(thread, history, now, programs));
                 }
                 foreach (string id in starred)
                 {
-                    foreach (IDictionary<string, object> thread in threads.Query(Threads + "AND id = ?", id)) state.Rows.Add(Thread(thread, history, unread, now, programs));
+                    foreach (IDictionary<string, object> thread in threads.Query(Threads + "AND id = ?", id)) state.Rows.Add(Thread(thread, history, now, programs));
                 }
             }
         }
 
-        /// <summary>桌面版记着的没看过的会话。</summary>
         HashSet<string> Unread()
         {
             HashSet<string> ids = new HashSet<string>();
@@ -364,7 +382,7 @@ namespace SessionBoard
             return ids;
         }
 
-        Row Thread(IDictionary<string, object> thread, Sqlite history, HashSet<string> unread, long now, Programs programs)
+        Row Thread(IDictionary<string, object> thread, Sqlite history, long now, Programs programs)
         {
             string id = Json.Str(thread, "id");
             string name = Json.Str(thread, "name");
@@ -665,24 +683,37 @@ namespace SessionBoard
             {
                 foreach (IDictionary<string, object> thread in db.Query(Threads + "ORDER BY t.updated_at DESC"))
                 {
-                    string id = Json.Str(thread, "thread_id");
                     long at = Clock.Parse(Json.Str(thread, "updated_at"));
-                    if (state.UsedAt > 0 && now - at > RecentMs && !starred.Contains(id)) continue;
-                    IDictionary<string, object> payload = Json.ParseObject(Json.Str(thread, "payload_json"));
-                    if (Json.Str(Child(payload, "lineage"), "relationshipToParent") == "subagent") continue;
-                    IDictionary<string, object> run = db.Query(
-                        "SELECT status, requested_at, completed_at FROM orchestration_v2_projection_runs WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1", id).FirstOrDefault();
-                    // 没有跑过的是从别的工具导入的。
-                    if (run == null) continue;
-                    state.UsedAt = Math.Max(state.UsedAt, at);
-                    if (now - at > RecentMs && !starred.Contains(id)) continue;
-                    state.Rows.Add(Thread(id, thread, payload, run, db, now, programs));
-                    foreach (IDictionary<string, object> native in db.Query("SELECT payload_json FROM orchestration_v2_projection_provider_threads WHERE thread_id = ?", id))
-                    {
-                        string driven = Json.Str(Child(Json.ParseObject(Json.Str(native, "payload_json")), "nativeThreadRef"), "nativeId");
-                        if (driven != null) state.Drives.Add(driven);
-                    }
+                    bool recent = now - at <= RecentMs;
+                    // 从新到旧排的，后面的都更早。
+                    if (state.UsedAt > 0 && !recent) break;
+                    Add(state, thread, at, recent, db, now, programs);
+                    if (recent) starred.Remove(Json.Str(thread, "thread_id"));
                 }
+                foreach (string id in starred)
+                {
+                    foreach (IDictionary<string, object> thread in db.Query(Threads + "AND t.thread_id = ?", id)) Add(state, thread, Clock.Parse(Json.Str(thread, "updated_at")), true, db, now, programs);
+                }
+            }
+        }
+
+        /// <summary>算进最近用它的时间，listed 时也列出来。</summary>
+        void Add(ToolState state, IDictionary<string, object> thread, long at, bool listed, Sqlite db, long now, Programs programs)
+        {
+            string id = Json.Str(thread, "thread_id");
+            IDictionary<string, object> payload = Json.ParseObject(Json.Str(thread, "payload_json"));
+            if (Json.Str(Child(payload, "lineage"), "relationshipToParent") == "subagent") return;
+            IDictionary<string, object> run = db.Query(
+                "SELECT status, requested_at, completed_at FROM orchestration_v2_projection_runs WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1", id).FirstOrDefault();
+            // 没有跑过的是从别的工具导入的。
+            if (run == null) return;
+            state.UsedAt = Math.Max(state.UsedAt, at);
+            if (!listed) return;
+            state.Rows.Add(Thread(id, thread, payload, run, db, now, programs));
+            foreach (IDictionary<string, object> native in db.Query("SELECT payload_json FROM orchestration_v2_projection_provider_threads WHERE thread_id = ?", id))
+            {
+                string driven = Json.Str(Child(Json.ParseObject(Json.Str(native, "payload_json")), "nativeThreadRef"), "nativeId");
+                if (driven != null) state.Drives.Add(driven);
             }
         }
 
@@ -753,6 +784,7 @@ namespace SessionBoard
         readonly ManualResetEvent stop = new ManualResetEvent(false);
         readonly HashSet<string> noted = new HashSet<string>();
         volatile string[] starred = new string[0];
+        volatile Tool[] hidden = new Tool[0];
 
         /// <summary>每个工具最近一次读到的会话。</summary>
         public ToolState[] States { get; private set; }
@@ -766,10 +798,11 @@ namespace SessionBoard
             States = readers.Select(reader => reader.State).ToArray();
         }
 
-        /// <summary>关注了的会话，很久没动静也要列出来。</summary>
-        public void Follow(IEnumerable<string> stars)
+        /// <summary>关注了的会话，很久没动静也要列出来；没有勾上的工具不用跟着变，隔很久才读一次。</summary>
+        public void Follow(IEnumerable<string> stars, IEnumerable<Tool> hidden)
         {
             starred = stars.ToArray();
+            this.hidden = hidden.ToArray();
         }
 
         /// <summary>在调用的线程上读一遍。只在 Start 之前用。</summary>
@@ -814,7 +847,7 @@ namespace SessionBoard
                 foreach (ToolReader reader in readers)
                 {
                     long now = Clock.Now();
-                    try { changed |= reader.Refresh(now, starred, programs); }
+                    try { changed |= reader.Refresh(now, starred, !hidden.Contains(reader.State.Tool), programs); }
                     catch (Exception e)
                     {
                         // 那些工具升级时会改库的结构，也可能正锁着库。这里不接住，整个窗口都会退出。

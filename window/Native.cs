@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -446,6 +447,62 @@ namespace SessionBoard
             {
                 throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             }
+        }
+    }
+
+    /// <summary>
+    /// 一起结束的一组进程，用的是 Windows 的作业对象：放进来的进程和它们再开的进程，在 Dispose 时，
+    /// 或者本进程不管怎么没了的时候，都由系统结束。
+    /// </summary>
+    sealed class ProcessGroup : IDisposable
+    {
+        const int ExtendedLimitInformation = 9;
+        const uint KillOnJobClose = 0x2000;
+
+        /// <summary>JOBOBJECT_EXTENDED_LIMIT_INFORMATION，只用到 Flags。</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        struct Limits
+        {
+            public long ProcessTime, JobTime;
+            public uint Flags;
+            public UIntPtr MinimumWorkingSet, MaximumWorkingSet;
+            public uint ActiveProcesses;
+            public UIntPtr Affinity;
+            public uint PriorityClass, SchedulingClass;
+            public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
+            public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+
+        [DllImport("kernel32.dll")]
+        static extern bool SetInformationJobObject(IntPtr job, int kind, ref Limits limits, int size);
+
+        [DllImport("kernel32.dll")]
+        static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+
+        IntPtr job;
+
+        public ProcessGroup()
+        {
+            job = CreateJobObject(IntPtr.Zero, null);
+            Limits limits = new Limits { Flags = KillOnJobClose };
+            SetInformationJobObject(job, ExtendedLimitInformation, ref limits, Marshal.SizeOf(limits));
+        }
+
+        public void Add(Process process)
+        {
+            AssignProcessToJobObject(job, process.Handle);
+        }
+
+        public void Dispose()
+        {
+            if (job != IntPtr.Zero) CloseHandle(job);
+            job = IntPtr.Zero;
         }
     }
 }

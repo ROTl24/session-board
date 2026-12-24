@@ -2552,6 +2552,9 @@ namespace SessionBoard
             {
                 if (IsVisible) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(ShowPlate));
                 else ShowPlate();
+                // 藏着的时候，完整窗口里的动画不用带着它一起排版。
+                if (IsVisible) Frames.Changed += InvalidateArrange;
+                else Frames.Changed -= InvalidateArrange;
             };
             SizeChanged += delegate
             {
@@ -2570,11 +2573,16 @@ namespace SessionBoard
                 contentBottom = bottom;
                 Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(FitOnScreen));
             };
-            Frames.Changed += InvalidateArrange;
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
+            Closing += (sender, e) =>
+            {
+                // 系统让它关闭时，和完整窗口一样退出整个看板；只关掉浮窗，进程会留在后台，再也打不开。
+                if (host.Quitting) return;
+                e.Cancel = true;
+                Dispatcher.BeginInvoke(new Action(host.Quit));
+            };
             Closed += delegate
             {
-                Frames.Changed -= InvalidateArrange;
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
             };
             ApplyTheme();

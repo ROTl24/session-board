@@ -26,6 +26,7 @@ namespace SessionBoard
                 LegacyAndReadLock(Path.Combine(root, "legacy"));
                 LatestSnapshot(Path.Combine(root, "snapshots"));
                 RunningOrder(Path.Combine(root, "order"));
+                HalfWritten(Path.Combine(root, "half"));
                 StopContract(Path.Combine(root, "stop"), args[1]);
                 ParallelStars(Path.Combine(root, "parallel"));
                 HiddenSessionsSurviveRestart(Path.Combine(root, "hidden"));
@@ -128,9 +129,15 @@ namespace SessionBoard
             using (BoardStore store = new BoardStore(root, Dispatcher.CurrentDispatcher))
             {
                 store.Start();
-                Check(File.Exists(alive) && DateTime.UtcNow - File.GetLastWriteTimeUtc(alive) < TimeSpan.FromSeconds(30), "启动后必须马上改写 window.alive");
+                Check(DateTime.UtcNow - File.GetLastWriteTimeUtc(alive) < TimeSpan.FromSeconds(30), "启动后必须马上改 window.alive 的修改时间");
+                Check(File.ReadAllText(alive) == "0", "window.alive 已经在时只改时间，不重写内容");
             }
             Check(!File.Exists(alive), "窗口关闭时必须删掉 window.alive");
+            using (BoardStore store = new BoardStore(root, Dispatcher.CurrentDispatcher))
+            {
+                store.Start();
+                Check(File.Exists(alive), "没有 window.alive 时，启动后必须建一个");
+            }
         }
 
         static void Check(bool ok, string message)
@@ -251,6 +258,43 @@ namespace SessionBoard
         static string Running(BoardStore store)
         {
             return string.Join(",", BoardView.Build(store.Snapshot, false, 1000).Running.Select(row => row.Id));
+        }
+
+        /// <summary>插件直接覆盖写快照和 peers 文件，窗口可能正好读到空的或写了一半的：先用上次读到的，写完再换。</summary>
+        static void HalfWritten(string root)
+        {
+            string board = "snapshots/id-a.json", peer = "peers/a.json";
+            Write(root, board, HalfBoard(1, "旧标题"));
+            Write(root, peer, HalfPeer("第一步"));
+            using (BoardStore store = new BoardStore(root, Dispatcher.CurrentDispatcher))
+            {
+                foreach (string half in new[] { "", "{\"version\":2,\"id\":\"a\"," })
+                {
+                    Write(root, board, half);
+                    Write(root, peer, half);
+                    Reload(store);
+                    Row row = store.Snapshot.Rows.Single();
+                    Check(row.Title == "旧标题", "快照写到一半时保留上次的列表");
+                    Check(row.CanStop && row.Activity == "第一步", "peers 文件写到一半时保留上次的动态和停止按钮");
+                }
+                Write(root, board, HalfBoard(2, "新标题"));
+                Write(root, peer, HalfPeer("第二步"));
+                Reload(store);
+                Check(store.Snapshot.Rows.Single().Title == "新标题" && store.Snapshot.Rows.Single().Activity == "第二步", "写完以后要换成新的");
+                File.Delete(Path.Combine(root, peer));
+                Reload(store);
+                Check(!store.Snapshot.Rows.Single().TurnRunning, "删掉 peers 文件后不再当它在跑");
+            }
+        }
+
+        static string HalfBoard(long requested, string title)
+        {
+            return "{\"version\":2,\"requestedAt\":" + requested + ",\"writtenAt\":" + Clock.Now() + ",\"rows\":[{\"id\":\"a\",\"title\":\"" + title + "\",\"mark\":\"working\"}]}";
+        }
+
+        static string HalfPeer(string activity)
+        {
+            return "{\"version\":2,\"id\":\"a\",\"at\":" + Clock.Now() + ",\"running\":true,\"turnId\":\"t1\",\"activity\":\"" + activity + "\"}";
         }
 
         static void StopContract(string root, string fixturePath)

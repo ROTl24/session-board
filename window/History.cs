@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -59,12 +60,9 @@ namespace SessionBoard
         public static UsageDays Load(string path)
         {
             UsageDays all = new UsageDays();
-            string text = Json.ReadShared(path);
-            if (text == null) return all;
-            IDictionary<string, object> root;
-            try { root = Json.ParseObject(text); }
             // 文件坏了就当没有，重新数一遍。
-            catch (FormatException) { return all; }
+            IDictionary<string, object> root = Json.ReadObject(path);
+            if (root == null || Json.Long(root, "version") != 1) return all;
             foreach (Tool tool in Tools.All)
             {
                 object value;
@@ -108,8 +106,8 @@ namespace SessionBoard
     {
         /// <summary>每日用量图最多显示这么多周。</summary>
         public const int Weeks = 53;
-        /// <summary>隔这么久把数到一半的存一次，图上能看到它慢慢填满。</summary>
-        const int SaveMs = 2000;
+        /// <summary>隔这么久把数到一半的存一次，图上能看到它慢慢填满。测试里调短。</summary>
+        public static int SaveMs = 2000;
 
         public static int Run(Options o)
         {
@@ -144,7 +142,9 @@ namespace SessionBoard
                 if (!more.HasValue) return;
                 days.Add(record.At.Date, source.Tool, more.Value.Total);
                 if (saved.ElapsedMilliseconds < SaveMs) return;
-                days.Save(path);
+                // 文件正被别的程序占着时，过一会儿再存就行，数到一半的不值得为它作废。
+                try { days.Save(path); }
+                catch (Win32Exception) { }
                 saved.Restart();
             }, note);
             days.Finish(today.AddDays(-1), source.Tool);
@@ -155,14 +155,16 @@ namespace SessionBoard
     /// <summary>窗口这边看到的每日用量：文件变了就重读，昨天的还没数就开一个进程去数。</summary>
     sealed class UsageHistory : IDisposable
     {
-        /// <summary>数的进程没数完就退出了，隔这么久再开一次。</summary>
-        static readonly TimeSpan RetryAfter = TimeSpan.FromHours(1);
+        static readonly TimeSpan FirstRetry = TimeSpan.FromHours(1);
 
         readonly string path;
         readonly Tool[] tools;
         readonly Func<Process> count;
+        readonly ProcessGroup group = new ProcessGroup();
         Process counting;
         DateTime countAfter;
+        /// <summary>数的进程没数完就退出了，隔这么久再开一次。没数完的要从头读，可能有几十 GB，所以一次比一次隔得久。</summary>
+        TimeSpan retryAfter = FirstRetry;
         string stamp;
 
         public UsageDays Days { get; private set; }
@@ -191,15 +193,22 @@ namespace SessionBoard
         /// <summary>有过完的日子还没数，就让它去数。</summary>
         public void Fill(DateTime now)
         {
+            if (tools.All(tool => Days.Missing(tool, now.Date.AddDays(-1)) >= now.Date))
+            {
+                retryAfter = FirstRetry;
+                countAfter = now;
+                return;
+            }
             if (counting != null && !counting.HasExited || now < countAfter) return;
-            if (tools.All(tool => Days.Missing(tool, now.Date.AddDays(-1)) == now.Date)) return;
-            countAfter = now + RetryAfter;
+            countAfter = now + retryAfter;
+            retryAfter += retryAfter;
             counting = count();
+            group.Add(counting);
         }
 
         public void Dispose()
         {
-            if (counting != null && !counting.HasExited) counting.Kill();
+            group.Dispose();
         }
     }
 }

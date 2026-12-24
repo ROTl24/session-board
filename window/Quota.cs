@@ -146,7 +146,7 @@ namespace SessionBoard
 
     /// <summary>
     /// 各订阅的剩余额度，三家来路不同：Claude 的由插件写进 quota.json；Codex 每次请求都把剩余额度记在会话记录里，见 CodexUsage；
-    /// Antigravity 的要运行它的 agy usage，一次好几秒，所以用过它以后才去读，而且至少隔十分钟。
+    /// Antigravity 的要运行它的 agy usage，一次好几秒，所以用过它以后才去读，而且至少隔十分钟。见 RunAgy。
     /// </summary>
     sealed class Quotas
     {
@@ -157,6 +157,8 @@ namespace SessionBoard
         /// <summary>agy usage 上一次的输出，重开窗口不用再读一遍。</summary>
         readonly string antigravityPath;
         readonly string agy;
+        /// <summary>运行 agy usage 时给它当用户目录，见 RunAgy。</summary>
+        readonly string agyHome;
         readonly CodexUsage codex;
         readonly Func<long> usedAt;
         readonly Dispatcher dispatcher;
@@ -174,13 +176,14 @@ namespace SessionBoard
             claudePath = Path.Combine(dir, "quota.json");
             antigravityPath = Path.Combine(dir, "quota-antigravity.json");
             agy = Path.Combine(home, @"AppData\Local\agy\bin\agy.exe");
+            agyHome = Path.Combine(dir, "agy-home");
             this.codex = codex;
             this.dispatcher = dispatcher;
             this.note = note;
-            string text = Json.ReadShared(antigravityPath);
-            if (text == null) return;
+            IDictionary<string, object> last = Json.ReadObject(antigravityPath);
+            if (last == null) return;
             askedAt = Clock.At(File.GetLastWriteTimeUtc(antigravityPath));
-            read[Tool.Antigravity] = ToolQuota.Antigravity(Json.ParseObject(text), askedAt);
+            read[Tool.Antigravity] = ToolQuota.Antigravity(last, askedAt);
         }
 
         /// <summary>读到了额度的工具，按 Tool 的顺序。</summary>
@@ -197,11 +200,11 @@ namespace SessionBoard
             string stamp = file.Exists ? file.LastWriteTimeUtc.Ticks + ":" + file.Length : null;
             if (stamp != null && stamp != claudeStamp)
             {
-                string text = Json.ReadShared(claudePath);
-                if (text != null)
+                IDictionary<string, object> root = Json.ReadObject(claudePath);
+                if (root != null)
                 {
                     claudeStamp = stamp;
-                    read[Tool.Claude] = ToolQuota.Claude(Json.ParseObject(text));
+                    read[Tool.Claude] = ToolQuota.Claude(root);
                     changed = true;
                 }
             }
@@ -222,7 +225,7 @@ namespace SessionBoard
             Task.Run(() =>
             {
                 string text = RunAgy();
-                IDictionary<string, object> root = text == null ? null : Json.ParseObject(text);
+                IDictionary<string, object> root = Json.ParseObject(text);
                 if (root == null || Json.Str(root, "status") != "SUCCESS") throw new IOException("agy usage 没有给出额度");
                 Json.WriteAtomic(antigravityPath, text);
                 return ToolQuota.Antigravity(root, now);
@@ -238,22 +241,35 @@ namespace SessionBoard
             })));
         }
 
+        /// <summary>
+        /// agy 启动时会把用户配置的 MCP 服务全都开起来，哪怕只是问一次额度：十几个进程，一个多 GB 内存。
+        /// 所以给它一个空的用户目录，那里没有配置，它就只运行自己。登录信息在系统的凭据管理器里，换了目录也还是登录着的。
+        /// 它每次都会在里面留下日志，所以每次重新建。
+        /// </summary>
         string RunAgy()
         {
+            if (Directory.Exists(agyHome)) Directory.Delete(agyHome, true);
+            Directory.CreateDirectory(agyHome);
             ProcessStartInfo info = new ProcessStartInfo(agy, "usage --json");
+            info.EnvironmentVariables["USERPROFILE"] = agyHome;
+            info.EnvironmentVariables["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
             info.UseShellExecute = false;
             info.CreateNoWindow = true;
             info.RedirectStandardInput = true;
             info.RedirectStandardOutput = true;
             info.StandardOutputEncoding = Encoding.UTF8;
             info.WorkingDirectory = Path.GetDirectoryName(agy);
+            using (ProcessGroup group = new ProcessGroup())
             using (Process process = Process.Start(info))
             {
+                group.Add(process);
                 process.StandardInput.Close();
                 Task<string> output = process.StandardOutput.ReadToEndAsync();
-                if (output.Wait(AskTimeoutMs)) return output.Result;
-                process.Kill();
-                return null;
+                bool answered = process.WaitForExit(AskTimeoutMs);
+                // 到时间还没退出的，和它开了没关的，都在这里结束；没有进程占着输出了，才读得完。
+                group.Dispose();
+                if (!answered) throw new IOException("agy usage 一分钟还没有回答");
+                return output.Result;
             }
         }
     }

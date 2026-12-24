@@ -51,8 +51,8 @@ namespace SessionBoard
             hand.RenderTransform = turn;
             Children.Add(hand);
             least = 0.5 / (shape.Reach * Sweep * Math.PI / 180);
-            needle = new Spring(0, 0.5, 0.62, least / 4, Turn);
-            test = new Tween(t => Turn(pin * t * t * (3 - 2 * t)));
+            needle = new Spring(0, 0.5, 0.62, least / 4, Turn) { InPlace = true };
+            test = new Tween(t => Turn(pin * t * t * (3 - 2 * t))) { InPlace = true };
             test.Done += delegate { needle.Throw(pin, level, 0); };
             IsVisibleChanged += delegate
             {

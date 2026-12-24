@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Windows.Threading;
 
@@ -37,6 +39,7 @@ namespace SessionBoard
                 StartsOverAtMidnight(Path.Combine(root, "midnight"));
                 WeighsRecentRequests(Path.Combine(root, "rate"));
                 FollowsFiles(Path.Combine(root, "live"));
+                OneSourceFails(Path.Combine(root, "fails"));
                 CodexRequests(Path.Combine(root, "codex"));
                 CodexQuota(Path.Combine(root, "codex-quota"));
                 CountsPastDays(Path.Combine(root, "days"));
@@ -174,9 +177,11 @@ namespace SessionBoard
         static void FollowsFiles(string root)
         {
             UsageMeter.Every = UsageMeter.RetryAfter = TimeSpan.FromMilliseconds(30);
-            List<string> notes = new List<string>();
+            // 每一轮都会再试，同一句写进日志时只写一次，见 Log。
+            HashSet<string> notes = new HashSet<string>();
+            Action<string> note = text => notes.Add(text);
             string missing = Path.Combine(root, "没有");
-            using (UsageMeter none = new UsageMeter(UsageSource.Find(missing, missing), Dispatcher.CurrentDispatcher, notes.Add))
+            using (UsageMeter none = new UsageMeter(UsageSource.Find(missing, missing), Dispatcher.CurrentDispatcher, note))
             {
                 none.Start();
                 Check(none.Current == null, "没有会话记录的目录时什么都不做");
@@ -187,7 +192,7 @@ namespace SessionBoard
             string deep = "D--" + new string('p', 150) + "\\" + new string('s', 36) + "\\subagents\\agent-" + new string('a', 60) + ".jsonl";
             int threads = 0;
             UsageSource source = new ClaudeUsage(root);
-            UsageMeter meter = new UsageMeter(new[] { source }, Dispatcher.CurrentDispatcher, notes.Add);
+            UsageMeter meter = new UsageMeter(new[] { source }, Dispatcher.CurrentDispatcher, note);
             meter.Changed += delegate { if (!Dispatcher.CurrentDispatcher.CheckAccess() || Dispatcher.FromThread(System.Threading.Thread.CurrentThread) == null) threads++; };
             meter.Start();
             Until(() => meter.Current != null && meter.Current[0].Total == 1, "启动后数出已有的");
@@ -205,22 +210,23 @@ namespace SessionBoard
                 locked.Flush();
                 source.Rescan();
                 Until(() => notes.Count > 0, "文件被别的程序占着时记进日志");
-                Pump(150);
+                Write(root, "other.jsonl", Reply("x", now, 60000, 0, 0, 0));
+                Until(() => meter.Current[0].Total == 60321, "别的文件照样数");
             }
-            Until(() => meter.Current[0].Total == 4321, "放开以后接着数");
-            Equal(notes.Count, 1, "同一个错误只记一次");
+            Until(() => meter.Current[0].Total == 64321, "放开以后接着数");
+            Equal(notes.Count, 1, "记的是哪个文件、为什么");
 
             meter.Dispose();
             Pump(100);
             File.AppendAllText(path, Reply("e", now, 50000, 0, 0, 0));
             Pump(200);
-            Equal(meter.Current[0].Total, 4321, "关掉以后不再数");
+            Equal(meter.Current[0].Total, 64321, "关掉以后不再数");
 
             // 没有请求的时候不再定时去数，等文件有变动。
             string quiet = Path.Combine(root, "quiet");
             DateTime earlier = DateTime.Now.AddMinutes(-5) > today ? DateTime.Now.AddMinutes(-5) : today;
             string resumed = Write(quiet, "s.jsonl", Reply("a", earlier, 1, 0, 0, 0));
-            using (UsageMeter waiting = new UsageMeter(new[] { new ClaudeUsage(quiet) }, Dispatcher.CurrentDispatcher, notes.Add))
+            using (UsageMeter waiting = new UsageMeter(new[] { new ClaudeUsage(quiet) }, Dispatcher.CurrentDispatcher, note))
             {
                 waiting.Start();
                 Until(() => waiting.Current != null, "没有请求时也数出今天已有的");
@@ -229,6 +235,49 @@ namespace SessionBoard
                 Until(() => waiting.Current[0].Total == 21, "又有请求时马上接着数");
                 Check(waiting.Current[0].PerMinute > 0, "又有请求时速度也跟上");
             }
+        }
+
+        /// <summary>一个工具整个读不了时，别的照样数，它自己过一会儿再试。</summary>
+        static void OneSourceFails(string root)
+        {
+            UsageMeter.RetryAfter = TimeSpan.FromMinutes(1);
+            Write(root, "s.jsonl", Reply("a", noon, 5, 0, 0, 0));
+            Broken broken = new Broken { Gives = 300 };
+            List<string> notes = new List<string>();
+            UsageMeter meter = new UsageMeter(new UsageSource[] { broken, new ClaudeUsage(root) }, Dispatcher.CurrentDispatcher, notes.Add);
+            Func<DateTime, string> count = at => { Usage[] all = meter.Count(at); return all[(int)Tool.Codex].Total + " " + all[(int)Tool.Claude].Total; };
+            Equal(count(noon), "300 5", "都读得了");
+            broken.Error = new InvalidOperationException("库的结构变了");
+            Equal(count(noon.AddSeconds(5)), "300 5", "读不了的留着上次的数，别的照样数");
+            Equal(count(noon.AddSeconds(30)) + " " + broken.Reads, "300 5 2", "一分钟以内不再去试");
+            broken.Error = null;
+            broken.Gives = 4000;
+            Equal(count(noon.AddSeconds(66)) + " " + broken.Reads + broken.Rescanned, "4300 5 3True", "过一分钟再试，把今天的都重新看一遍");
+            broken.Error = new IOException("又读不了");
+            Equal(count(noon.AddDays(1)), "0 0", "正好过零点时读不了，昨天的也不会算进今天");
+            Check(notes.Count == 2 && notes[0].Contains("库的结构变了") && notes[0].Contains("Codex"), "记下是哪个工具、为什么");
+        }
+
+        /// <summary>给多少算多少、想让它出错就出错的来源。</summary>
+        sealed class Broken : UsageSource
+        {
+            public Exception Error;
+            public long Gives;
+            public int Reads;
+            public bool Rescanned;
+
+            public Broken() : base(Tool.Codex) { }
+
+            public override void Rescan() { Rescanned = true; }
+
+            public override void Read(DateTime day, Action<UsageRecord> take, Action<string> note)
+            {
+                Reads++;
+                if (Error != null) throw Error;
+                take(new UsageRecord { Id = "r" + Gives, At = day.AddHours(1), Used = new Usage { Input = Gives } });
+            }
+
+            public override void ReadDays(DateTime from, DateTime to, Action<UsageRecord> take, Action<string> note) { }
         }
 
         /// <summary>Codex 的用量有新旧两种写法；会话分叉时，旧的行都抄进新文件的开头。</summary>
@@ -272,7 +321,7 @@ namespace SessionBoard
             string unused = Path.Combine(home, "unused");
             Rollout(unused, "sessions", before, "a", CodexCount(before, 1, 1, 0, 0));
             codex = new CodexUsage(unused);
-            codex.Read(today, record => { });
+            codex.Read(today, record => { }, text => { throw new Exception(text); });
             Equal(codex.Quota.Lines.Count, 0, "记录里没有额度时是空的");
         }
 
@@ -306,14 +355,38 @@ namespace SessionBoard
             UsageDays half = UsageDays.Load(saved);
             half.Add(first.AddDays(3), Tool.Claude, 777);
             half.Save(saved);
-            string late = Write(logs, "late.jsonl", Reply("e", first.AddDays(3).AddHours(1), 0, 0, 6, 0));
+            Write(logs, "late.jsonl", Reply("e", first.AddDays(3).AddHours(1), 0, 0, 6, 0));
+            string denied = Write(logs, "denied.jsonl", Reply("g", first.AddDays(3), 0, 0, 1000, 0));
+            FileSystemAccessRule deny = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User, FileSystemRights.ReadData, AccessControlType.Deny);
+            FileSecurity access = File.GetAccessControl(denied);
+            access.AddAccessRule(deny);
+            File.SetAccessControl(denied, access);
             using (new FileStream(Write(logs, "busy.jsonl", Reply("f", first.AddDays(3), 0, 0, 1000, 0)), FileMode.Open, FileAccess.Read, FileShare.None)) fill(4);
             Equal(on(3), 6, "没数完的那几天重新数");
-            Check(notes.Count == 1 && notes[0].Contains("busy.jsonl"), "有一个文件打不开时跳过它，记进日志");
+            Check(notes.Count == 2 && notes.Any(n => n.Contains("busy.jsonl")) && notes.Any(n => n.Contains("denied.jsonl")), "正被占着的、没有权限读的跳过去，记进日志");
+            Equal(new Claude(logs).Count(first.AddDays(3).AddHours(12), notes.Add).Total, 6 + 1000, "数今天的时候也一样");
+            access.RemoveAccessRule(deny);
+            File.SetAccessControl(denied, access);
+            Equal(UsageDays.Load(saved).Missing(Tool.Claude, first), first.AddDays(4), "照样算数完了");
+
+            // 存的文件被别的程序占着一会儿：中途存不成不要紧，最后存成了就行。
+            DayCounter.SaveMs = 0;
+            FileStream held = new FileStream(saved, FileMode.Open, FileAccess.Read, FileShare.Read);
+            System.Threading.Tasks.Task.Delay(700).ContinueWith(done => held.Dispose());
+            Write(logs, "more.jsonl", Reply("h", first.AddDays(4), 0, 0, 1, 0) + Reply("i", first.AddDays(4), 0, 0, 2, 0) + Reply("j", first.AddDays(4), 0, 0, 4, 0));
+            fill(5);
+            DayCounter.SaveMs = 2000;
+            Equal(on(4), 7, "中途存盘失败不作废");
 
             File.WriteAllText(saved, "{写坏了");
             fill(4);
             Equal(on(1) + on(2), 400 + 50000, "存的文件坏了就从现有的记录重新数");
+            foreach (string bad in new[] { "", "[]", "\0\0\0", "{}", "{\"version\":2,\"claude\":[]}" })
+            {
+                File.WriteAllText(saved, bad);
+                Equal(UsageDays.Load(saved).Missing(Tool.Claude, first), first, "读不懂的内容当作没有");
+            }
+            fill(4);
 
             // 旧的 Codex 会话压缩成了 .zst：两次请求，2026-01-10，一共 456。
             string home = Path.Combine(root, "home"), packed = Path.Combine(home, @".codex\sessions\2026\01\10");
@@ -332,10 +405,12 @@ namespace SessionBoard
         {
             Directory.CreateDirectory(root);
             int started = 0;
+            string command = "/c exit";
+            Process last = null;
             Func<Process> count = () =>
             {
                 started++;
-                return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit") { UseShellExecute = false, CreateNoWindow = true });
+                return last = Process.Start(new ProcessStartInfo("cmd.exe", command) { UseShellExecute = false, CreateNoWindow = true });
             };
             using (UsageHistory history = new UsageHistory(root, new[] { Tool.Claude, Tool.Codex }, count))
             {
@@ -356,6 +431,8 @@ namespace SessionBoard
                 Check(!history.Look(), "没变就不重读");
                 Pump(300);
                 history.Fill(noon.AddHours(3));
+                Equal(started, 2, "又没数完，要隔两小时");
+                history.Fill(noon.AddHours(3).AddMinutes(2));
                 Equal(started, 3, "还有一个工具没数完，接着数");
                 days.Finish(today.AddDays(-1), Tool.Codex);
                 days.Save(UsageDays.In(root));
@@ -363,9 +440,22 @@ namespace SessionBoard
                 Pump(300);
                 history.Fill(noon.AddHours(6));
                 Equal(started, 3, "都数完了就不再开");
+                days.Finish(today.AddDays(30), Tool.Claude);
+                days.Finish(today.AddDays(30), Tool.Codex);
+                days.Save(UsageDays.In(root));
+                history.Look();
+                history.Fill(noon.AddDays(1));
+                Equal(started, 3, "系统时间错过一阵，数到了以后的日子，也不会不停地开");
+                days.Finish(today.AddDays(-1), Tool.Claude);
+                days.Save(UsageDays.In(root));
+                history.Look();
+                command = "/c ping -n 60 127.0.0.1 > nul";
                 history.Fill(noon.AddDays(1));
                 Equal(started, 4, "过了零点又多了一天");
+                history.Fill(noon.AddDays(3));
+                Equal(started, 4, "还在数就不再开一个");
             }
+            Check(last.WaitForExit(5000), "窗口关了，数的进程也跟着结束");
         }
 
         static UsageMeter Codex(string home)
@@ -405,15 +495,17 @@ namespace SessionBoard
         {
             readonly UsageSource source;
             readonly UsageMeter meter;
+            Action<string> failed = text => { throw new Exception(text); };
 
             public Claude(string root)
             {
                 source = new ClaudeUsage(root);
-                meter = new UsageMeter(new[] { source }, Dispatcher.CurrentDispatcher, text => { throw new Exception(text); });
+                meter = new UsageMeter(new[] { source }, Dispatcher.CurrentDispatcher, text => failed(text));
             }
 
-            public Usage Count(DateTime now)
+            public Usage Count(DateTime now, Action<string> note = null)
             {
+                if (note != null) failed = note;
                 return meter.Count(now)[(int)Tool.Claude];
             }
 

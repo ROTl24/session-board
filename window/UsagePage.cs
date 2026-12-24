@@ -35,6 +35,7 @@ namespace SessionBoard
         readonly DayChart chart;
         readonly Grid day = new Grid();
         string shownQuotas = "";
+        string shownDay = "";
 
         public UsagePage(IBoardHost host, Palette palette)
         {
@@ -103,6 +104,9 @@ namespace SessionBoard
         {
             DateTime at = chart.Day;
             long[] each = host.UsageOn(at);
+            string next = at.Ticks + ":" + string.Join(",", each);
+            if (next == shownDay) return;
+            shownDay = next;
             day.Children.Clear();
             Grid g = Table(NameWidth, BarWidth);
             g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(26) });

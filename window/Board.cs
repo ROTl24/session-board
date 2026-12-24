@@ -176,6 +176,15 @@ namespace SessionBoard
             return Parse(text) as IDictionary<string, object>;
         }
 
+        /// <summary>读一个存着 JSON 对象的文件。没有、读不了，或者内容坏了（写完还没落盘就断了电），都是 null。</summary>
+        public static IDictionary<string, object> ReadObject(string path)
+        {
+            string text = ReadShared(path);
+            if (text == null) return null;
+            try { return ParseObject(text); }
+            catch (FormatException) { return null; }
+        }
+
         static void Space(string s, ref int i)
         {
             while (i < s.Length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) i++;
@@ -291,8 +300,12 @@ namespace SessionBoard
                     case 'r': sb.Append('\r'); break;
                     case 't': sb.Append('\t'); break;
                     case 'u':
-                        if (i + 4 > s.Length) throw new FormatException("JSON 字符串里的 \\u 不完整");
-                        sb.Append((char)Convert.ToInt32(s.Substring(i, 4), 16));
+                        ushort code;
+                        if (i + 4 > s.Length || !ushort.TryParse(s.Substring(i, 4), System.Globalization.NumberStyles.AllowHexSpecifier, System.Globalization.CultureInfo.InvariantCulture, out code))
+                        {
+                            throw new FormatException("JSON 字符串里的 \\u 不完整");
+                        }
+                        sb.Append((char)code);
                         i += 4;
                         break;
                     default: throw new FormatException("JSON 字符串里有读不懂的转义");
@@ -473,14 +486,14 @@ namespace SessionBoard
     {
         // 窗口开着时，总有一个会话每 15 秒左右读一次会话列表并写快照；超过一分钟没写，说明没有开着的 Claude 会话在更新它。
         const long StaleAfterMs = 60000;
-        // 窗口开着时，各会话至少每 10 秒重写一次自己的 peers 文件；30 秒没写就当它不在了。
+        // 窗口开着时，各会话没有变化也隔 15～20 秒重写一次自己的 peers 文件；30 秒没写就当它不在了。
         const long PeerAliveMs = 30000;
         // 窗口开着时每隔这么久改一次 window.alive；插件据此判断要不要常读会话列表、写 peers 文件。
         static readonly TimeSpan AliveEvery = TimeSpan.FromSeconds(10);
         // 插件 10 秒内没取走的停止请求会作废，按钮也就不再显示“正在停止”。
         const long StopPendingMs = 10000;
 
-        /// <summary>一个 peers 文件上次读到的内容；Peer 为 null 表示文件内容读不懂，文件不变就不再读。</summary>
+        /// <summary>一个 peers 文件上次读到的内容；Peer 为 null 表示从没读懂过，文件不变就不再读。</summary>
         sealed class PeerFile
         {
             public string Stamp;
@@ -579,13 +592,20 @@ namespace SessionBoard
             }
         }
 
-        /// <summary>告诉插件窗口还开着：改写 window.alive，插件只看它的修改时间。</summary>
+        /// <summary>
+        /// 告诉插件窗口还开着：插件只看 window.alive 的修改时间，所以文件在时只改时间。重写内容要等磁盘和杀毒软件，慢的时候要一百毫秒。
+        /// </summary>
         void TouchAlive()
         {
             try
             {
+                if (File.Exists(alivePath))
+                {
+                    File.SetLastWriteTimeUtc(alivePath, DateTime.UtcNow);
+                    return;
+                }
                 Directory.CreateDirectory(Dir);
-                File.WriteAllText(alivePath, Clock.Now().ToString(System.Globalization.CultureInfo.InvariantCulture));
+                File.WriteAllText(alivePath, "");
             }
             catch (Exception)
             {
@@ -827,8 +847,14 @@ namespace SessionBoard
                 PeerFile known;
                 if (peerFiles.TryGetValue(f.FullName, out known) && known.Stamp == stamp) continue;
                 PeerFile next = ReadPeer(f.FullName, stamp);
-                // 正被替换、暂时打不开：保留上次读到的，下次再读。
+                // 暂时打不开：保留上次读到的，下次再读。
                 if (next == null) continue;
+                // 插件是直接覆盖写的，可能正好读到空的或写了一半的：先用上次读到的，它写完后文件又变了，会再读。
+                if (next.Peer == null && known != null)
+                {
+                    next.Id = known.Id;
+                    next.Peer = known.Peer;
+                }
                 peerFiles[f.FullName] = next;
                 changed = true;
             }
@@ -871,7 +897,7 @@ namespace SessionBoard
 
         /// <summary>
         /// 把各会话的实时动态合进行里。插件说这一轮在跑、快照却还记着已完成或已停下时，
-        /// 以插件为准（快照最多晚 10 秒）。
+        /// 以插件为准（快照平时最多晚 15 秒）。
         /// </summary>
         void ApplyPeers(long now)
         {
@@ -906,7 +932,7 @@ namespace SessionBoard
 
         /// <summary>
         /// 界面要显示的内容的摘要。数据没过期时，写入、检查的时间和报错都不显示，
-        /// 所以不算进来：各会话每 10 秒更新自己的快照，只要内容没变就不用重画。
+        /// 所以不算进来：读列表的会话隔几秒就重写一次自己的快照，只要内容没变就不用重画。
         /// </summary>
         string Summary(long now)
         {
@@ -950,17 +976,7 @@ namespace SessionBoard
 
         Snapshot ReadBoard(string path)
         {
-            string text = Json.ReadShared(path);
-            if (text == null) return null;
-            IDictionary<string, object> root;
-            try
-            {
-                root = Json.ParseObject(text);
-            }
-            catch (Exception)
-            {
-                return null;
-            }
+            IDictionary<string, object> root = Json.ReadObject(path);
             if (root == null) return null;
 
             Snapshot snap = new Snapshot();
@@ -1196,9 +1212,14 @@ namespace SessionBoard
         /// </summary>
         public bool Shows(Tool tool, long usedAt, long now)
         {
+            return !Hides(tool) && (Chosen.ContainsKey(tool) || now - usedAt < UnusedMs);
+        }
+
+        /// <summary>怎么用都不显示：去掉了勾的，和没有勾上的 T3 Code。</summary>
+        public bool Hides(Tool tool)
+        {
             bool chosen;
-            if (Chosen.TryGetValue(tool, out chosen)) return chosen;
-            return tool != Tool.T3 && now - usedAt < UnusedMs;
+            return Chosen.TryGetValue(tool, out chosen) ? !chosen : tool == Tool.T3;
         }
 
         /// <summary>它用掉的 token 算不算进合计和每日用量图。以前用过、现在不用的也算。</summary>

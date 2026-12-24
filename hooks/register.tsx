@@ -36,17 +36,21 @@ const MAX_LIST_LIMIT = 100
 /** 引擎把太长的结果换成一句说明时，按减半重读，最少读这么多个。 */
 const MIN_LIST_LIMIT = 12
 /**
- * 每个会话隔这么久看一次本地文件，决定要不要读会话列表。只读文件，不调会话工具；
+ * 每个会话最多隔这么久看一次本地文件，决定要不要读会话列表，并给自己的 peers 文件续上。只读文件，不调会话工具；
  * 会话工具的每次调用都会在会话记录里留一条数据流记录。
  */
-const TICK_MS = 5_000
+const TICK_MS = 15_000
+/** 本会话的看板面板摆着时隔这么久看一次，别的会话读到的新列表很快就换上。 */
+const PANE_TICK_MS = 5_000
 const FIRST_TICK_MS = 1_500
 /**
- * 有人在看（本会话的看板面板摆着，或独立窗口开着）时，会话列表最多这么旧。有会话在运行时用 BUSY_FRESH_MS：
- * 跑着本插件的会话状态一变会自己马上刷新，其余会话（插件没加载的、别处的）完成或要你处理，只能靠这个间隔发现。
+ * 有人在看（本会话的看板面板摆着，或独立窗口开着）时，会话列表最多这么旧。
+ * 跑着本插件的会话状态一变会自己马上刷新；有变化只能从列表里看出来时用 BUSY_FRESH_MS，见 freshnessOf。
  */
 const BUSY_FRESH_MS = 5_000
 const FRESH_MS = 15_000
+/** 会话做完以后这么久以内，算刚做完。 */
+const JUST_DONE_MS = 120_000
 /** 没人在看、只为关注提醒读时，最多这么旧；没有关注的会话时不读。 */
 const IDLE_FRESH_MS = 120_000
 /** 最新的列表是别的会话读的：再多等这么久还没更新，才由本会话接手（那个会话可能已经关了）。 */
@@ -59,8 +63,10 @@ const QUOTA_NAME = 'quota'
 /** 独立窗口开着时每 10 秒改一次这个文件的修改时间。 */
 const WINDOW_ALIVE = 'window.alive'
 const WINDOW_ALIVE_MS = 30_000
-/** 窗口开着时，每个会话至少隔这么久重写一次自己的 peers 文件（窗口 30 秒没见更新就当会话不在了）。 */
-const PEER_HEARTBEAT_MS = 10_000
+/** peers 文件这么久没重写，窗口就当那个会话不在了。 */
+const PEER_ALIVE_MS = 30_000
+/** 窗口开着时，自己的 peers 文件等到下一次看就会超过这么久没写的，现在就重写一次。 */
+const PEER_HEARTBEAT_MS = 20_000
 /** 本会话状态变了以后等这么久再刷新，让应用先更新侧边栏标记。 */
 const STATE_SETTLE_MS = 1_500
 /** 不在桌面应用、从未成功读到会话列表时，连续失败这么多次就不再读（例如在终端会话里）。 */
@@ -69,17 +75,23 @@ const RECENT_MS = 24 * 60 * 60 * 1000
 const MAX_PER_GROUP = 40
 /** stars/<ID>.json 是单 ID 覆盖状态；旧 stars.json 保留为兼容基线。 */
 const STARS_NAME = 'stars'
+/** 每个会话把自己读到的列表写到 snapshots/<写者>.json（WriterSnapshot）。 */
 const SNAPSHOTS_DIR = 'snapshots'
-/** 读会话列表的会话每次都重写自己的快照；这么久没动的来自早已关掉、或一直在用别人列表的会话，可以删。 */
-const SNAPSHOT_KEEP_MS = 24 * 60 * 60 * 1000
 /** 每个会话把自己的实时动态写到 peers/<会话 id>.json（PeerSnapshot）。 */
 const PEERS_DIR = 'peers'
+/**
+ * 这么久没动过的文件可以删。快照只有最新的一份有用，留着旧的，每个会话每次列目录都要多花时间；
+ * peers 文件一天没动，写它的会话早已关掉。
+ */
+const KEEP_MS = { [SNAPSHOTS_DIR]: 10 * 60_000, [PEERS_DIR]: 24 * 60 * 60_000 }
+/** 写自己的快照时，隔这么久清一次上面这些文件。 */
+const PRUNE_MS = 10 * 60_000
 /** 请求按会话与轮次分文件，旧轮次消费者只能删除自己的请求。 */
 const REQUESTS_DIR = 'requests-v2'
 /** 动态变了以后最多等这么久写一次 peers 文件，连续调用工具时合并成一次。 */
 const PUBLISH_MS = 400
-/** 本会话有一轮在跑时，隔这么久看一次有没有停止请求。 */
-const STOP_POLL_MS = 700
+/** 窗口开着、本会话有一轮在跑时，隔这么久看一次有没有停止请求。 */
+const STOP_POLL_MS = 1_000
 /** 停止请求放了这么久还没被取走就作废，免得停掉请求之后才开始的一轮。 */
 const STOP_FRESH_MS = 10_000
 const ACTIVITY_MAX = 80
@@ -305,6 +317,42 @@ function idsOf(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
 }
 
+/** 一个目录里各个 .json 上次读到的内容；修改时间和大小没变就不重读。 */
+type FolderCache<T> = Map<string, { stamp: string; value: T }>
+
+/** 读一个目录里所有的 .json，返回文件名和内容。目录还没有时是空的。 */
+async function readFolder<T>(
+  $: EngineInterface,
+  folder: string,
+  cache: FolderCache<T>,
+  parse: (file: string, name: string, last: T | undefined) => Promise<T>,
+): Promise<Array<[string, T]>> {
+  const entries = await $.fs.list(folder).catch((error: unknown) => {
+    if (/\bENOENT\b/.test(messageOf(error))) return []
+    throw error
+  })
+  const found = new Map<string, T>()
+  for (const { kind, name, mtimeMs, size } of entries) {
+    if (kind !== 'file' || !name.endsWith('.json')) continue
+    const stamp = `${mtimeMs}:${size}`
+    let known = cache.get(name)
+    if (known?.stamp !== stamp) {
+      known = { stamp, value: await parse(`${folder}/${name}`, name, known?.value) }
+      cache.set(name, known)
+    }
+    found.set(name, known.value)
+  }
+  for (const name of [...cache.keys()]) {
+    if (!found.has(name)) cache.delete(name)
+  }
+  return [...found]
+}
+
+type Star = { id: string; starred: boolean }
+const starCache: FolderCache<Star> = new Map()
+/** 旧 stars.json 里的关注。现在没有谁再写这个文件，每次加载只读一次。 */
+let legacyStars: string[] | undefined
+
 /**
  * 旧 stars.json 提供基线，stars/<ID>.json 的 desired 状态始终优先。
  * 任一文件暂时读不了时保留本会话上次成功结果，不写回聚合数组。
@@ -313,20 +361,16 @@ async function loadStars($: EngineInterface): Promise<string[]> {
   try {
     const { dir } = await pluginData($)
     const file = `${dir}/${STARS_NAME}.json`
-    const current = new Set((await $.fs.exists(file)) ? idsOf(JSON.parse(await $.fs.read(file))) : [])
-    const entries = await $.fs.list(`${dir}/${STARS_NAME}`).catch((error: unknown) => {
-      // 还没点过关注时没有这个目录。
-      if (/\bENOENT\b/.test(messageOf(error))) return []
-      throw error
-    })
-    for (const entry of entries) {
-      if (entry.kind !== 'file' || !entry.name.endsWith('.json')) continue
-      const value: unknown = JSON.parse(await $.fs.read(`${dir}/${STARS_NAME}/${entry.name}`))
-      if (value === null || typeof value !== 'object') throw new Error('关注文件格式不对')
-      const { version, id, starred } = value as Record<string, unknown>
-      if (version !== 1 || typeof id !== 'string' || typeof starred !== 'boolean' || entry.name !== `${identityKey(id)}.json`) {
+    legacyStars ??= (await $.fs.exists(file)) ? idsOf(JSON.parse(await $.fs.read(file))) : []
+    const current = new Set(legacyStars)
+    const each = await readFolder($, `${dir}/${STARS_NAME}`, starCache, async (path, name) => {
+      const { version, id, starred } = (JSON.parse(await $.fs.read(path)) ?? {}) as Record<string, unknown>
+      if (version !== 1 || typeof id !== 'string' || typeof starred !== 'boolean' || name !== `${identityKey(id)}.json`) {
         throw new Error('关注文件格式不对')
       }
+      return { id, starred }
+    })
+    for (const [, { id, starred }] of each) {
       if (starred) current.add(id)
       else current.delete(id)
     }
@@ -429,8 +473,9 @@ async function replaceFile($: EngineInterface, from: string, to: string): Promis
 }
 
 /**
- * 写数据目录里的 <name>.json：先写本会话的临时文件再改名，
- * 读的一方不会读到写了一半的文件，几个会话同时写也不会互相截断。
+ * 写几个会话都会写的 <name>.json：先写本会话的临时文件再改名，几个会话同时写也不会互相截断。
+ * 改名要花写入七八倍的处理器时间，所以只有本会话写、又写得勤的快照和 peers 文件直接覆盖写，
+ * 读的一方碰上写了一半的，就先用上次读到的。
  */
 let writeSequence = 0
 
@@ -444,12 +489,12 @@ async function writeJson($: EngineInterface, name: string, value: unknown): Prom
 let hasWarnedSnapshot = false
 let ownSnapshot: WriterSnapshot = { version: 2, requestedAt: 0, writtenAt: 0, checkedAt: 0, error: null, rows: [] }
 let loadedOwnSnapshot = false
-let hasPrunedSnapshots = false
+let prunedAt = 0
 
 /**
- * 每个会话只替换自己的 snapshots/<writer>.json，不碰其他写者的结果。
- * 本次加载第一次写成后，顺手删掉早已关掉的会话留下的快照和没写完的临时文件：
- * 这时自己刚写好一份成功列表，窗口不会因此没有数据可用。新文件只随新会话出现，所以每次加载清一次就够。
+ * 每个会话只写自己的 snapshots/<writer>.json，不碰其他写者的结果；refresh 排着队，不会同时写两次。
+ * 写成后每隔 PRUNE_MS 顺手删掉用不上的旧快照、peers 文件和旧版没写完的临时文件：
+ * 这时自己刚写好一份成功列表，窗口不会因此没有数据可用。
  */
 async function writeSnapshot(
   $: EngineInterface,
@@ -470,13 +515,15 @@ async function writeSnapshot(
       listLimit,
     }
     loadedOwnSnapshot = true
-    await writeJson($, `${SNAPSHOTS_DIR}/${writer}`, ownSnapshot)
-    if (hasPrunedSnapshots) return
-    hasPrunedSnapshots = true
-    for (const entry of await $.fs.list(`${dir}/${SNAPSHOTS_DIR}`).catch(() => [])) {
-      if (entry.kind !== 'file' || writtenAt - entry.mtimeMs <= SNAPSHOT_KEEP_MS) continue
-      // 几个会话可能同时在清，别人已经删掉的不用管。
-      await $.fs.remove(`${dir}/${SNAPSHOTS_DIR}/${entry.name}`).catch(() => undefined)
+    await $.fs.write(`${dir}/${SNAPSHOTS_DIR}/${writer}.json`, JSON.stringify(ownSnapshot))
+    if (writtenAt - prunedAt < PRUNE_MS) return
+    prunedAt = writtenAt
+    for (const [folder, keep] of Object.entries(KEEP_MS)) {
+      for (const entry of await $.fs.list(`${dir}/${folder}`).catch(() => [])) {
+        if (entry.kind !== 'file' || writtenAt - entry.mtimeMs <= keep) continue
+        // 几个会话可能同时在清，别人已经删掉的不用管。
+        await $.fs.remove(`${dir}/${folder}/${entry.name}`).catch(() => undefined)
+      }
     }
   } catch (error) {
     if (!hasWarnedSnapshot) {
@@ -503,7 +550,7 @@ async function noteFailure($: EngineInterface, error: string): Promise<void> {
       loadedOwnSnapshot = true
     }
     ownSnapshot = { ...ownSnapshot, checkedAt: await $.clock.now(), error }
-    await writeJson($, `${SNAPSHOTS_DIR}/${writer}`, ownSnapshot)
+    await $.fs.write(`${dir}/${SNAPSHOTS_DIR}/${writer}.json`, JSON.stringify(ownSnapshot))
   } catch {
     // 下一轮再试。
   }
@@ -537,6 +584,8 @@ let listCeiling = MAX_LIST_LIMIT
 let hasMeasuredLimit = false
 
 async function listSessions($: EngineInterface): Promise<BoardRow[]> {
+  const shared = hasMeasuredLimit ? undefined : (await latestSnapshot($))?.snapshot.listLimit
+  if (shared !== undefined) listLimit = Math.min(listCeiling, Math.max(MIN_LIST_LIMIT, shared))
   for (;;) {
     const text = await callTool($, 'list_sessions', { limit: listLimit })
     if (!isJsonText(text) && listLimit > MIN_LIST_LIMIT) {
@@ -579,16 +628,18 @@ async function readSelf($: EngineInterface, now: number): Promise<BoardRow | und
   return selfRow
 }
 
+/** 照上次看到的 window.alive，独立窗口到这个时刻为止都算开着，不用再看文件。 */
+let windowOpenUntil = 0
+
 /** 独立窗口开着时每 10 秒改一次 window.alive；最近改过就算开着。 */
-async function isWindowOpen($: EngineInterface): Promise<boolean> {
-  try {
-    const { dir } = await pluginData($)
-    const { mtimeMs } = await $.fs.stat(`${dir}/${WINDOW_ALIVE}`)
-    return (await $.clock.now()) - mtimeMs < WINDOW_ALIVE_MS
-  } catch {
-    return false
-  }
+async function isWindowOpen($: EngineInterface, now: number): Promise<boolean> {
+  if (now < windowOpenUntil) return true
+  const { dir } = await pluginData($)
+  const alive = await $.fs.stat(`${dir}/${WINDOW_ALIVE}`).catch(() => undefined)
+  windowOpenUntil = alive === undefined ? 0 : alive.mtimeMs + WINDOW_ALIVE_MS
+  return now < windowOpenUntil
 }
+
 /** 本会话主循环的动态。模块变量：插件重新加载时从头开始，下一轮开始时又会填上。 */
 const live: { turnId: string | null; activity: string; answer: string } = {
   turnId: null,
@@ -698,11 +749,26 @@ export function describeTool(e: { readonly tool: string }, done: boolean): strin
 
 /** 上次写成 peers 文件的时间，给心跳用。 */
 let peerWrittenAt = 0
+let publishQueue: Promise<void> = Promise.resolve()
 
-/** peers 文件只有独立窗口读：窗口没开就不写。 */
-async function publishLive($: EngineInterface): Promise<void> {
-  if (selfId === undefined || !(await isWindowOpen($))) return
+/** 写一次 peers 文件。排着队写：同一个文件同时写两次，内容会混在一起。 */
+function publishLive($: EngineInterface): Promise<void> {
+  const next = publishQueue.then(() => publishLiveOnce($))
+  publishQueue = next.catch(() => undefined)
+  return next
+}
+
+/**
+ * peers 文件只有独立窗口读：窗口没开就不写。
+ * 窗口从这个文件里看到有一轮在跑，才能让它停下，所以写过以后才开始看有没有停止请求，窗口关了就不看。
+ */
+async function publishLiveOnce($: EngineInterface): Promise<void> {
+  if (selfId === undefined) return
   const at = await $.clock.now()
+  if (!(await isWindowOpen($, at))) {
+    ignoreStops()
+    return
+  }
   const peer: PeerSnapshot = {
     version: 2,
     id: selfId,
@@ -713,11 +779,18 @@ async function publishLive($: EngineInterface): Promise<void> {
     answer: live.answer,
   }
   try {
-    await writeJson($, `${PEERS_DIR}/${fileKey(selfId)}`, peer)
+    const { dir } = await pluginData($)
+    await $.fs.write(`${dir}/${PEERS_DIR}/${fileKey(selfId)}.json`, JSON.stringify(peer))
     peerWrittenAt = at
   } catch {
-    // 写不成就等下一次变化或下一次心跳。
+    // 写不成就等下一次变化，或者下一次看的时候。
   }
+  if (live.turnId !== null) stopPoller ??= $.clock.every(STOP_POLL_MS, () => void takeStopRequest($))
+}
+
+function ignoreStops(): void {
+  stopPoller?.cancel()
+  stopPoller = undefined
 }
 
 function publishSoon($: EngineInterface): void {
@@ -855,7 +928,7 @@ let quotaAskedAt = 0
  * 换成另一个会话读时，看文件的修改时间，不会提前重读。没拿到就留着上次的。
  */
 async function refreshQuota($: EngineInterface, now: number): Promise<void> {
-  if (now - quotaAskedAt < QUOTA_FRESH_MS || !(await isWindowOpen($))) return
+  if (now - quotaAskedAt < QUOTA_FRESH_MS || !(await isWindowOpen($, now))) return
   const { dir } = await pluginData($)
   const saved = await $.fs.stat(`${dir}/${QUOTA_NAME}.json`).catch(() => undefined)
   if (saved !== undefined && now - saved.mtimeMs < QUOTA_FRESH_MS) return
@@ -868,53 +941,41 @@ async function refreshQuota($: EngineInterface, now: number): Promise<void> {
 
 type LatestSnapshot = { name: string; snapshot: WriterSnapshot }
 
-/** snapshots/ 里各文件上次读到的内容，按修改时间和大小判断要不要重读；null 表示读不懂。 */
-const snapshotCache = new Map<string, { stamp: string; snapshot: WriterSnapshot | null }>()
+/** null 表示读不懂。 */
+const snapshotCache: FolderCache<WriterSnapshot | null> = new Map()
 
 /**
  * 所有会话写的快照里最新的一份成功列表：按 requestedAt 取最大的，同值取文件名小的，和独立窗口的选法一样。
  * 只重读变了的文件，通常一次只有刚读过列表的那个会话的文件变了。
  */
 async function latestSnapshot($: EngineInterface): Promise<LatestSnapshot | undefined> {
-  const { dir } = await pluginData($)
-  const entries = await $.fs.list(`${dir}/${SNAPSHOTS_DIR}`).catch(() => [])
-  const seen = new Set<string>()
+  const { dir, writer } = await pluginData($)
+  const all = await readFolder($, `${dir}/${SNAPSHOTS_DIR}`, snapshotCache, async (path, name, last = null) => {
+    // 自己写的就在内存里。
+    if (loadedOwnSnapshot && name === `${writer}.json`) return ownSnapshot
+    // 碰上写了一半的，先用上次读到的；它写完文件又变了，下次会重读。
+    return $.fs
+      .read(path)
+      .then(text => snapshotOf(JSON.parse(text)))
+      .catch(() => last)
+  }).catch(() => [])
   let latest: LatestSnapshot | undefined
-  for (const entry of entries) {
-    if (entry.kind !== 'file' || !entry.name.endsWith('.json')) continue
-    seen.add(entry.name)
-    const stamp = `${entry.mtimeMs}:${entry.size}`
-    let cached = snapshotCache.get(entry.name)
-    if (cached?.stamp !== stamp) {
-      const snapshot = await $.fs
-        .read(`${dir}/${SNAPSHOTS_DIR}/${entry.name}`)
-        .then(text => snapshotOf(JSON.parse(text)))
-        .catch(() => null)
-      cached = { stamp, snapshot }
-      snapshotCache.set(entry.name, cached)
-    }
-    const { snapshot } = cached
+  for (const [name, snapshot] of all) {
     if (snapshot === null) continue
     if (
       latest === undefined ||
       snapshot.requestedAt > latest.snapshot.requestedAt ||
-      (snapshot.requestedAt === latest.snapshot.requestedAt && entry.name < latest.name)
+      (snapshot.requestedAt === latest.snapshot.requestedAt && name < latest.name)
     ) {
-      latest = { name: entry.name, snapshot }
+      latest = { name, snapshot }
     }
-  }
-  for (const name of [...snapshotCache.keys()]) {
-    if (!seen.has(name)) snapshotCache.delete(name)
   }
   return latest
 }
 
 /** 别的会话读到了更新的列表：直接用它，本会话不用再调会话工具。 */
 async function adopt($: EngineInterface, latest: LatestSnapshot | undefined): Promise<void> {
-  if (latest === undefined) return
-  const shared = latest.snapshot.listLimit
-  if (!hasMeasuredLimit && shared !== undefined) listLimit = Math.min(listCeiling, Math.max(MIN_LIST_LIMIT, shared))
-  if (latest.snapshot.requestedAt <= appliedRequestedAt) return
+  if (latest === undefined || latest.snapshot.requestedAt <= appliedRequestedAt) return
   const rows = latest.snapshot.rows.map(({ starred: _, ...row }) => row)
   await applyRows($, rows, latest.snapshot.requestedAt, latest.snapshot.writtenAt)
 }
@@ -926,39 +987,21 @@ async function isPaneShown($: EngineInterface): Promise<boolean> {
 }
 
 /**
- * 看板的列表最多可以多旧：有人在看（独立窗口开着，或本会话的看板面板摆着）时，
- * 有会话在运行就是 BUSY_FRESH_MS，否则 FRESH_MS；只为关注提醒时 IDLE_FRESH_MS；都用不着时返回 undefined，不读。
+ * 有人在看时，这份列表最多可以多旧。平时是 FRESH_MS；有会话在运行，又有变化只能从列表里看出来时是 BUSY_FRESH_MS：
+ * 在运行的会话里有没跑着本插件的（插件没加载的、别处的），它完成或要你处理时自己不会刷新；
+ * 或者有刚做完的，你多半马上去看，看过以后它就变成已停下，也没有谁会来通知。做完很久没看的不算，不然会一直这样读下去。
+ * 别的会话跑没跑着本插件，看它的 peers 文件是不是刚写过；独立窗口没开时都不写，就都算没有。
  */
-async function freshness($: EngineInterface, latest: LatestSnapshot | undefined): Promise<number | undefined> {
-  if ((await isWindowOpen($)) || (await isPaneShown($))) {
-    const isAnyRunning = latest === undefined || latest.snapshot.rows.some(row => groupOf(row) === 'running')
-    return isAnyRunning ? BUSY_FRESH_MS : FRESH_MS
-  }
-  // 读文件而不是 stars 原子：会话刚启动、还没用上任何列表时原子是空的，窗口里点的关注也只在文件里。
-  // 窗口里还能关注别的工具的会话，id 前面带工具名和冒号；会话列表里没有它们，不用为它们读。
-  return (await loadStars($)).some(id => !id.includes(':')) ? IDLE_FRESH_MS : undefined
-}
-
-/**
- * 本会话这次要不要自己读会话列表。最新的列表是别的会话读的，要比自己读的多等 TAKEOVER_MS，
- * 所以平时只有一个会话在读，其他会话都用它的快照。isKick 表示本会话状态刚变：有人用得上就马上读。
- * 每 TICK_MS 才看一次，差不到半格也算到时间，不然 15 秒会拖到下一格的 20 秒。
- */
-async function isPollDue(
-  $: EngineInterface,
-  latest: LatestSnapshot | undefined,
-  now: number,
-  isKick: boolean,
-): Promise<boolean> {
-  const fresh = await freshness($, latest)
-  if (fresh === undefined) return false
-  if (isKick) return true
-  const slack = TICK_MS / 2
-  if (now - polledAt < fresh - slack) return false
-  if (latest === undefined) return true
-  const { writer } = await pluginData($)
-  const wait = latest.name === `${writer}.json` ? fresh : fresh + TAKEOVER_MS
-  return now - latest.snapshot.requestedAt >= wait - slack
+async function freshnessOf($: EngineInterface, rows: BoardRow[], now: number): Promise<number> {
+  const running = rows.filter(row => groupOf(row) === 'running')
+  if (running.length === 0) return FRESH_MS
+  if (rows.some(row => groupOf(row) === 'done' && now - row.lastActivityAt < JUST_DONE_MS)) return BUSY_FRESH_MS
+  const others = running.filter(row => row.id !== selfId)
+  if (others.length === 0) return FRESH_MS
+  const { dir } = await pluginData($)
+  const peers = await $.fs.list(`${dir}/${PEERS_DIR}`).catch(() => [])
+  const alive = new Set(peers.filter(entry => now - entry.mtimeMs < PEER_ALIVE_MS).map(entry => entry.name))
+  return others.every(row => alive.has(`${fileKey(row.id)}.json`)) ? FRESH_MS : BUSY_FRESH_MS
 }
 
 /** rows 是要列出的会话，total 是这一组实际有多少个。 */
@@ -1207,6 +1250,9 @@ async function removeOldBuilds($: EngineInterface, dir: string, current: string)
   }
 }
 
+/** 本会话状态变了、或刚打开独立窗口时提前刷新一次；在 session.start 里接上。 */
+let kick: (() => void) | undefined
+
 async function openWindow($: EngineInterface): Promise<string> {
   // 平台说不上来时照样试，找不到 csc.exe 会说明原因。
   const platform = (await $.session.info().catch(() => undefined))?.platform
@@ -1215,14 +1261,13 @@ async function openWindow($: EngineInterface): Promise<string> {
   }
   try {
     await launchWindow($)
+    // 不等下一次看，窗口一出来就有新的列表。
+    kick?.()
     return WINDOW_OPENED
   } catch (error) {
     return `打开独立窗口失败：${messageOf(error)}。`
   }
 }
-
-/** 本会话状态变了时提前刷新一次；在 session.start 里接上。 */
-let kick: (() => void) | undefined
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -1243,10 +1288,13 @@ export const register: Register = on => {
     let isBusy = false
     let isKickPending = false
     let settle: Timer | undefined
+    let following: Timer | undefined
+    /** 自己读的列表最多可以多旧；每次读完算一次，到时间就直接读。 */
+    let ownFresh = BUSY_FRESH_MS
 
     /**
-     * 每 TICK_MS 看一次：先用别的会话读到的更新列表，再看本会话要不要自己读，
-     * 最后在窗口开着时给 peers 文件续上心跳。isKick 表示本会话状态刚变。
+     * 看一次本地文件，决定要不要读会话列表；窗口开着时给 peers 文件续上。看完再定下一次。
+     * isKick 表示本会话状态刚变，或者刚打开窗口：有人用得上列表就马上读。
      */
     const tick = async (isKick: boolean): Promise<void> => {
       if (isBusy) {
@@ -1254,26 +1302,31 @@ export const register: Register = on => {
         return
       }
       isBusy = true
+      let wait = TICK_MS
       try {
         const now = await $.clock.now()
-        const latest = await latestSnapshot($)
-        await adopt($, latest)
         // 本会话的 id 用来写 peers 文件、不提示自己；每个会话启动后读一次。
         if (selfReadAt === 0 && canPoll && (await isOnDesktop($))) await readSelf($, now)
-        if (canPoll && (await isPollDue($, latest, now, isKick))) {
-          if (await refresh($)) {
-            hasSucceeded = true
-            failures = 0
-            await refreshQuota($, now)
-          } else if (!hasSucceeded && !(await isOnDesktop($)) && ++failures >= GIVE_UP_AFTER) {
-            canPoll = false
-          }
+        const isPane = await isPaneShown($)
+        if (isPane) wait = PANE_TICK_MS
+        const isWindow = await isWindowOpen($, now)
+        // 读文件而不是 stars 原子：会话刚启动、还没用上任何列表时原子是空的，窗口里点的关注也只在文件里。
+        // 窗口里还能关注别的工具的会话，id 前面带工具名和冒号；会话列表里没有它们，不用为它们读。
+        const hasStars = (await loadStars($)).some(id => !id.includes(':'))
+        if (isPane || isWindow || hasStars) {
+          const latest = await latestSnapshot($)
+          // 面板和关注提醒用别的会话读到的列表就行；只有独立窗口开着时它自己会读，本会话不用跟着更新。
+          if (isPane || hasStars) await adopt($, latest)
+          if (canPoll) wait = Math.min(wait, await poll(latest, now, isKick, isPane || isWindow))
         }
-        if (now - peerWrittenAt >= PEER_HEARTBEAT_MS) await publishLive($)
+        if (!isWindow) ignoreStops()
+        else if (now + wait - peerWrittenAt > PEER_HEARTBEAT_MS) await publishLive($)
       } catch (error) {
         $.ui.toast(`会话看板出错：${messageOf(error)}`)
       } finally {
         isBusy = false
+        following?.cancel()
+        following = $.clock.after(wait, () => void tick(false))
         if (isKickPending) {
           isKickPending = false
           void tick(true)
@@ -1281,18 +1334,52 @@ export const register: Register = on => {
       }
     }
 
+    /**
+     * 到时间了就由本会话读一次会话列表；返回最晚多久以后要再看。
+     * 最新的列表是别的会话读的，要比自己读的多等 TAKEOVER_MS，所以平时只有一个会话在读，其他会话都用它的快照。
+     * 该接手的时间不告诉调用的地方：大家都掐着同一个时刻看，会一起接手。
+     * isShown 表示独立窗口或面板开着；都没开时只为关注提醒读。
+     */
+    const poll = async (
+      latest: LatestSnapshot | undefined,
+      now: number,
+      isKick: boolean,
+      isShown: boolean,
+    ): Promise<number> => {
+      const { writer } = await pluginData($)
+      const isOwn = latest === undefined || latest.name === `${writer}.json`
+      const age = now - Math.max(polledAt, (latest?.snapshot.requestedAt ?? 0) + (isOwn ? 0 : TAKEOVER_MS))
+      if (!isKick) {
+        let fresh = IDLE_FRESH_MS
+        if (isShown && isOwn) fresh = ownFresh
+        // 按最勤的算都没到时间，就不用去看哪些会话跑着本插件。
+        else if (isShown) fresh = age < BUSY_FRESH_MS ? BUSY_FRESH_MS : await freshnessOf($, latest?.snapshot.rows ?? [], now)
+        if (age < fresh) return isOwn ? fresh - age : TICK_MS
+      }
+      if (await refresh($)) {
+        hasSucceeded = true
+        failures = 0
+        // 断网时要等十来秒才有结果，不能让别的都等着它；没读成就等下次，窗口上留着上次的。
+        void refreshQuota($, now).catch(() => undefined)
+      } else if (!hasSucceeded && !(await isOnDesktop($)) && ++failures >= GIVE_UP_AFTER) {
+        canPoll = false
+      }
+      if (!isShown) return IDLE_FRESH_MS
+      ownFresh = await freshnessOf($, ownSnapshot.rows, now)
+      return ownFresh
+    }
+
     kick = () => {
       settle?.cancel()
       settle = $.clock.after(STATE_SETTLE_MS, () => void tick(true))
     }
-    $.clock.after(FIRST_TICK_MS, () => void tick(false))
-    $.clock.every(TICK_MS, () => void tick(false))
+    following = $.clock.after(FIRST_TICK_MS, () => void tick(false))
 
     return started
   })
 
   // 本会话开始干活、停下来等你或做完时：本会话那一行要重读，有人在看就马上读一次。
-  on('session.state', ($, e, next) => {
+  on('session.state', (_, e, next) => {
     isSelfStale = true
     kick?.()
     return next(e)
@@ -1308,8 +1395,6 @@ export const register: Register = on => {
       // 上一轮的回复到这里为止：这一轮要是没说话就结束了（出错、被停下），不能把旧的那句当成这一轮的结果。
       live.answer = ''
       publishSoon($)
-      stopPoller?.cancel()
-      stopPoller = $.clock.every(STOP_POLL_MS, () => void takeStopRequest($))
     }
     return started
   })
@@ -1347,8 +1432,7 @@ export const register: Register = on => {
       live.turnId = null
       live.activity = ''
       live.answer = oneLine(e.answer)
-      stopPoller?.cancel()
-      stopPoller = undefined
+      ignoreStops()
       publishSoon($)
     }
     return ended
@@ -1357,7 +1441,7 @@ export const register: Register = on => {
   // 会话结束时删掉自己的 peers 文件，窗口不再把它当成能停止的会话。
   on('session.end', async ($, e, next) => {
     publishTimer?.cancel()
-    stopPoller?.cancel()
+    ignoreStops()
     if (selfId !== undefined) {
       const id = selfId
       await pluginData($)

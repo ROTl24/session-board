@@ -240,21 +240,33 @@ namespace SessionBoard
 
     static class Log
     {
+        /// <summary>一次最多写这么多条。</summary>
+        const int Max = 500;
+        /// <summary>写过的。刷新界面、读文件时出的错，下一次刷新又会出，只写第一次，不然日志会一直变大。</summary>
+        static readonly HashSet<string> written = new HashSet<string>();
+
         public static void Write(string data, string text)
         {
-            try
+            lock (written)
             {
-                string dir = System.IO.Path.Combine(data, "window");
-                Directory.CreateDirectory(dir);
-                File.AppendAllText(System.IO.Path.Combine(dir, "window.log"), DateTime.Now.ToString("s") + " " + text + Environment.NewLine);
+                if (written.Count == Max || !written.Add(text)) return;
+                try
+                {
+                    string dir = System.IO.Path.Combine(data, "window");
+                    Directory.CreateDirectory(dir);
+                    File.AppendAllText(System.IO.Path.Combine(dir, "window.log"), DateTime.Now.ToString("s") + " " + text + Environment.NewLine);
+                }
+                catch (Exception) { }
             }
-            catch (Exception) { }
         }
     }
 
     /// <summary>界面上的数据都从这里来：会话、今天和每天的 token、剩余额度。去掉了的工具，这几样都不给。</summary>
     sealed class BoardData : IDisposable
     {
+        /// <summary>打开窗口时，最多等别的工具的会话这么久。</summary>
+        const int FirstReadMs = 500;
+
         public readonly Settings Settings;
         public readonly BoardStore Store;
         readonly ToolSessions sessions;
@@ -262,7 +274,7 @@ namespace SessionBoard
         readonly UsageHistory history;
         readonly Quotas quotas;
         readonly Dispatcher dispatcher;
-        DispatcherTimer timer;
+        readonly DispatcherTimer timer;
 
         /// <summary>token 或者额度变了。会话变了由 Store 通知。</summary>
         public event Action Changed;
@@ -273,12 +285,19 @@ namespace SessionBoard
             this.dispatcher = dispatcher;
             Store = new BoardStore(o.Data, dispatcher);
             sessions = new ToolSessions(o.Home, dispatcher, note);
-            sessions.Follow(Store.Stars);
+            Follow();
             List<UsageSource> sources = UsageSource.Find(o.Projects, o.Home);
             meter = new UsageMeter(sources, dispatcher, note);
             history = new UsageHistory(o.Data, sources.Select(source => source.Tool), () => Program.CountDays(o));
             Func<long> usedAt = () => Shows(Tool.Antigravity) ? sessions.States.Single(state => state.Tool == Tool.Antigravity).UsedAt : 0;
             quotas = new Quotas(o.Data, o.Home, sources.OfType<CodexUsage>().FirstOrDefault(), usedAt, dispatcher, note);
+            timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromSeconds(3) };
+            timer.Tick += delegate
+            {
+                if (quotas.Look() | history.Look()) Changed();
+                quotas.Ask();
+                history.Fill(DateTime.Now);
+            };
         }
 
         /// <summary>在调用的线程上把别的工具的会话读一遍。</summary>
@@ -296,13 +315,22 @@ namespace SessionBoard
             quotas.Look();
         }
 
-        /// <summary>开始跟着变。先要 ReadSessions，窗口一出来就有别的工具的会话。</summary>
-        public void Start()
+        /// <summary>
+        /// 开始跟着变。reading 是在别的线程上读的第一遍会话：平时几十毫秒就读完，窗口一出来就有别的工具的会话；
+        /// 哪个库正被占着，或者磁盘很慢，就让窗口先出来，读完再补上。
+        /// </summary>
+        public void Start(Task reading)
         {
+            reading.Wait(FirstReadMs);
             Combine();
             quotas.Look();
             sessions.Changed += Combine;
-            Store.Changed += delegate { sessions.Follow(Store.Stars); };
+            reading.ContinueWith(done => dispatcher.BeginInvoke(new Action(() =>
+            {
+                Combine();
+                sessions.Start();
+            })));
+            Store.Changed += delegate { Follow(); };
             meter.Changed += delegate
             {
                 // Codex 的额度是和用量一起读到的。
@@ -311,14 +339,8 @@ namespace SessionBoard
             };
             quotas.Changed += () => Changed();
             Store.Start();
-            sessions.Start();
             meter.Start();
-            timer = new DispatcherTimer(TimeSpan.FromSeconds(3), DispatcherPriority.Background, delegate
-            {
-                if (quotas.Look() | history.Look()) Changed();
-                quotas.Ask();
-                history.Fill(DateTime.Now);
-            }, dispatcher);
+            timer.Start();
         }
 
         public void Dispose()
@@ -328,6 +350,11 @@ namespace SessionBoard
             meter.Dispose();
             history.Dispose();
             timer.Stop();
+        }
+
+        void Follow()
+        {
+            sessions.Follow(Store.Stars, Tools.All.Where(Settings.Hides));
         }
 
         void Combine()
@@ -355,6 +382,7 @@ namespace SessionBoard
         {
             Settings.Chosen[tool] = shown;
             Settings.Save();
+            Follow();
             Combine();
         }
 
@@ -414,14 +442,13 @@ namespace SessionBoard
 
         public void Start()
         {
-            reading.Wait();
             data.Store.Changed += delegate { RefreshVisible(); };
             data.Changed += delegate
             {
-                if (full != null && full.IsVisible) full.ShowUsage();
-                if (island != null && island.IsVisible) island.ShowUsage();
+                if (Seen(full)) full.ShowUsage();
+                if (Seen(island)) island.ShowUsage();
             };
-            data.Start();
+            data.Start(reading);
             // 相对时间（“3 分钟前”）和“数据停在…”需要随时间更新。
             tick = new DispatcherTimer(TimeSpan.FromSeconds(15), DispatcherPriority.Background, delegate { RefreshVisible(); }, dispatcher);
             Theme.Changed += delegate
@@ -434,8 +461,14 @@ namespace SessionBoard
 
         void RefreshVisible()
         {
-            if (full != null && full.IsVisible) full.Refresh();
-            if (island != null && island.IsVisible) island.Refresh();
+            if (Seen(full)) full.Refresh();
+            if (Seen(island)) island.Refresh();
+        }
+
+        /// <summary>窗口看得见，数据变了要跟着画。藏着和最小化的不画，再露出来时换上最新的。</summary>
+        static bool Seen(Window window)
+        {
+            return window != null && window.IsVisible && window.WindowState != WindowState.Minimized;
         }
 
         /// <summary>另一个实例请求显示：把当前形态的窗口叫出来。</summary>
@@ -448,7 +481,11 @@ namespace SessionBoard
         public void ShowFull()
         {
             if (island != null && island.IsVisible) island.Hide();
-            if (full == null) full = new MainWindow(this);
+            if (full == null)
+            {
+                full = new MainWindow(this);
+                full.StateChanged += delegate { RefreshVisible(); };
+            }
             if (!full.IsVisible) full.Show();
             if (full.WindowState == WindowState.Minimized) full.WindowState = WindowState.Normal;
             full.Refresh();

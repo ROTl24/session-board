@@ -178,7 +178,7 @@ try {
   At 5200;  Click
   # 正在跑的会话报来新的动态；指针停在一个正在跑的会话上，露出关注、跳转、停止按钮。
   At 6300;  Write-Scene 'live-2'
-  At 6500;  Move-To (Spot 188 260) 700
+  At 6500;  Move-To (Spot 188 333) 700
   # 收起列表，把工具条拖到屏幕顶边吸成胶囊。
   At 9000;  Move-To $bell 600
   At 9800;  Click
