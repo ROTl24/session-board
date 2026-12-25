@@ -165,7 +165,12 @@ namespace SessionBoard
         /// <summary>把今天改过的文件都看一遍：刚启动，或者可能漏了通知。</summary>
         volatile bool rescan = true;
         readonly Dictionary<string, LogFile> files = new Dictionary<string, LogFile>(StringComparer.OrdinalIgnoreCase);
-        byte[] buffer = new byte[Block];
+        /// <summary>
+        /// 只有这么大，不为长行撑大：贴了图片的一行有几十 MB，撑大的缓冲要等 .NET 下一次完整回收才还给系统，
+        /// 常常是十来分钟以后，这段时间窗口多占上百 MB。
+        /// 比它还长的行直接跳过，带用量的行没有这么长的：真实记录里最长的 304 KB。
+        /// </summary>
+        readonly byte[] buffer = new byte[Block];
 
         /// <param name="roots">记录所在的目录，绝对路径。</param>
         protected LogUsage(Tool tool, params string[] roots) : base(tool)
@@ -276,11 +281,6 @@ namespace SessionBoard
             }
             catch (IOException e) { failure = e.Message; }
             catch (UnauthorizedAccessException e) { failure = e.Message; }
-            finally
-            {
-                // 有的一行有几十 MB（贴了图片），为它撑大的缓冲用完就还回去。
-                if (buffer.Length > Block) buffer = new byte[Block];
-            }
             note("读不了 " + Path.GetFileName(path) + "：" + failure);
             return false;
         }
@@ -355,14 +355,21 @@ namespace SessionBoard
         {
             // 从前一个字节读起，跳过第一个换行：from 正好是一行的开头时，跳过的就只是上一行的换行。
             bool partial = from > 0;
-            long at = partial ? from - 1 : 0;
+            // at 是 buffer 的开头在文件里的位置，done 是整行读完的地方。
+            long at = partial ? from - 1 : 0, done = at;
             if (stream.CanSeek) stream.Position = at;
             int have = 0;
             while (true)
             {
-                if (have == buffer.Length) Array.Resize(ref buffer, buffer.Length * 2);
+                if (have == buffer.Length)
+                {
+                    // 整个 buffer 里没有换行：这一行太长，从下一行接着看。
+                    at += have;
+                    have = 0;
+                    partial = true;
+                }
                 int n = stream.Read(buffer, have, buffer.Length - have);
-                if (n == 0) return at;
+                if (n == 0) return done;
                 have += n;
                 int end = Array.LastIndexOf(buffer, (byte)'\n', have - 1, n) + 1;
                 if (end == 0) continue;
@@ -378,7 +385,7 @@ namespace SessionBoard
                     UsageRecord record = parsed == null ? null : Parse(parsed, file);
                     if (record != null && !take(record)) return at + line;
                 }
-                at += end;
+                done = at += end;
                 have -= end;
                 Buffer.BlockCopy(buffer, end, buffer, 0, have);
             }

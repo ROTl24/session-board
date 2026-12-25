@@ -36,6 +36,7 @@ namespace SessionBoard
                 ReadsSubagents(Path.Combine(root, "subagents"));
                 ReadsOnlyWhatWasAdded(Path.Combine(root, "added"));
                 ReadsLongFiles(Path.Combine(root, "long"));
+                SkipsLongLines(Path.Combine(root, "longline"));
                 StartsOverAtMidnight(Path.Combine(root, "midnight"));
                 WeighsRecentRequests(Path.Combine(root, "rate"));
                 FollowsFiles(Path.Combine(root, "live"));
@@ -131,7 +132,7 @@ namespace SessionBoard
             Equal(claude.Again(noon).Total, 1113, "文件删掉以后用掉的还在");
         }
 
-        /// <summary>几天前开的会话今天接着用，今天的只是末尾一截；一行可能有几 MB。</summary>
+        /// <summary>几天前开的会话今天接着用，今天的只是末尾一截。</summary>
         static void ReadsLongFiles(string root)
         {
             string filler = new string('字', 300);
@@ -144,11 +145,31 @@ namespace SessionBoard
                 Write(dir, "s.jsonl", text.ToString());
                 Equal(new Claude(dir).Count(noon).Total, now, "前面有几 MB 旧记录时，今天的 " + now + " 次请求一次不漏");
             }
+        }
 
-            string image = new string('A', 3 << 20);
-            string huge = Path.Combine(root, "huge");
-            Write(huge, "s.jsonl", Reply("a", noon, 1, 0, 0, 0) + "{\"type\":\"user\",\"image\":\"" + image + "\"}\n" + Reply("b", noon, 20, 0, 0, 0, image) + Reply("c", noon, 300, 0, 0, 0));
-            Equal(new Claude(huge).Count(noon).Total, 321, "一行有几 MB 时，它和前后的都照常算");
+        /// <summary>贴了图片的一行有几 MB、几十 MB，比读文件的缓冲（1 MB）还长：跳过它，也不为它多占内存。</summary>
+        static void SkipsLongLines(string root)
+        {
+            const int Block = 1 << 20;
+            string image = "{\"type\":\"user\",\"image\":\"" + new string('A', 16 * Block) + "\"}\n";
+            string path = Write(root, "s.jsonl", Reply("a", noon, 1, 0, 0, 0) + image + Reply("b", noon, 20, 0, 0, 0) + image.Substring(0, 5 * Block));
+            Claude claude = new Claude(root);
+            AppDomain.MonitoringIsEnabled = true;
+            long before = AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize;
+            Equal(claude.Count(noon).Total, 21, "几十 MB 的一行跳过去，它前后的照常算");
+            long used = AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize - before;
+            Check(used < Block, "读长行时不撑大缓冲，实际又分配了 " + used + " 字节");
+            File.AppendAllText(path, image.Substring(5 * Block) + Reply("c", noon, 300, 0, 0, 0));
+            Equal(claude.Again(noon).Total, 321, "长行分两次写完，后面的照常算");
+
+            // 换行正好落在缓冲的边上：连换行一起不超过 1 MB 的一行读得到，多一个字节就跳过。
+            int rest = Reply("b", noon, 20, 0, 0, 0, "").Length;
+            foreach (int over in new[] { -1, 0, 1, 2, Block, Block + 1 })
+            {
+                string dir = Path.Combine(root, "edge" + over);
+                Write(dir, "s.jsonl", Reply("a", noon, 1, 0, 0, 0) + Reply("b", noon, 20, 0, 0, 0, new string('A', Block + over - rest)) + Reply("c", noon, 300, 0, 0, 0));
+                Equal(new Claude(dir).Count(noon).Total, over > 0 ? 301 : 321, "一行比缓冲长 " + over + " 个字节");
+            }
         }
 
         static void StartsOverAtMidnight(string root)
