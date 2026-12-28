@@ -3,11 +3,14 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 namespace SessionBoard
@@ -42,6 +45,7 @@ namespace SessionBoard
             ToolMenu();
             QuotaGauges();
             UsageView();
+            TaskbarIcon();
 
             Console.WriteLine("Window interaction tests: " + (checks - failures) + " passed, " + failures + " failed");
             return failures == 0 ? 0 : 1;
@@ -516,6 +520,23 @@ namespace SessionBoard
             host.Settings.View = "all";
             full.Refresh();
             Check(Shown(list) && !Shown(chart), "回到会话列表");
+        }
+
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        /// <summary>任务栏来要图标时，给的正好是它要画的大小；只建窗口句柄，不显示。</summary>
+        static void TaskbarIcon()
+        {
+            const int WmGetIcon = 0x7F;
+            IntPtr big = new IntPtr(1);
+            IntPtr window = new WindowInteropHelper(new MainWindow(new FakeHost())).EnsureHandle();
+            foreach (int percent in new[] { 100, 125, 150, 200 })
+            {
+                IntPtr icon = SendMessage(window, WmGetIcon, big, new IntPtr(96 * percent / 100));
+                BitmapSource picture = Imaging.CreateBitmapSourceFromHIcon(icon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                Check(picture.PixelWidth == 24 * percent / 100, "缩放 " + percent + "% 的任务栏拿到 " + 24 * percent / 100 + " 像素的图标");
+            }
         }
 
         static void Arrange(FrameworkElement view, double width)

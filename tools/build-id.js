@@ -3,9 +3,9 @@
 const fs = require('fs')
 const path = require('path')
 const folder = process.argv[2]
-const names = ['App.cs', 'Board.cs', 'Storage.cs', 'Tools.cs', 'Usage.cs', 'History.cs', 'Quota.cs', 'Tach.cs', 'Theme.cs', 'Native.cs', 'Ui.cs', 'Glass.cs', 'Composition.cs', 'MainWindow.cs', 'UsagePage.cs', 'IslandWindow.cs', 'app.manifest']
+const names = ['App.cs', 'Board.cs', 'Storage.cs', 'Tools.cs', 'Usage.cs', 'History.cs', 'Quota.cs', 'Tach.cs', 'Theme.cs', 'Native.cs', 'Ui.cs', 'Glass.cs', 'Composition.cs', 'MainWindow.cs', 'UsagePage.cs', 'IslandWindow.cs', 'app.manifest', 'app.ico']
 const salt = [
-  '/nologo', '/target:winexe', '/optimize+', '/utf8output', '/codepage:65001', '/out:<out>', '/win32manifest:<manifest>',
+  '/nologo', '/target:winexe', '/optimize+', '/utf8output', '/codepage:65001', '/out:<out>', '/win32manifest:<manifest>', '/win32icon:<icon>',
   '/r:<fw>\\WPF\\PresentationFramework.dll', '/r:<fw>\\WPF\\PresentationCore.dll', '/r:<fw>\\WPF\\WindowsBase.dll',
   '/r:<fw>\\System.Xaml.dll',
   '/r:<fw>\\System.Runtime.dll', '/r:<fw>\\System.Runtime.WindowsRuntime.dll', '/r:<fw>\\System.Numerics.Vectors.dll',
@@ -13,7 +13,7 @@ const salt = [
   '/r:System.dll', '/r:System.Core.dll', '/r:System.Xml.dll', '/r:System.Numerics.dll',
 ].join(' ')
 const parts = [salt]
-for (const name of names) parts.push(name, fs.readFileSync(path.join(folder, name), 'utf8'))
+for (const name of names) parts.push(name, fs.readFileSync(path.join(folder, name), name === 'app.ico' ? 'base64' : 'utf8'))
 let hash = 0x811c9dc5
 for (const byte of Buffer.from(parts.join('\0'), 'utf8')) hash = Math.imul(hash ^ byte, 0x01000193)
 process.stdout.write((hash >>> 0).toString(16).padStart(8, '0'))

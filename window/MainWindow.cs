@@ -1208,6 +1208,7 @@ namespace SessionBoard
                 if (placed) Native.MoveWindow(handle, (int)Math.Round(s.FullX), (int)Math.Round(s.FullY));
                 SpinLayers.Attach(this, handle, host.Note);
                 Native.UseOwnCaptionButtons(this);
+                Native.GiveTaskbarIcon(this);
                 Native.RoundCorners(this);
                 ApplyTheme();
             };

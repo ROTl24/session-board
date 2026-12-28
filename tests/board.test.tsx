@@ -89,9 +89,9 @@ function plain(path: string): string {
   return path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
 }
 
-/** 插件 window/ 下的 C# 源文件和清单，读到的是一行假内容。 */
+/** 插件 window/ 下的 C# 源文件、清单和图标，读到的是一行假内容。 */
 function sourceOf(path: string): string | undefined {
-  const name = /\/window\/(\w+\.cs|app\.manifest)$/.exec(path)?.[1]
+  const name = /\/window\/(\w+\.cs|app\.manifest|app\.ico)$/.exec(path)?.[1]
   return name === undefined ? undefined : `// ${name}\n`
 }
 
@@ -151,7 +151,7 @@ function fakeFiles(on: On, present: Record<string, string> = {}, now: () => numb
     const text = disk.get(path) ?? sourceOf(path)
     if (text === undefined) throw new Error(`ENOENT: no such file ${path}`)
     await controls.beforeRead?.(path, text)
-    return { value: text }
+    return { value: e.as === 'bytes' ? { base64: new TextEncoder().encode(text).toBase64() } : text }
   })
   on('fs.exists', (_, e) => {
     looks.push(plain(e.path))
@@ -548,6 +548,7 @@ test('第一次打开独立窗口：用 csc 编译到临时文件，改名成 ex
     '/codepage:65001',
     expect.stringMatching(/^\/out:\\data\\window\\SessionBoard-[0-9a-f]{8}\.exe\.s1\.tmp\.exe$/),
     expect.stringMatching(/^\/win32manifest:.*\\window\\app\.manifest$/),
+    expect.stringMatching(/^\/win32icon:.*\\window\\app\.ico$/),
     `/r:${CSC_DIR}\\WPF\\PresentationFramework.dll`,
     `/r:${CSC_DIR}\\WPF\\PresentationCore.dll`,
     `/r:${CSC_DIR}\\WPF\\WindowsBase.dll`,
@@ -581,6 +582,17 @@ test('再次打开时 exe 已在，不再编译，直接启动', async ($, on) =
 
   expect(again.text).toBe('会话看板独立窗口已打开。')
   expect(host.runs).toEqual([[expect.stringMatching(EXE), '--launch', '--data', '\\data']])
+})
+
+test('换了图标会重新编译', async ($, on) => {
+  const { files, host } = windowsHost(on)
+  await openWindow($)
+  const icon = files.looks.find(path => path.endsWith('/window/app.ico')) ?? ''
+  files.disk.set(icon, '新图标')
+
+  await openWindow($)
+
+  expect(host.runs.filter(isCsc)).toHaveLength(2)
 })
 
 test('启动新编译的窗口后删掉旧版本的 exe，其他文件不动', async ($, on) => {

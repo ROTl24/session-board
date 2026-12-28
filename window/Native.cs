@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -67,6 +68,41 @@ namespace SessionBoard
             if (hwnd == IntPtr.Zero) return;
             long style = GetWindowLongPtr(hwnd, GwlStyle).ToInt64();
             SetWindowLongPtr(hwnd, GwlStyle, new IntPtr(style & ~(WsSysMenu | WsMaximizeBox)));
+        }
+
+        const int WmGetIcon = 0x007F;
+        const int IconBig = 1;
+        const uint ImageIcon = 1;
+        /// <summary>csc 的 /win32icon 把图标编成这个号。</summary>
+        const int AppIcon = 32512;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr LoadImage(IntPtr module, IntPtr name, uint type, int width, int height, uint flags);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr GetModuleHandle(string name);
+
+        static readonly Dictionary<int, IntPtr> taskbarIcons = new Dictionary<int, IntPtr>();
+
+        /// <summary>
+        /// 任务栏的图标在 100% 缩放时是 24 像素，它来要图标时附上所在屏幕的 DPI，这里从 exe 里取正好那么大的一张。
+        /// WPF 只备着 32 像素的，任务栏缩小以后是糊的。
+        /// </summary>
+        public static void GiveTaskbarIcon(Window window)
+        {
+            HwndSource.FromHwnd(new WindowInteropHelper(window).Handle).AddHook(delegate(IntPtr hwnd, int msg, IntPtr kind, IntPtr dpi, ref bool handled)
+            {
+                if (msg != WmGetIcon || kind.ToInt64() != IconBig || dpi == IntPtr.Zero) return IntPtr.Zero;
+                int size = 24 * dpi.ToInt32() / 96;
+                IntPtr icon;
+                if (!taskbarIcons.TryGetValue(size, out icon))
+                {
+                    icon = LoadImage(GetModuleHandle(null), new IntPtr(AppIcon), ImageIcon, size, size, 0);
+                    taskbarIcons[size] = icon;
+                }
+                handled = true;
+                return icon;
+            });
         }
 
         /// <summary>浮窗不出现在 Alt+Tab 里。</summary>
