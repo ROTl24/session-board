@@ -205,8 +205,7 @@ namespace SessionBoard
 
     /// <summary>
     /// 玻璃外面的投影。按玻璃的大小、圆角和屏幕缩放比例算成一张图，动画里每帧只贴图。
-    /// 不用 DropShadowEffect：旁边有东西在动，它每帧都要重新模糊。展开六张卡片时一帧要模糊十几次，
-    /// 显卡忙的时候一帧要画二十毫秒，赶不上屏幕刷新。
+    /// 不用 DropShadowEffect：旁边有东西在动，它每帧都要重新模糊。展开六张卡片时一帧要模糊十几次，赶不上屏幕刷新。
     /// 图里挖掉了玻璃自己的形状：玻璃是半透明的，底下压着投影会透出一块灰。
     /// </summary>
     sealed class GlassShadow : FrameworkElement
@@ -233,6 +232,9 @@ namespace SessionBoard
         public GlassShadow(GlassSkin skin)
         {
             this.skin = skin;
+            // 贴图不插值：在处理器上画，插值要慢五倍，展开卡片时一大半时间花在这里。停稳的玻璃对齐整像素，画出来一样；
+            // 动的时候投影最多偏半个像素，它本来就是糊的，看不出来。
+            RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
             IsHitTestVisible = false;
         }
 

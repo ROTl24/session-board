@@ -47,6 +47,7 @@ namespace SessionBoard
         readonly Border pane;
         readonly Border unseen;
         readonly Grid bar;
+        readonly Border blurred;
         readonly VisualBrush barContent;
         readonly double barReach;
         readonly Grid emptyHost;
@@ -110,6 +111,7 @@ namespace SessionBoard
             Children.Add(scroller);
 
             // ── 标题栏的玻璃条：窗口底色上画一份模糊过的内容（多画出一圈，模糊的边缘不发虚），再盖一层半透明底色。
+            // 模糊在缩到四分之一的图上做：模糊过的画面没有细节，放大回来看不出差别，滚动时每一帧要算的像素少十几倍。
             barReach = glass.BarBlur * 3;
             bar = new Grid();
             bar.IsHitTestVisible = false;
@@ -122,12 +124,12 @@ namespace SessionBoard
             barContent.Stretch = Stretch.None;
             barContent.AlignmentX = AlignmentX.Left;
             barContent.AlignmentY = AlignmentY.Top;
-            System.Windows.Shapes.Rectangle blurred = new System.Windows.Shapes.Rectangle();
-            blurred.Fill = barContent;
+            blurred = new Border();
             blurred.HorizontalAlignment = HorizontalAlignment.Left;
             blurred.VerticalAlignment = VerticalAlignment.Top;
             blurred.Margin = new Thickness(-barReach, -barReach, 0, 0);
-            blurred.Effect = new BlurEffect { Radius = barReach, RenderingBias = RenderingBias.Quality };
+            blurred.CacheMode = new BitmapCache(0.25);
+            blurred.Child = new Border { Background = barContent, Effect = new BlurEffect { Radius = barReach, RenderingBias = RenderingBias.Quality } };
             bar.Children.Add(blurred);
             bar.Children.Add(new Border { Background = glass.BarTint });
             bar.Children.Add(new Border { BorderBrush = glass.BarLine, BorderThickness = new Thickness(0, 0, 0, 1) });
@@ -162,7 +164,6 @@ namespace SessionBoard
             Rect area = new Rect(-barReach, top - barReach, w + 2 * barReach, HeaderHeight + 2 * barReach);
             barContent.Viewbox = area;
             barContent.Viewport = new Rect(0, 0, area.Width, area.Height);
-            System.Windows.Shapes.Rectangle blurred = (System.Windows.Shapes.Rectangle)bar.Children[0];
             blurred.Width = area.Width;
             blurred.Height = area.Height;
             Reveal(bar, top > 0.5, ref barShown);

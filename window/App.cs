@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
@@ -108,6 +110,12 @@ namespace SessionBoard
 
     static class Program
     {
+        /// <summary>
+        /// 新对象攒到多少就回收一次（十六进制的字节数），.NET 只在进程启动时从环境变量里读。
+        /// 默认看处理器缓存有多大，实测攒到 6 MB。定成 1 MB，窗口少占五六 MB，画一帧的时间没有变；再小就不见少了。
+        /// </summary>
+        const string NewObjectsLimit = "COMPlus_GCgen0size";
+
         [STAThread]
         static int Main(string[] args)
         {
@@ -144,6 +152,7 @@ namespace SessionBoard
                 ProcessStartInfo info = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, "--data \"" + o.Data + "\"");
                 info.UseShellExecute = true;
                 info.WorkingDirectory = o.Data;
+                Environment.SetEnvironmentVariable(NewObjectsLimit, "100000");
                 Native.AllowAnyForeground();
                 Process.Start(info);
                 return 0;
@@ -177,6 +186,12 @@ namespace SessionBoard
 
         static int RunApp(Options o)
         {
+            // 已经读过了；从窗口打开的别的程序不该带着它。
+            Environment.SetEnvironmentVariable(NewObjectsLimit, null);
+            // 界面在处理器上画，不用显卡：用显卡的话，驱动要在窗口进程里多占十来 MB 内存，显存最多占到 100 MB 上下，
+            // 显卡被别的程序占满时每一帧还要等它。浮窗展开收起时，缩放 100% 的屏幕上画一帧平均 2 毫秒、最慢 8 毫秒，
+            // 200% 的平均 5 毫秒、最慢 15 毫秒；60 Hz 的屏幕一帧有 16 毫秒。
+            RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
             string key = InstanceKey(o.Data);
             bool created;
             Mutex mutex = new Mutex(true, key + ".lock", out created);
@@ -421,6 +436,14 @@ namespace SessionBoard
         MainWindow full;
         IslandWindow island;
         DispatcherTimer tick;
+        /// <summary>
+        /// 界面在动时每三秒回收一次内存，停下来以后再收最后一次，然后就停着。展开浮窗、滚动、改窗口大小会留下十来 MB 用完的对象，
+        /// .NET 要等攒得更多才会自己做完整回收，这之前一直占着。在动的时候让 .NET 在后台回收，不耽误画；
+        /// 停下来以后完整回收，大块的也挪到一起，要停几毫秒，这时没有东西在动，看不出来。
+        /// </summary>
+        readonly DispatcherTimer tidy;
+        /// <summary>tidy 上次到点以后，界面又动过：有动画，或者改了窗口大小。</summary>
+        bool moved;
         bool quitting;
 
         public Controller(Options o, Dispatcher dispatcher)
@@ -430,6 +453,19 @@ namespace SessionBoard
             settings = Settings.Load(dir);
             data = new BoardData(o, settings, dispatcher, Note);
             reading = Task.Run(new Action(data.ReadSessions));
+            tidy = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromSeconds(3) };
+            tidy.Tick += delegate
+            {
+                if (moved)
+                {
+                    moved = false;
+                    GC.Collect(2, GCCollectionMode.Forced, false);
+                    return;
+                }
+                tidy.Stop();
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect();
+            };
         }
 
         public BoardStore Store { get { return data.Store; } }
@@ -457,6 +493,14 @@ namespace SessionBoard
                 if (island != null) island.ApplyTheme();
             };
             if (settings.Mode == "island") ShowIsland(); else ShowFull();
+            tidy.Start();
+            Frames.Changed += Moved;
+        }
+
+        void Moved()
+        {
+            moved = true;
+            tidy.Start();
         }
 
         void RefreshVisible()
@@ -485,6 +529,7 @@ namespace SessionBoard
             {
                 full = new MainWindow(this);
                 full.StateChanged += delegate { RefreshVisible(); };
+                full.SizeChanged += delegate { Moved(); };
             }
             if (!full.IsVisible) full.Show();
             if (full.WindowState == WindowState.Minimized) full.WindowState = WindowState.Normal;

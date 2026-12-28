@@ -290,12 +290,19 @@ namespace SessionBoard
                 return f;
             });
             fade.Done = done;
+            bool there = el.Opacity == to;
+            if (there && !fade.Tween.IsRunning)
+            {
+                // 界面没有变，不用通知。
+                if (done != null) done();
+                return;
+            }
             if (ms > 0 && fade.Tween.IsRunning && fade.To == to) return;
             fade.From = el.Opacity;
             fade.To = to;
             fade.Share = ms > 0 ? ms / (delay + ms) : 1;
             // 已经是这个值：直接算淡完。
-            fade.Tween.Play(el.Opacity == to ? 0 : delay + ms);
+            fade.Tween.Play(there ? 0 : delay + ms);
         }
 
         /// <summary>直接改不透明度：正在淡入淡出的就地停下。</summary>
@@ -671,7 +678,7 @@ namespace SessionBoard
     /// <summary>
     /// 没有合成层时转圈用的旋转：同一种转圈共用一个旋转变换，列表重建时不会从头转起。
     /// 只在有看得见的转圈时跟着帧时钟转，否则停在当前角度，WPF 就不用每帧重画。
-    /// 浮窗是分层窗口，每帧都要整窗回读，所以它的转圈一秒只转 30 步。
+    /// 浮窗是分层窗口，画一帧比普通窗口费得多，所以它的转圈一秒只转 30 步。
     /// </summary>
     static class WpfSpin
     {
@@ -741,7 +748,7 @@ namespace SessionBoard
         static int recentAt = -1;
 
         /// <summary>
-        /// 动画改了界面之后触发：这一帧的动画都推进完通知一次，弹簧直接到位时立即一次。
+        /// 动画改了界面之后触发：这一帧的动画都推进完通知一次，弹簧直接到位时立即一次。什么都没变时不触发。
         /// 转圈的合成层和浮窗的模糊层靠它跟上界面的位置和透明度，所以只在原地动的动画（IAnimated.InPlace）不通知。
         /// </summary>
         public static event Action Changed;
@@ -1138,15 +1145,16 @@ namespace SessionBoard
             Stop();
         }
 
-        /// <summary>立即到位并通知。</summary>
+        /// <summary>立即到位。值变了才通知：没变的话，界面也没有变。</summary>
         public void Snap(double v)
         {
+            bool changed = running || value != v;
             value = v;
             target = v;
             velocity = 0;
             Stop();
             apply(v);
-            if (!InPlace) Frames.Notify();
+            if (changed && !InPlace) Frames.Notify();
             RaiseSettled();
         }
 

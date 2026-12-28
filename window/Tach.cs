@@ -137,11 +137,13 @@ namespace SessionBoard
             dc.DrawGeometry(null, new Pen(P.Redline, band), g);
         }
 
+        /// <summary>淡的刻度用半透明的画刷，不用 PushOpacity：在处理器上画时，它用一次就多垫一整层，窗口底下几块表的刻度加起来，一帧要多画十毫秒。</summary>
         protected void DrawTick(DrawingContext dc, double at, double length, double width, double opacity, bool red)
         {
-            dc.PushOpacity(red ? 1 : opacity);
-            dc.DrawLine(new Pen(red ? P.Redline : P.Text, width), Spot(Rim, at), Spot(Rim - length, at));
-            dc.Pop();
+            Brush ink = (red ? P.Redline : P.Text).Clone();
+            if (!red) ink.Opacity = opacity;
+            ink.Freeze();
+            dc.DrawLine(new Pen(ink, width), Spot(Rim, at), Spot(Rim - length, at));
         }
 
         protected void DrawLabel(DrawingContext dc, string text, double size, Point middle, bool red)

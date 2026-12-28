@@ -365,6 +365,20 @@ namespace SessionBoard
             large.Show(2360000, false);
             Frames.Changed -= count;
             Check(moves == 0 && Points(large, 2.36 / 8), "指针只在表里转，转圈和玻璃不用跟着它重算位置");
+            Action all = delegate
+            {
+                full.Refresh();
+                full.ShowUsage();
+                island.Refresh();
+                island.ShowUsage();
+            };
+            all();
+            bool faded = false;
+            Frames.Changed += count;
+            all();
+            Ui.FadeOpacity(full, full.Opacity, 200, 0, delegate { faded = true; });
+            Frames.Changed -= count;
+            Check(moves == 0 && faded, "每隔一会儿刷新一次，什么都没变就不算动过");
             use(286000000, 85000);
             Check(Points(large, 0.085 / 8) && Points(small, 0.085 / 8) && Shows(large, "8.5") && island.ToolbarWidth == wide, "速度变了指针跟着走，工具条不变宽变窄");
             use(286000000, 23450000);

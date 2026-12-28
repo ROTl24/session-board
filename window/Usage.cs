@@ -166,11 +166,13 @@ namespace SessionBoard
         volatile bool rescan = true;
         readonly Dictionary<string, LogFile> files = new Dictionary<string, LogFile>(StringComparer.OrdinalIgnoreCase);
         /// <summary>
+        /// 读文件用的缓冲，一个线程一块：几个工具的记录是在同一个线程里轮着读的，不用各占一块。
         /// 只有这么大，不为长行撑大：贴了图片的一行有几十 MB，撑大的缓冲要等 .NET 下一次完整回收才还给系统，
         /// 常常是十来分钟以后，这段时间窗口多占上百 MB。
         /// 比它还长的行直接跳过，带用量的行没有这么长的：真实记录里最长的 304 KB。
         /// </summary>
-        readonly byte[] buffer = new byte[Block];
+        [ThreadStatic]
+        static byte[] shared;
 
         /// <param name="roots">记录所在的目录，绝对路径。</param>
         protected LogUsage(Tool tool, params string[] roots) : base(tool)
@@ -353,6 +355,7 @@ namespace SessionBoard
         /// </summary>
         long Scan(Stream stream, LogFile file, long from, Func<UsageRecord, bool> take)
         {
+            byte[] buffer = shared ?? (shared = new byte[Block]);
             // 从前一个字节读起，跳过第一个换行：from 正好是一行的开头时，跳过的就只是上一行的换行。
             bool partial = from > 0;
             // at 是 buffer 的开头在文件里的位置，done 是整行读完的地方。
@@ -375,7 +378,7 @@ namespace SessionBoard
                 if (end == 0) continue;
                 int line = partial ? Array.IndexOf(buffer, (byte)'\n', 0, end) + 1 : 0;
                 partial = false;
-                for (int mark = Find(line, end); mark >= 0; mark = Find(line, end))
+                for (int mark = Find(buffer, line, end); mark >= 0; mark = Find(buffer, line, end))
                 {
                     int start = Math.Max(line, Array.LastIndexOf(buffer, (byte)'\n', mark, mark - line + 1) + 1);
                     line = Array.IndexOf(buffer, (byte)'\n', mark, end - mark) + 1;
@@ -392,7 +395,7 @@ namespace SessionBoard
         }
 
         /// <summary>buffer 的 from 到 to 里下一个 Mark 在哪里，没有是 -1。从后往前比，对不上就整段跳过，比逐个字节找快几倍。</summary>
-        int Find(int from, int to)
+        static int Find(byte[] buffer, int from, int to)
         {
             int last = Mark.Length - 1;
             for (int i = from + last; i < to; i += Skip[buffer[i]])
