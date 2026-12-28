@@ -36,6 +36,8 @@ namespace SessionBoard
         readonly double least;
         readonly Hand hand;
         double level;
+        double at;
+        double kick;
 
         protected Gauge(Palette palette, double radius, double rim, double pin, HandShape shape, bool selfTest)
         {
@@ -86,7 +88,19 @@ namespace SessionBoard
         /// <summary>两头有挡，过了头也只停在那里。</summary>
         void Turn(double to)
         {
-            turn.Angle = ZeroAngle + Sweep * Math.Max(0, Math.Min(pin, to));
+            at = to;
+            turn.Angle = ZeroAngle + Sweep * Math.Max(0, Math.Min(pin, to + kick / Sweep));
+        }
+
+        /// <summary>表挨了一下震，指针在读数上面多甩出去几度。</summary>
+        public double Kick
+        {
+            set
+            {
+                if (value == kick) return;
+                kick = value;
+                Turn(at);
+            }
         }
 
         /// <summary>

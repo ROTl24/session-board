@@ -5,8 +5,10 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace SessionBoard
 {
@@ -24,7 +26,6 @@ namespace SessionBoard
         /// <summary>后面一张比前面一张往右错开几格。</summary>
         const int CopyShift = 3;
         const double Raised = 3;
-        const double Pressed = 2;
         /// <summary>H 头发，F 脸，P 手，E 眼睛。</summary>
         static readonly string[] girl =
         {
@@ -46,7 +47,7 @@ namespace SessionBoard
         readonly Spring lift;
         int copies;
         int part = -1;
-        bool pressed;
+        double hop;
         BitmapSource image;
 
         public TinyCard(Palette p)
@@ -56,7 +57,7 @@ namespace SessionBoard
             VerticalAlignment = VerticalAlignment.Center;
             RenderTransform = shift;
             RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
-            lift = new Spring(0, 0.26, 0.55, 0.02, v => shift.Y = v);
+            lift = new Spring(0, 0.26, 0.55, 0.02, v => shift.Y = v + hop);
         }
 
         static int Argb(Color c)
@@ -77,18 +78,21 @@ namespace SessionBoard
             Rest(animate);
         }
 
-        /// <summary>抽的时候按下去一下，再弹回来。</summary>
-        public void Press(bool down)
+        /// <summary>卡飞回来的时候从下面冒上来：现在离它该在的地方多远。</summary>
+        public double Hop
         {
-            if (down == pressed) return;
-            pressed = down;
-            Rest(true);
+            set
+            {
+                if (value == hop) return;
+                hop = value;
+                shift.Y = lift.Value + hop;
+            }
         }
 
         void Rest(bool animate)
         {
             double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
-            double y = Math.Round((pressed ? Pressed : copies > 0 ? -Raised : 0) * scale) / scale;
+            double y = Math.Round((copies > 0 ? -Raised : 0) * scale) / scale;
             if (animate) lift.To(y);
             else lift.Snap(y);
         }
@@ -209,134 +213,279 @@ namespace SessionBoard
     }
 
     /// <summary>
-    /// 抽卡：从工具条上的小卡里飞出一张卡，背面的颜色一档一档往上跳，停在抽到的那一档，翻过来是贴纸。
-    /// 之后可以再抽一张、把贴纸贴到工具条上，或者收下：卡飞进“打开完整窗口”，贴纸册就在那里面。
-    /// 同一档凑够三张重复的时候，三张叠成一张，再翻过来是换到的那张。
-    /// 平时这一层什么都不画：卡面和贴纸的图在收下以后都放掉，投影的图留着（缩放 100% 时约 0.3 MB），抽的时候不用现算。
-    /// 抽到什么在动画开始之前就存好了。
+    /// 工具条上跟着抽卡一起动的地方：挨一锤整条往下沉，图标一个接一个地跳，转速表的指针甩一下，小卡和贴纸冒出来的时候弹一下。
+    /// 整条往下沉由浮窗自己来，其余的都在这里。
     /// </summary>
-    sealed class CardStage : Canvas
+    sealed class Toolbar
     {
-        enum Stage { Idle, Rise, Climb, Flip, Merge, Turn, Open, Keep, Peel }
+        /// <summary>小卡和“打开完整窗口”从左往右排第几。小卡不跟着跳。</summary>
+        const int TinyAt = 4;
+        const int AlbumAt = 5;
 
-        /// <summary>卡离工具条多远，按钮离卡多远、多高（DIP）。</summary>
+        readonly FrameworkElement capsule;
+        readonly TinyCard tiny;
+        readonly FrameworkElement badge;
+        readonly StuckSticker stuck;
+        readonly Tach tach;
+        readonly FrameworkElement[] icons;
+        readonly TranslateTransform[] jumps;
+        readonly ScaleTransform bump = new ScaleTransform(1, 1);
+        readonly ScaleTransform land = new ScaleTransform(1, 1);
+        bool lent;
+
+        /// <param name="badge">铃铛上的角标，特效要让开它。</param>
+        /// <param name="icons">从左到右会跳的图标，第五个空着，那里是小卡。</param>
+        public Toolbar(FrameworkElement capsule, TinyCard tiny, FrameworkElement badge, StuckSticker stuck, Tach tach, params FrameworkElement[] icons)
+        {
+            this.capsule = capsule;
+            this.tiny = tiny;
+            this.badge = badge;
+            this.stuck = stuck;
+            this.tach = tach;
+            this.icons = icons;
+            jumps = Array.ConvertAll(icons, icon => new TranslateTransform());
+            for (int i = 0; i < icons.Length; i++)
+            {
+                if (i == TinyAt) continue;
+                TransformGroup motion = new TransformGroup();
+                if (i == AlbumAt) motion.Children.Add(bump);
+                motion.Children.Add(jumps[i]);
+                icons[i].RenderTransform = motion;
+                icons[i].RenderTransformOrigin = new Point(0.5, 0.5);
+            }
+            stuck.RenderTransform = land;
+        }
+
+        /// <summary>量好各样东西现在在哪，从 stage 里的 center 算；工具条正沉下去多少要减掉。</summary>
+        public void Measure(Smash play, UIElement stage, Point center)
+        {
+            Vector zero = (Vector)center + new Vector(0, play.BarY);
+            play.Tiny = Center(tiny, stage) - zero;
+            play.Album = Center(icons[AlbumAt], stage) - zero;
+            play.Spot = (Vector)stuck.TranslatePoint(new Point(), stage) - zero;
+            play.Bar = new Rect(capsule.TranslatePoint(new Point(), stage) - zero, new Size(capsule.ActualWidth, capsule.ActualHeight));
+            play.Badge = badge.IsVisible && badge.Opacity > 0 && badge.ActualWidth > 0 ? new Rect(badge.TranslatePoint(new Point(), stage) - zero, badge.RenderSize) : Rect.Empty;
+        }
+
+        static Vector Center(FrameworkElement el, UIElement stage)
+        {
+            return (Vector)el.TranslatePoint(new Point(el.ActualWidth / 2, el.ActualHeight / 2), stage);
+        }
+
+        public void Apply(Smash play)
+        {
+            for (int i = 0; i < jumps.Length; i++) jumps[i].Y = play.Jump(i);
+            bump.ScaleX = bump.ScaleY = play.AlbumSize;
+            land.ScaleX = play.LandSize;
+            land.ScaleY = 1.4 - 0.4 * play.LandSize;
+            tach.Kick = play.Needle;
+            tiny.Hop = play.TinyY;
+            tiny.Opacity = play.Now != Smash.Mode.Idle ? 0.25 : 1;
+            SpinLayers.Lowered = play.Grabbing || play.Now == Smash.Mode.Peel;
+            // 手里抓着一张的时候，贴着的那张让出来，看得见要贴到哪。
+            if (play.Grabbing == lent) return;
+            lent = play.Grabbing;
+            stuck.Opacity = lent ? 0.35 : 1;
+        }
+
+        /// <summary>都放回原样。</summary>
+        public void Rest()
+        {
+            foreach (TranslateTransform jump in jumps) jump.Y = 0;
+            bump.ScaleX = bump.ScaleY = land.ScaleX = land.ScaleY = 1;
+            tach.Kick = 0;
+            tiny.Hop = 0;
+            tiny.Opacity = 1;
+            SpinLayers.Lowered = false;
+            if (lent) stuck.Opacity = 1;
+            lent = false;
+        }
+
+        /// <summary>贴纸到了，换上去。</summary>
+        public void Stick(Sticker sticker)
+        {
+            stuck.Sticker = sticker;
+        }
+    }
+
+    /// <summary>
+    /// 抽卡：工具条上的小卡掉下来变成一张大卡，她站在窗户里，拿锤子砸开玻璃看抽到了什么（玩法见 Smash）。
+    /// 之后可以再抽一张、把贴纸贴到工具条上，或者收下：卡飞进“打开完整窗口”，贴纸册就在那里面。
+    /// 这里管把画面摆到窗口上、把指针和按钮交给玩法、什么时候算停。砸下第一锤时才真的抽，抽到什么当场存好；
+    /// 在那之前收起来，卡回到小卡里。平时这一层什么都没有，图和声音都是开始抽的时候才准备，收好以后放掉。
+    /// </summary>
+    sealed class CardStage : Canvas, IAnimated
+    {
+        /// <summary>卡离工具条多远；卡底下露出 8 的厚度，再空一截是按钮（DIP）。</summary>
         const double Above = 22;
-        const double Below = 15;
+        const double Below = 22;
         const double PillHeight = 28;
         /// <summary>按钮的下沿离这一层上边多远：浮窗按它留地方。</summary>
         public const double Reach = Above + CardArt.Height + Below + PillHeight;
+        /// <summary>声音开关在卡的右下角旁边，隔这么远。</summary>
+        const double MuteGap = 12;
+        /// <summary>锤子在卡外面这么近就跟着指针（DIP），和 Smash 里一样。</summary>
+        const double PadWidth = 206;
+        const double PadHeight = 286;
+        /// <summary>指针多久没动她就不再眨眼，免得一直占着处理器。</summary>
+        static readonly TimeSpan bored = TimeSpan.FromSeconds(40);
+        /// <summary>两次重画至少隔这么多秒：144Hz 的屏幕隔一次刷新画一次，一秒 72 帧已经很顺，每次都画要多花一倍处理器。</summary>
+        const double Pace = 0.0095;
 
-        // 各段多长（秒）。
-        const double RiseTime = 0.5;
-        /// <summary>背面的颜色跳到绿、蓝、紫、红、金、彩之后各停多久；抽到白的不跳，停 WhiteTime。最后都再停 HoldTime 才翻。</summary>
-        static readonly double[] climbTimes = { 0.16, 0.17, 0.19, 0.22, 0.26, 0.32 };
-        const double WhiteTime = 0.2;
-        const double HoldTime = 0.2;
-        const double FlipTime = 0.42;
-        const double MergeTime = 0.8;
-        const double KeepTime = 0.3;
-        const double PeelTime = 0.6;
-        /// <summary>按钮淡入多久，火花最多亮多久。</summary>
-        const double PillsTime = 0.21;
-        const double SparksTime = 0.95;
+        /// <summary>收指针的一块，盖在卡上，自己不画东西。读屏软件也从这里认出卡。</summary>
+        sealed class Pad : FrameworkElement
+        {
+            protected override AutomationPeer OnCreateAutomationPeer()
+            {
+                return new FrameworkElementAutomationPeer(this);
+            }
 
-        /// <summary>卡缩成小卡那么大时的比例。</summary>
-        const double TinySize = 0.065;
+            protected override void OnRender(DrawingContext dc)
+            {
+                dc.DrawRectangle(Brushes.Transparent, null, new Rect(RenderSize));
+            }
+        }
 
         readonly IBoardHost host;
-        readonly TinyCard tiny;
-        readonly FrameworkElement album;
-        readonly StuckSticker stuck;
-        readonly Card card;
-        /// <summary>凑够三张重复的时候，从后面露出来又合进去的两张。</summary>
-        readonly Card[] doubles;
-        /// <summary>揭下来飞向工具条的贴纸。</summary>
-        readonly Image flyer = new Image();
-        readonly MatrixTransform flyerPlace = new MatrixTransform();
-        readonly Grid row;
+        readonly Toolbar bar;
+        readonly Random random = new Random();
+        readonly PixelLayer behind = new PixelLayer();
+        readonly PixelLayer above = new PixelLayer();
+        readonly Surface card = new Surface();
+        readonly Surface flyer = new Surface();
+        readonly Surface fresh = new Surface();
+        readonly Surface hammer = new Surface();
+        readonly Surface[] surfaces;
+        readonly Pad pad = new Pad();
         readonly Button again;
         readonly Button stick;
-        readonly Spring pop;
-        readonly Tween clock;
-        readonly Random random = new Random();
-        Stage stage = Stage.Idle;
-        double length;
-        Pull pull;
-        ImageSource[] backs;
-        ImageSource front;
-        ImageSource swapFront;
-        /// <summary>卡停着时的中心，和小卡、“打开完整窗口”的图标在这一层里的位置。</summary>
-        Point rest;
-        Point from;
-        Point to;
-        /// <summary>开始收走时卡是什么样子：动画没放完就收的，从那一刻接着走。</summary>
-        Pose left;
-        /// <summary>收下以后接着抽下一张。</summary>
-        bool drawAgain;
-        bool popped;
-        /// <summary>火花散到第几秒了。</summary>
-        double lit;
-        double cell;
+        readonly FrameworkElement[] pills;
+        readonly ScaleTransform[] grown;
+        readonly Button mute;
+        readonly FrameworkElement loud;
+        readonly FrameworkElement silent;
+        readonly DispatcherTimer blink;
 
-        /// <summary>火花画在工具条和卡的后面，由浮窗放到最底下。</summary>
-        public readonly Sparks Sparks = new Sparks();
+        // 抽着卡的时候才有的，收好以后都放掉。
+        Smash play;
+        Sounds sound;
+        Pixels low;
+        Pixels top;
+        Picture cards;
+        CardRear rear;
+        CardFront front;
+        /// <summary>凑够三张重复、换到的那张，合到一起以后才露面。</summary>
+        CardFront later;
+        Sheet shadow;
+        /// <summary>卡停着时的中心（像素，从这一层的左上角算）。</summary>
+        Vector center;
+        double scale;
+        DockEdge dock;
+        /// <summary>要花几毫秒的准备，趁砸中后定住的那几帧做，一帧做一件。</summary>
+        readonly Queue<Action> chores = new Queue<Action>();
+        bool running;
+        /// <summary>攒着还没走的时间。</summary>
+        double pending;
+        bool still = true;
+        DateTime stirred;
+        Point seen;
 
-        /// <summary>抽了一张、翻开了、贴上了或者收好了。</summary>
+        /// <summary>画在工具条和卡后面的那一层特效，由浮窗放到最底下，和这一层对齐。</summary>
+        public readonly Canvas Under = new Canvas();
+
+        /// <summary>开始抽了、抽到了、翻开了、贴上了或者收好了。</summary>
         public event Action Changed;
+        /// <summary>工具条该跟着 Sink 挪一下。</summary>
+        public event Action Sinking;
 
-        /// <param name="album">“打开完整窗口”的图标，收下的卡飞进这里。</param>
-        public CardStage(IBoardHost host, Palette p, GlassLook glass, TinyCard tiny, FrameworkElement album, StuckSticker stuck)
+        public CardStage(IBoardHost host, Palette p, GlassLook glass, Toolbar bar)
         {
             this.host = host;
-            this.tiny = tiny;
-            this.album = album;
-            this.stuck = stuck;
+            this.bar = bar;
             Width = IslandView.CardWidth;
             HorizontalAlignment = HorizontalAlignment.Left;
             VerticalAlignment = VerticalAlignment.Top;
-            doubles = new[] { new Card(glass.Floating), new Card(glass.Floating) };
-            card = new Card(glass.Floating);
-            foreach (Card one in new[] { doubles[0], doubles[1], card }) Children.Add(one);
-            flyer.Visibility = Visibility.Hidden;
-            flyer.IsHitTestVisible = false;
-            flyer.RenderTransform = flyerPlace;
-            Children.Add(flyer);
+            Under.HorizontalAlignment = HorizontalAlignment.Left;
+            Under.VerticalAlignment = VerticalAlignment.Top;
+            Under.Children.Add(behind);
+            surfaces = new[] { card, flyer, fresh, hammer };
+            foreach (UIElement part in new UIElement[] { card, flyer, above, fresh, pad }) Children.Add(part);
 
-            StackPanel pills = new StackPanel();
-            pills.Orientation = Orientation.Horizontal;
-            pills.HorizontalAlignment = HorizontalAlignment.Center;
-            again = Pill(p, glass, "再抽一张", true, Tap);
+            pad.Width = PadWidth;
+            pad.Height = PadHeight;
+            pad.Visibility = Visibility.Hidden;
+            SetLeft(pad, (Width - PadWidth) / 2);
+            SetTop(pad, Above + (CardArt.Height - PadHeight) / 2);
+            WirePad();
+
+            again = Pill(p, glass, "再抽一张", true, Next);
             stick = Pill(p, glass, "贴到浮窗上", false, Peel);
-            foreach (Button b in new[] { again, stick, Pill(p, glass, "收下", false, Keep) }) pills.Children.Add(b);
-            row = new Grid();
-            row.Width = IslandView.CardWidth;
-            row.Visibility = Visibility.Hidden;
-            row.Children.Add(pills);
+            pills = Array.ConvertAll(new[] { again, stick, Pill(p, glass, "收下", false, Keep) }, pill => (FrameworkElement)new Border { Child = pill, RenderTransformOrigin = new Point(0.5, 0.5), Visibility = Visibility.Hidden });
+            grown = Array.ConvertAll(pills, pill => new ScaleTransform());
+            StackPanel line = new StackPanel();
+            line.Orientation = Orientation.Horizontal;
+            line.HorizontalAlignment = HorizontalAlignment.Center;
+            for (int i = 0; i < pills.Length; i++)
+            {
+                pills[i].RenderTransform = grown[i];
+                line.Children.Add(pills[i]);
+            }
+            Grid row = new Grid();
+            row.Width = Width;
+            row.Children.Add(line);
             SetTop(row, Reach - PillHeight);
             Children.Add(row);
 
-            ScaleTransform bump = new ScaleTransform(1, 1);
-            album.RenderTransform = bump;
-            album.RenderTransformOrigin = new Point(0.5, 0.5);
-            pop = new Spring(1, 0.3, 0.5, v => { bump.ScaleX = v; bump.ScaleY = v; });
-            clock = new Tween(k => Paint(k * length));
-            clock.Done += Next;
-            // 浮窗藏起来、换掉这一层时，动画没放完也直接收干净：不在看不见的时候接着动、接着抽，图也不留着。
-            IsVisibleChanged += delegate { if (!IsVisible) Reset(); };
+            loud = Ui.Glyph(24, 15, Ui.Line("M4 9.5v5h3.6l4.9 4v-13l-4.9 4z", p.Text, 1.8), Ui.Line("M16 9a4.2 4.2 0 0 1 0 6M18.7 6.3a8 8 0 0 1 0 11.4", p.Text, 1.8));
+            silent = Ui.Glyph(24, 15, Ui.Line("M4 9.5v5h3.6l4.9 4v-13l-4.9 4z", p.Text2, 1.8), Ui.Line("M16.5 9.5l5 5M21.5 9.5l-5 5", p.Text2, 1.8));
+            Grid speaker = new Grid();
+            speaker.Children.Add(loud);
+            speaker.Children.Add(silent);
+            mute = Round(p, glass, speaker, () =>
+            {
+                host.Settings.Muted = !host.Settings.Muted;
+                host.SaveSettings();
+                ShowMuted();
+            });
+            mute.Visibility = Visibility.Hidden;
+            SetLeft(mute, (Width + CardArt.Width) / 2 + MuteGap);
+            SetTop(mute, Above + CardArt.Height - PillHeight);
+            Children.Add(mute);
+            Children.Add(hammer);
+
+            blink = new DispatcherTimer(DispatcherPriority.Background);
+            blink.Tick += delegate
+            {
+                blink.Interval = TimeSpan.FromSeconds(random.Between(1.6, 3.4));
+                if (play.Now != Smash.Mode.Wait || DateTime.UtcNow - stirred > bored)
+                {
+                    blink.Stop();
+                    return;
+                }
+                play.Blink();
+                Run();
+            };
+            // 浮窗藏起来、换掉这一层时直接收干净：不在看不见的时候接着动，图也不留着。抽到的早就存好了。
+            IsVisibleChanged += delegate
+            {
+                if (IsVisible || play == null) return;
+                Release();
+                Notify();
+            };
         }
 
         static Button Pill(Palette p, GlassLook glass, string text, bool solid, Action action)
         {
             TextBlock label = Ui.Text(text, 12, solid ? p.Window : p.Text, FontWeights.Normal);
             label.Margin = new Thickness(14, 0, 14, 0);
-            Border surface = new Border();
-            surface.Height = PillHeight;
-            surface.CornerRadius = new CornerRadius(PillHeight / 2);
-            surface.Child = label;
-            Color ink = ((SolidColorBrush)p.Window).Color;
-            UIElement body;
+            Button b;
             if (solid)
             {
+                Border surface = new Border();
+                surface.Height = PillHeight;
+                surface.CornerRadius = new CornerRadius(PillHeight / 2);
+                surface.Child = label;
+                Color ink = ((SolidColorBrush)p.Window).Color;
                 Grid stack = new Grid();
                 stack.Children.Add(new GlassShadow(glass.Small) { Radius = PillHeight / 2 });
                 // 一圈细边：浅色时按钮是黑的，在黑色的桌面上靠它看出轮廓。
@@ -348,160 +497,308 @@ namespace SessionBoard
                     CornerRadius = surface.CornerRadius,
                 });
                 stack.Children.Add(surface);
-                body = stack;
+                b = Ui.Bare(stack);
+                Ui.Hover(b, surface, Color.FromArgb(28, ink.R, ink.G, ink.B), Color.FromArgb(56, ink.R, ink.G, ink.B));
+                Ui.Pressable(b);
+                b.Click += delegate { action(); };
             }
-            else
-            {
-                Glass pill = new Glass(glass.Small, PillHeight / 2);
-                pill.Content.Child = surface;
-                body = pill;
-            }
-            Button b = Ui.Bare(body);
+            else b = Round(p, glass, label, action);
             AutomationProperties.SetName(b, text);
             b.Margin = new Thickness(3.5, 0, 3.5, 0);
-            if (solid) Ui.Hover(b, surface, Color.FromArgb(28, ink.R, ink.G, ink.B), Color.FromArgb(56, ink.R, ink.G, ink.B));
-            else
-            {
-                Ui.Hover(b, surface, p.ToolHover, p.ToolPress);
-                ((Glass)body).Interactive(b);
-            }
+            return b;
+        }
+
+        /// <summary>一颗两头圆的玻璃按钮，至少是个正圆。</summary>
+        static Button Round(Palette p, GlassLook glass, FrameworkElement content, Action action)
+        {
+            Border surface = new Border();
+            surface.Height = PillHeight;
+            surface.MinWidth = PillHeight;
+            surface.CornerRadius = new CornerRadius(PillHeight / 2);
+            surface.Child = content;
+            Glass pill = new Glass(glass.Small, PillHeight / 2);
+            pill.Content.Child = surface;
+            Button b = Ui.Bare(pill);
+            Ui.Hover(b, surface, p.ToolHover, p.ToolPress);
+            pill.Interactive(b);
             Ui.Pressable(b);
             b.Click += delegate { action(); };
             return b;
         }
 
+        // ───────────────────────── 浮窗看的 ─────────────────────────
+
         public bool Active
         {
-            get { return stage != Stage.Idle; }
+            get { return play != null && play.Now != Smash.Mode.Idle; }
         }
 
         /// <summary>已经翻开、停着给人看。</summary>
         public bool IsOpen
         {
-            get { return stage == Stage.Open; }
+            get { return play != null && play.IsOpen; }
         }
 
-        /// <summary>卡还要在这里待着，不是正在收走。</summary>
+        /// <summary>这里还要有卡，不是收走了就完。</summary>
         public bool Stays
         {
-            get { return Active && stage != Stage.Keep && stage != Stage.Peel; }
+            get { return Active && !Peeling && (play.Now != Smash.Mode.Keep || play.Again); }
         }
 
         /// <summary>正把贴纸揭下来贴过去，工具条上还没换。</summary>
         public bool Peeling
         {
-            get { return stage == Stage.Peel; }
+            get { return play != null && play.Now == Smash.Mode.Peel; }
         }
 
-        /// <summary>开着的卡上的贴纸；没有卡，或者正在收走时是 null。</summary>
+        /// <summary>贴纸正抓在手里，工具条上贴着的那张先淡着。</summary>
+        public bool Grabbing
+        {
+            get { return play != null && play.Grabbing; }
+        }
+
+        /// <summary>抽到的贴纸；没有卡、还没砸，或者正在收走时是 null。</summary>
         public Sticker Shown
         {
-            get { return Stays ? pull.Last : null; }
+            get { return Stays && !play.Again ? play.Last : null; }
         }
 
-        double PixelScale
+        /// <summary>工具条这一刻被震得沉下去多少。</summary>
+        public double Sink
         {
-            get { return VisualTreeHelper.GetDpi(this).DpiScaleX; }
+            get { return play != null ? play.BarY : 0; }
         }
 
-        /// <summary>点小卡、点“再抽一张”：没有卡就抽；动画没放完就跳到翻开；已经翻开的先收下再抽。</summary>
+        /// <summary>工具条吸在屏幕的哪条边上。</summary>
+        public DockEdge Dock
+        {
+            set
+            {
+                dock = value;
+                if (play != null) play.Dock = value;
+            }
+        }
+
+        /// <summary>在这一层的 at 按下去是冲着卡来的，不是要拖浮窗。</summary>
+        public bool Claims(Point at)
+        {
+            return play != null && play.Claims(FromCenter(at));
+        }
+
+        Vector FromCenter(Point at)
+        {
+            return (Vector)at - center / scale;
+        }
+
+        // ───────────────────────── 开始、收走 ─────────────────────────
+
+        /// <summary>
+        /// 点小卡：没有卡就开始抽，卡还没碎就算砸一下，翻开了就抽下一张。刚翻开的一秒里不理：
+        /// 连着点小卡把它砸开的，多点的那几下不能把还没看清的收走、再抽掉一张。
+        /// </summary>
         public void Tap()
         {
-            if (stage == Stage.Keep || stage == Stage.Peel) return;
-            if (Active && !IsOpen)
+            if (Active && !play.Seen)
             {
-                Begin(Stage.Open);
+                play.Knock();
+                Run();
                 return;
             }
-            if (host.Cards.Ready == 0) return;
-            if (IsOpen) Leave(true);
-            else Draw();
+            Next();
         }
 
-        void Draw()
+        /// <summary>抽一张，翻开着的先收下。</summary>
+        void Next()
         {
-            Prepare(host.Cards.Draw());
-            from = Center(tiny);
-            Begin(Theme.ReducedMotion ? Stage.Open : Stage.Rise);
+            if (host.Cards.Ready == 0) return;
+            Prepare();
+            AutomationProperties.SetName(pad, "还没砸开的卡");
+            bar.Measure(play, this, (Point)(center / scale));
+            play.Start(Draw);
+            if (IsOpen) Opened();
+            pad.Visibility = Visibility.Visible;
+            ShowMute(true);
+            stirred = DateTime.UtcNow;
+            blink.Interval = TimeSpan.FromSeconds(2);
+            blink.Start();
+            Paint();
+            Run();
             Notify();
+        }
+
+        /// <summary>砸下第一锤，真的抽一张。图趁玻璃定住的那几帧画。</summary>
+        Pull Draw()
+        {
+            Pull pull = host.Cards.Draw();
+            chores.Clear();
+            later = null;
+            chores.Enqueue(() => Load(pull.First));
+            if (pull.Swap != null) chores.Enqueue(() => later = new CardFront(pull.Swap, cards, scale));
+            return pull;
+        }
+
+        void Load(Sticker sticker)
+        {
+            front = new CardFront(sticker, cards, scale);
+            shadow = null;
+        }
+
+        /// <summary>正面要露出来了：没画好的赶紧画好，换到的那张这时候顶上。</summary>
+        CardFront Front()
+        {
+            while (chores.Count > 0) chores.Dequeue()();
+            if (front.Sticker != play.Sticker)
+            {
+                front = later;
+                shadow = null;
+            }
+            play.Shrink = front.Shrink;
+            return front;
         }
 
         /// <summary>直接摆出一张翻开的卡：换了配色重建浮窗时接着开着，离屏渲染时也用它。</summary>
         public void Show(Sticker sticker)
         {
-            Prepare(new Pull { First = sticker });
-            Begin(Stage.Open, true);
+            Prepare();
+            Load(sticker);
+            play.Place(sticker);
+            pad.Visibility = Visibility.Visible;
+            ShowMute(true);
+            Opened();
+            Paint();
         }
 
         /// <summary>屏幕的缩放比例变了，图按新的重画。换配色时新的这一层先摆好卡才放进窗口，放进去的那一下也会走到这里。</summary>
         protected override void OnDpiChanged(DpiScale before, DpiScale now)
         {
             base.OnDpiChanged(before, now);
-            if (!Stays) return;
-            Prepare(pull);
-            if (IsOpen) Begin(Stage.Open, true);
+            if (play == null) return;
+            while (chores.Count > 0) chores.Dequeue()();
+            Fit();
+            if (front != null) Load(front.Sticker);
+            if (later != null) later = new CardFront(later.Sticker, cards, scale);
+            Paint();
         }
 
-        void Prepare(Pull next)
+        void Prepare()
         {
-            pull = next;
-            double scale = PixelScale;
-            Sprite[] sprites = CardArt.Sprites(new[] { pull.First, pull.Last });
-            backs = CardArt.Backs();
-            front = CardArt.Front(pull.First, sprites[0], scale);
-            swapFront = pull.Swap != null ? CardArt.Front(pull.Swap, sprites[1], scale) : null;
-            cell = CardArt.CellOnCard(sprites[1], scale);
-            // 左上角对齐到整像素，停着的时候卡上的格子和字都是清楚的。
-            rest = new Point(Math.Round((Width - CardArt.Width) / 2 * scale) / scale + CardArt.Width / 2, Math.Round(Above * scale) / scale + CardArt.Height / 2);
+            if (play != null) return;
+            CardArt.Open();
+            cards = CardArt.Read("cards.png");
+            rear = new CardRear(cards);
+            low = new Pixels(Smash.Columns, Smash.Rows);
+            top = new Pixels(Smash.Columns, Smash.Rows);
+            sound = new Sounds();
+            play = new Smash(sound, random) { Dock = dock, Still = Theme.ReducedMotion || Spring.Instant };
+            play.Stuck += () => bar.Stick(play.Sticker);
+            Fit();
+            ShowMuted();
         }
 
-        Point Center(FrameworkElement el)
+        /// <summary>按屏幕的缩放比例备好几块画面。卡的中心落在整像素上，停着的时候格子和字都是清楚的。</summary>
+        void Fit()
         {
-            return el.TranslatePoint(new Point(el.ActualWidth / 2, el.ActualHeight / 2), this);
+            scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+            center = new Vector(Math.Round(Width / 2 * scale), Math.Round((Above + CardArt.Height / 2) * scale));
+            card.Prepare(154, 198, scale);
+            fresh.Prepare(18, 22, scale);
+            hammer.Release();
+            flyer.Release();
         }
 
-        /// <summary>收下：卡飞进“打开完整窗口”。本来收好以后要接着抽的，也不抽了。</summary>
+        /// <summary>收下：砸开过的飞进“打开完整窗口”，一下都没砸的回到小卡里。</summary>
         public void Keep()
         {
-            drawAgain = false;
-            if (Stays) Leave(false);
+            if (!Stays) return;
+            play.Keep();
+            Leave();
         }
 
-        /// <param name="again">收好以后接着抽一张。</param>
-        void Leave(bool again)
+        /// <summary>卡走了，把剩下的动画放完；关了动画的话已经收好了，直接收干净。指针现在就还给底下的卡片。</summary>
+        void Leave()
         {
-            drawAgain = again;
-            popped = false;
-            left = card.At;
-            to = Center(album);
-            card.Show(swapFront ?? front);
-            tiny.Press(false);
-            Begin(Stage.Keep);
+            pad.Visibility = Visibility.Hidden;
+            ShowMute(false);
+            if (Active) Run();
+            else Release();
+            Notify();
+        }
+
+        /// <summary>吸着边、指针早就走了：翻开了的、还没砸过的收起来；砸到一半的等她自己从里面砸开，翻开了会再到这里来。</summary>
+        public void WindUp()
+        {
+            if (IsOpen || play.Sticker == null || play.Again)
+            {
+                Keep();
+                return;
+            }
+            play.Alone = true;
+            Run();
+        }
+
+        /// <summary>指针回来了，还是人来砸。</summary>
+        public void Resume()
+        {
+            if (play != null) play.Alone = false;
         }
 
         /// <summary>贴到浮窗上：贴纸从卡上揭下来，飞到工具条的一头。先存好再放动画。</summary>
         void Peel()
         {
             if (!IsOpen) return;
-            Sticker sticker = pull.Last;
-            host.Cards.Stick(sticker);
-            double scale = PixelScale;
-            Sprite sprite = CardArt.Sprites(new[] { sticker })[0];
-            double size = 2 * Math.Ceiling((Math.Max(sprite.Width, sprite.Height) / 2.0 + 2 * CardArt.Rim) * cell * scale) / scale;
-            flyer.Source = CardArt.Paint(size, size, scale, dc => CardArt.DrawSticker(dc, sprite, sticker.Tier, new Point(size / 2, size / 2), cell, CardArt.Rim * cell, 0, scale));
-            flyer.Width = size;
-            flyer.Height = size;
-            flyer.Visibility = Visibility.Visible;
-            card.Show(CardArt.Front(sticker, null, scale));
-            Begin(Stage.Peel);
-            Notify();
+            host.Cards.Stick(play.Sticker);
+            play.Peel();
+            Leave();
         }
 
-        void Reset()
+        void Opened()
         {
-            if (!Active) return;
-            clock.Stop();
-            End();
+            Sticker sticker = play.Sticker;
+            AutomationProperties.SetName(pad, Sticker.Tiers[sticker.Tier] + "，" + sticker.Name + "，" + sticker.Line);
+            pills[0].Visibility = host.Cards.Ready > 0 ? Visibility.Visible : Visibility.Collapsed;
+            pills[1].Visibility = host.Cards.Stuck != sticker ? Visibility.Visible : Visibility.Collapsed;
+            pills[2].Visibility = Visibility.Visible;
+        }
+
+        /// <summary>声音的开关只在有卡的时候在。系统里关了动画就直接翻开，什么声音都没有，用不着它。</summary>
+        void ShowMute(bool on)
+        {
+            Ui.Show(mute, on && !Theme.ReducedMotion, IsVisible);
+        }
+
+        void ShowMuted()
+        {
+            bool muted = host.Settings.Muted;
+            sound.Muted = muted || play.Still;
+            loud.Visibility = muted ? Visibility.Hidden : Visibility.Visible;
+            silent.Visibility = muted ? Visibility.Visible : Visibility.Hidden;
+            mute.ToolTip = muted ? "打开声音" : "静音";
+            AutomationProperties.SetName(mute, (string)mute.ToolTip);
+        }
+
+        void Release()
+        {
+            Stop();
+            blink.Stop();
+            sound.Hush();
+            chores.Clear();
+            play = null;
+            sound = null;
+            bar.Rest();
+            if (Sinking != null) Sinking();
+            low = top = null;
+            cards = new Picture();
+            rear = null;
+            front = later = null;
+            shadow = null;
+            foreach (Surface surface in surfaces) surface.Release();
+            behind.Release();
+            above.Release();
+            pad.Visibility = Visibility.Hidden;
+            foreach (FrameworkElement pill in pills) pill.Visibility = Visibility.Hidden;
+            ShowMute(false);
+            // 这些图加起来有好几 MB，等定时的回收要三秒，这期间接着再抽，两份都占着。等窗口换掉画面、不再用它们了就收。
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => GC.Collect(2, GCCollectionMode.Forced, false)));
         }
 
         void Notify()
@@ -509,373 +806,190 @@ namespace SessionBoard
             if (Changed != null) Changed();
         }
 
-        // ───────────────────────── 一段接一段 ─────────────────────────
+        // ───────────────────────── 指针 ─────────────────────────
 
-        /// <param name="instant">直接画成这一段放完的样子。</param>
-        void Begin(Stage next, bool instant = false)
+        void WirePad()
         {
-            stage = next;
-            length = Length(next);
-            if (next != Stage.Merge) foreach (Card one in doubles) one.Show(null);
-            if (next == Stage.Open)
+            pad.MouseLeftButtonDown += (s, e) =>
             {
-                card.Show(swapFront ?? front);
-                AutomationProperties.SetName(card, Sticker.Tiers[pull.Last.Tier] + "，" + pull.Last.Name + "，" + pull.Last.Line);
-                again.Visibility = host.Cards.Ready > 0 ? Visibility.Visible : Visibility.Collapsed;
-                stick.Visibility = host.Cards.Stuck != pull.Last ? Visibility.Visible : Visibility.Collapsed;
-                tiny.Press(false);
-                Sparks.Light(pull.Last.Tier, TranslatePoint(rest, Sparks), random);
-            }
-            clock.Play(instant || Theme.ReducedMotion ? 0 : length * 1000);
-        }
-
-        double Length(Stage of)
-        {
-            switch (of)
+                Point at = e.GetPosition(this);
+                if (!Claims(at)) return;
+                pad.CaptureMouse();
+                play.Down(FromCenter(at));
+                Stir();
+                e.Handled = true;
+            };
+            pad.MouseMove += (s, e) =>
             {
-                case Stage.Rise: return RiseTime;
-                case Stage.Climb: return ClimbTime + HoldTime;
-                case Stage.Flip:
-                case Stage.Turn: return FlipTime;
-                case Stage.Merge: return MergeTime;
-                case Stage.Keep: return KeepTime;
-                case Stage.Peel: return PeelTime;
-                default: return Sparks.CountOf(pull.Last.Tier) > 0 ? SparksTime : PillsTime;
-            }
-        }
-
-        double ClimbTime
-        {
-            get { return pull.First.Tier == 0 ? WhiteTime : climbTimes.Take(pull.First.Tier).Sum(); }
-        }
-
-        void Next()
-        {
-            switch (stage)
+                // 卡一动，WPF 会拿原来的位置再报一次；只认真的挪了的，不然没人碰它也停不下来。
+                Point at = e.GetPosition(this);
+                if (play == null || at == seen) return;
+                seen = at;
+                play.Move(FromCenter(at));
+                Stir();
+            };
+            pad.MouseEnter += delegate { if (!play.Still) sound.Wake(); };
+            pad.MouseLeave += delegate
             {
-                case Stage.Rise: Begin(Stage.Climb); break;
-                case Stage.Climb: Begin(Stage.Flip); break;
-                case Stage.Flip: Begin(pull.Swap != null ? Stage.Merge : Stage.Open); break;
-                case Stage.Merge: Begin(Stage.Turn); break;
-                case Stage.Turn: Begin(Stage.Open); break;
-                case Stage.Open:
-                    Sparks.Clear();
-                    Notify();
-                    break;
-                case Stage.Keep:
-                    End();
-                    if (drawAgain) Draw();
-                    break;
-                case Stage.Peel:
-                    stuck.Sticker = pull.Last;
-                    End();
-                    break;
-            }
+                // 别的窗口盖过来又走开，指针回到原处也算挪了，锤子才会再出来。
+                seen = new Point(double.NaN, double.NaN);
+                if (play == null || pad.IsMouseCaptured) return;
+                play.Out();
+                Run();
+            };
+            // 松手，或者按着的时候指针被别的窗口抢走了。
+            pad.MouseLeftButtonUp += delegate { pad.ReleaseMouseCapture(); };
+            pad.LostMouseCapture += delegate { LetGo(); };
         }
 
-        void End()
+        /// <summary>松手。抓着贴纸到了浮窗跟前的，就贴上。</summary>
+        void LetGo()
         {
-            stage = Stage.Idle;
-            card.Show(null);
-            foreach (Card one in doubles) one.Show(null);
-            flyer.Visibility = Visibility.Hidden;
-            flyer.Source = null;
-            row.Visibility = Visibility.Hidden;
-            Sparks.Clear();
-            tiny.Press(false);
-            backs = null;
-            front = null;
-            swapFront = null;
-            Notify();
+            if (play == null) return;
+            bool stays = Stays;
+            play.Up();
+            if (!pad.IsMouseOver) play.Out();
+            if (Stays == stays)
+            {
+                Run();
+                return;
+            }
+            host.Cards.Stick(play.Sticker);
+            Leave();
+        }
+
+        void Stir()
+        {
+            stirred = DateTime.UtcNow;
+            blink.Start();
+            Run();
         }
 
         // ───────────────────────── 每一帧 ─────────────────────────
 
-        static double Between(double a, double b, double t)
+        /// <summary>至少走一帧；还有东西在动就一直走，都停了自己停。</summary>
+        void Run()
         {
-            return a + (b - a) * t;
+            if (running || play == null) return;
+            running = true;
+            Frames.Run(this);
         }
 
-        static double Unit(double t)
+        void Stop()
         {
-            return Math.Max(0, Math.Min(1, t));
+            if (!running) return;
+            running = false;
+            Frames.Stop(this);
         }
 
-        /// <summary>冲过头一点再回来。</summary>
-        static double Overshoot(double t)
-        {
-            double r = Unit(t) - 1;
-            return 1 + 2.1 * r * r * r + 1.1 * r * r;
-        }
+        /// <summary>只有卡和特效在动时不用通知别人；工具条、按钮停下来的那一帧还要再通知一次。</summary>
+        public bool InPlace { get; private set; }
 
-        void Paint(double t)
+        public void Step(double dt)
         {
-            switch (stage)
+            if (!running) return;
+            pending += dt;
+            InPlace = true;
+            if (pending < Pace) return;
+            dt = pending;
+            pending = 0;
+            Smash.Mode before = play.Now;
+            bool opened = IsOpen, struck = play.Sticker != null;
+            // 砸中的那一帧要抽、要存，声音也要赶紧出来；图留到后面几帧画。
+            if (chores.Count > 0) chores.Dequeue()();
+            bar.Measure(play, this, (Point)(center / scale));
+            play.Step(dt);
+            sound.Send();
+            bool calm = play.InPlace;
+            InPlace = calm && still;
+            still = calm;
+            if (IsOpen && !opened) Opened();
+            Paint();
+            bool changed = IsOpen != opened || play.Sticker != null != struck || play.Now != before && play.Now == Smash.Mode.Idle;
+            if (!play.Busy)
             {
-                case Stage.Rise: PaintRise(t); break;
-                case Stage.Climb: PaintClimb(t); break;
-                case Stage.Flip: PaintTurn(t, backs[pull.First.Tier], front); break;
-                case Stage.Merge: PaintMerge(t); break;
-                case Stage.Turn: PaintTurn(t, front, swapFront); break;
-                case Stage.Open: PaintOpen(t); break;
-                case Stage.Keep: PaintKeep(t); break;
-                case Stage.Peel: PaintPeel(t); break;
-            }
-        }
-
-        void PaintRise(double t)
-        {
-            double e = Overshoot(t / RiseTime);
-            double q = Ui.EaseOut(Unit(t / RiseTime));
-            double size = Between(TinySize, 1, e);
-            card.Show(backs[0]);
-            card.Place(new Point(Between(from.X, rest.X, q), Between(from.Y, rest.Y, e)), size, size, -9 * (1 - q), 1);
-            tiny.Press(t < 0.3);
-        }
-
-        void PaintClimb(double t)
-        {
-            int tier = 0;
-            double since = t;
-            while (tier < pull.First.Tier && since >= climbTimes[tier]) since -= climbTimes[tier++];
-            double size = tier > 0 ? 1 + (0.022 + 0.006 * tier) * Math.Exp(-since * 13) : 1;
-            card.Show(backs[tier]);
-            card.Place(rest, size, size, 0, 1);
-        }
-
-        void PaintTurn(double t, ImageSource before, ImageSource after)
-        {
-            double degrees = t < 0.14 ? 90 * Math.Pow(t / 0.14, 1.6) : Between(90, 180, Overshoot((t - 0.14) / 0.28));
-            card.Show(degrees > 90 ? after : before);
-            card.Place(rest, Math.Max(0.01, Math.Abs(Math.Cos(degrees * Math.PI / 180))), 1, 0, 1);
-        }
-
-        void PaintMerge(double t)
-        {
-            double r = Unit((t - 0.5) / 0.24);
-            double open = Ui.EaseOut(Unit(t / 0.26)) * (1 - r * r);
-            for (int i = 0; i < doubles.Length; i++)
-            {
-                int side = i == 0 ? -1 : 1;
-                doubles[i].Show(front);
-                doubles[i].Place(rest + new Vector(side * 34, 3) * open, 1, 1, side * 7 * open, 1);
-            }
-            // 合到一起的那一下，前面这张鼓一下。
-            double size = r < 1 ? 1 : 1 + 0.05 * Math.Exp(-(t - 0.74) * 30);
-            card.Place(rest, size, size, 0, 1);
-        }
-
-        void PaintOpen(double t)
-        {
-            card.Place(rest, 1, 1, 0, 1);
-            double ready = Unit((t - 0.05) / (PillsTime - 0.05));
-            row.Opacity = ready;
-            row.Visibility = ready > 0 ? Visibility.Visible : Visibility.Hidden;
-            lit = t;
-            Sparks.Paint(t);
-        }
-
-        void PaintKeep(double t)
-        {
-            double k = Unit(t / 0.28);
-            double e = k * k * k;
-            card.Place(left.Center + (to - left.Center) * e, Between(left.Across, 0.05, e), Between(left.Down, 0.05, e), Between(left.Degrees, 10, e), 1 - Unit((k - 0.8) / 0.2));
-            FadeAround(t);
-            if (popped || t < 0.24) return;
-            popped = true;
-            pop.Throw(1.18, 1, 0);
-        }
-
-        void PaintPeel(double t)
-        {
-            double k = Unit((t - 0.06) / 0.3);
-            double size = 1 - 0.05 * k;
-            card.Place(rest + new Vector(0, 13 * k * k), size, size, 0, 1 - k);
-            FadeAround(t);
-
-            // 工具条正给贴纸让地方，两头还在动，所以每一帧都重新看要落到哪里。
-            Point start = rest + (CardArt.OnCard - new Point(CardArt.Width / 2, CardArt.Height / 2));
-            Point end = stuck.TranslatePoint(new Point(), this);
-            double u = Unit((t - 0.08) / 0.4);
-            double e = u < 0.5 ? 4 * u * u * u : 1 - Math.Pow(2 - 2 * u, 3) / 2;
-            double arc = Math.Sin(e * Math.PI);
-            double lifted = 1 + 0.07 * Math.Sin(Unit(t / 0.16) * Math.PI);
-            double pressed = t > 0.48 ? 1.16 - 0.16 * Unit((t - 0.48) / 0.12) : 1;
-            double scale = Between(1, 1 / cell, e) * lifted * pressed;
-            Point at = start + (end - start) * e - new Vector(0, 30 * arc);
-            Matrix m = Matrix.Identity;
-            m.Translate(-flyer.Width / 2, -flyer.Height / 2);
-            m.Scale(scale, scale);
-            m.Rotate(-14 * arc);
-            m.Translate(at.X, at.Y);
-            flyerPlace.Matrix = m;
-        }
-
-        /// <summary>卡收走的时候按钮淡出，还没散完的火花赶在这一段里散完。</summary>
-        void FadeAround(double t)
-        {
-            Sparks.Paint(Between(lit, SparksTime, t / length));
-            row.Opacity = Math.Min(row.Opacity, 1 - Unit(t / 0.12));
-            if (row.Opacity <= 0) row.Visibility = Visibility.Hidden;
-        }
-
-        /// <summary>一张卡的中心在哪里，横竖各放大多少（翻面时横着变窄），转了多少度。</summary>
-        struct Pose
-        {
-            public Point Center;
-            public double Across;
-            public double Down;
-            public double Degrees;
-        }
-
-        /// <summary>一张卡：影子和图一起放大、转动。</summary>
-        sealed class Card : Grid
-        {
-            readonly Image face = new Image();
-            readonly MatrixTransform place = new MatrixTransform();
-
-            /// <summary>现在的样子。</summary>
-            public Pose At { get; private set; }
-
-            public Card(GlassSkin skin)
-            {
-                Width = CardArt.Width;
-                Height = CardArt.Height;
-                Visibility = Visibility.Hidden;
-                RenderTransform = place;
-                RenderOptions.SetBitmapScalingMode(face, BitmapScalingMode.NearestNeighbor);
-                face.Stretch = Stretch.Fill;
-                Children.Add(new GlassShadow(skin) { Radius = 8 });
-                Children.Add(face);
-            }
-
-            protected override AutomationPeer OnCreateAutomationPeer()
-            {
-                return new FrameworkElementAutomationPeer(this);
-            }
-
-            /// <summary>换一面；null 是藏起来。</summary>
-            public void Show(ImageSource image)
-            {
-                if (face.Source == image) return;
-                face.Source = image;
-                Visibility = image != null ? Visibility.Visible : Visibility.Hidden;
-            }
-
-            public void Place(Point center, double across, double down, double degrees, double opacity)
-            {
-                At = new Pose { Center = center, Across = across, Down = down, Degrees = degrees };
-                Matrix m = Matrix.Identity;
-                m.Translate(-Width / 2, -Height / 2);
-                m.Scale(across, down);
-                m.Rotate(degrees);
-                m.Translate(center.X, center.Y);
-                place.Matrix = m;
-                Opacity = opacity;
-            }
-        }
-    }
-
-    /// <summary>翻开紫的和更高的卡时，从卡边上往外散的四角星。越来越小，一格一格地缩，都落在整格上。</summary>
-    sealed class Sparks : FrameworkElement
-    {
-        static readonly int[] counts = { 0, 0, 0, 26, 34, 46, 72 };
-        static readonly Brush[][] inks =
-        {
-            Inks("#9A5CF6", "#D9BCFF", "#FFFFFF"),
-            Inks("#F2483D", "#FFB1A3", "#FFFFFF"),
-            Inks("#FFC629", "#FFF3A8", "#FFFFFF"),
-            CardArt.Rainbow.Select(color => (Brush)Theme.Solid(color)).ToArray(),
-        };
-
-        struct Spark
-        {
-            public Point From;
-            public Vector Way;
-            public double Far;
-            /// <summary>四个角开始时伸出去几格。</summary>
-            public int Arm;
-            public double Life;
-            public Brush Ink;
-        }
-
-        readonly DrawingVisual drawn = new DrawingVisual();
-        Spark[] sparks = new Spark[0];
-
-        public Sparks()
-        {
-            HorizontalAlignment = HorizontalAlignment.Left;
-            VerticalAlignment = VerticalAlignment.Top;
-            IsHitTestVisible = false;
-            RenderOptions.SetEdgeMode(drawn, EdgeMode.Aliased);
-            AddVisualChild(drawn);
-        }
-
-        static Brush[] Inks(params string[] colors)
-        {
-            return colors.Select(color => (Brush)Theme.Solid(Theme.Hex(color))).ToArray();
-        }
-
-        protected override int VisualChildrenCount
-        {
-            get { return 1; }
-        }
-
-        protected override Visual GetVisualChild(int index)
-        {
-            return drawn;
-        }
-
-        public static int CountOf(int tier)
-        {
-            return counts[tier];
-        }
-
-        /// <summary>以卡的中心为准，沿着卡边排好一圈，等着往外散。</summary>
-        public void Light(int tier, Point center, Random random)
-        {
-            sparks = new Spark[counts[tier]];
-            for (int i = 0; i < sparks.Length; i++)
-            {
-                double angle = i * 2 * Math.PI / sparks.Length + random.NextDouble() * 0.4;
-                Vector way = new Vector(Math.Cos(angle), Math.Sin(angle));
-                double edge = Math.Min(CardArt.Width / 2 / Math.Abs(way.X), CardArt.Height / 2 / Math.Abs(way.Y));
-                Brush[] colors = inks[tier - 3];
-                sparks[i] = new Spark
+                Stop();
+                if (!Active) Release();
+                else if (IsOpen)
                 {
-                    From = center + way * edge * 0.94,
-                    Way = way,
-                    Far = 14 + random.NextDouble() * 52,
-                    Arm = new[] { 1, 2, 2, 3 }[random.Next(4)],
-                    Life = 0.5 + random.NextDouble() * 0.45,
-                    Ink = colors[random.Next(colors.Length)],
-                };
-            }
-        }
-
-        public void Paint(double t)
-        {
-            using (DrawingContext dc = drawn.RenderOpen())
-            {
-                foreach (Spark spark in sparks)
-                {
-                    double k = t / spark.Life;
-                    if (k >= 1) continue;
-                    Point at = spark.From + spark.Way * spark.Far * Ui.EaseOut(k);
-                    double x = Math.Round(at.X);
-                    double y = Math.Round(at.Y);
-                    double arm = Math.Round(spark.Arm * (1 - k * k));
-                    dc.DrawRectangle(spark.Ink, null, new Rect(x - arm, y, 2 * arm + 1, 1));
-                    dc.DrawRectangle(spark.Ink, null, new Rect(x, y - arm, 1, 2 * arm + 1));
-                    if (arm > 1) dc.DrawRectangle(spark.Ink, null, new Rect(x - 1, y - 1, 3, 3));
+                    // 翻开着放多久都行，这两块大图用不着了，再要用时重新备。
+                    hammer.Release();
+                    flyer.Release();
                 }
             }
+            if (changed) Notify();
         }
 
-        public void Clear()
+        void Paint()
         {
-            sparks = new Spark[0];
-            Paint(0);
+            play.Paint(low, top);
+            Vector quake = play.Quake;
+            Vector at = center + new Vector(Pixels.Round(quake.X * scale), Pixels.Round(quake.Y * scale));
+            double left = at.X / scale - Smash.CenterX * PixelLayer.Cell, up = Math.Round(at.Y - Smash.CenterY * PixelLayer.Cell * scale) / scale;
+            behind.Show(low, left, up);
+            above.Show(top, left, up);
+
+            Smash.Pose pose = play.Card;
+            if (pose.Opacity <= 0) card.Hide();
+            else if (play.Rear) card.Show(at, new Surface.Layer(rear.Show(play), pose));
+            else if (play.Apart == 0) card.Show(at, new Surface.Layer(Front().Show(play), pose));
+            else
+            {
+                // 凑够三张重复的：两张旧的从后面滑出来，再合回去。
+                Sheet sheet = Front().Show(play);
+                Smash.Pose one = pose, other = pose;
+                one.At += new Vector(-34, 3) * play.Apart;
+                one.Turn -= 7 * play.Apart;
+                other.At += new Vector(34, 3) * play.Apart;
+                other.Turn += 7 * play.Apart;
+                card.Show(at, new Surface.Layer(sheet, one), new Surface.Layer(sheet, other), new Surface.Layer(sheet, pose));
+            }
+
+            Smash.Flight fly = play.Flyer;
+            if (fly.Size > 0) ShowFlyer(at, fly);
+            else flyer.Hide();
+            Smash.Flight hit = play.Hammer;
+            if (hit.Size > 0)
+            {
+                if (hammer.Room == 0) hammer.Prepare(118, 118, scale);
+                hammer.Show(at, new Surface.Layer(rear.Mallet, hit.Pose));
+            }
+            else hammer.Hide();
+            if (play.Fresh > 0) fresh.Show(at, new Surface.Layer(rear.Fresh, new Smash.Flight { At = Smash.FreshAt, Size = play.Fresh }.Pose));
+            else fresh.Hide();
+
+            for (int i = 0, shown = 0; i < pills.Length; i++)
+            {
+                if (pills[i].Visibility == Visibility.Collapsed) continue;
+                double size = play.Pill(shown++);
+                pills[i].Visibility = size > 0 ? Visibility.Visible : Visibility.Hidden;
+                grown[i].ScaleX = grown[i].ScaleY = size;
+            }
+            Cursor cursor = play.Now == Smash.Mode.Wait ? Cursors.None : IsOpen ? Cursors.Hand : Cursors.Arrow;
+            if (pad.Cursor != cursor)
+            {
+                pad.Cursor = cursor;
+                if (pad.IsMouseOver) Mouse.UpdateCursor();
+            }
+            bar.Apply(play);
+            if (!InPlace && Sinking != null) Sinking();
+        }
+
+        void ShowFlyer(Vector at, Smash.Flight fly)
+        {
+            CardFront face = Front();
+            // 最大的时候是卡上的 1.7 倍，还在转。
+            if (flyer.Room < 1.72 * face.Reach) flyer.Prepare(1.72 * face.Reach, 1.72 * face.Reach, scale);
+            Surface.Layer sticker = new Surface.Layer(face.Fly(fly.Inked), fly.Pose);
+            if (!fly.Held)
+            {
+                flyer.Show(at, sticker);
+                return;
+            }
+            if (shadow == null) shadow = face.Shadow();
+            Smash.Pose under = fly.Pose;
+            under.At.Y += 9;
+            flyer.Show(at, new Surface.Layer(shadow, under), sticker);
         }
     }
 }

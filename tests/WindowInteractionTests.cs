@@ -48,6 +48,7 @@ namespace SessionBoard
             QuotaGauges();
             UsageView();
             CardOnToolbar();
+            SmashOnToolbar();
             StickerOnToolbar();
             StickerAlbum();
             TaskbarIcon();
@@ -339,6 +340,36 @@ namespace SessionBoard
                 glass.Arrange(new Rect(0, 0, width, 36));
             }
             Check(glass.ActualWidth == 300, "玻璃从很窄变宽时投影都画得出来");
+
+            // 工具条贴上贴纸、小卡回来的时候会变宽变窄。
+            System.Collections.IList sheets = (System.Collections.IList)typeof(GlassShadow).GetField("recent", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            GlassShadow shadow = new GlassShadow(glass.Skin) { Radius = 18 };
+            // 下面按一格一个像素画出来比，投影也要按 100% 的缩放算。
+            VisualTreeHelper.SetRootDpi(shadow, new DpiScale(1, 1));
+            object sheet = null;
+            bool shared = true, joined = true;
+            for (double width = 170; width < 320; width += 7)
+            {
+                shadow.Measure(new Size(width, 36));
+                shadow.Arrange(new Rect(40, 40, width, 36));
+                sheet = sheet ?? sheets[0];
+                shared &= sheets[0] == sheet;
+                RenderTargetBitmap picture = new RenderTargetBitmap((int)width + 80, 116, 96, 96, PixelFormats.Pbgra32);
+                picture.Render(shadow);
+                int stride = picture.PixelWidth * 4, middle = picture.PixelWidth / 2;
+                byte[] pixels = new byte[stride * 116];
+                picture.CopyPixels(pixels, stride, 0);
+                Func<int, int, int> dark = (x, y) => pixels[y * stride + x * 4 + 3];
+                joined &= dark(middle, 78) > 5;
+                for (int y = 0; y < 116; y++)
+                {
+                    // 算的时候四舍五入，两边可以差一级。
+                    for (int x = 0; x < middle; x++) joined &= Math.Abs(dark(x, y) - dark(picture.PixelWidth - 1 - x, y)) < 2;
+                    for (int x = middle - 4; x < middle + 4; x++) joined &= Math.Abs(dark(x, y) - dark(middle, y)) < 2;
+                }
+            }
+            Check(shared, "玻璃变宽变窄时，投影一直用同一张图");
+            Check(joined, "图的两头各取一半，左右对称，中间接得上");
         }
 
         /// <summary>今天的 token 用量写成数字，现在的速度由转速表指着：完整窗口放在最下面，浮窗放在工具条上。</summary>
@@ -594,16 +625,6 @@ namespace SessionBoard
             Check(!stage.Active && tray.Visibility == Visibility.Visible, "卡开着时打开卡片区，先收下卡");
             island.Close();
 
-            click.Invoke(tiny, null);
-            long ready = host.Cards.Ready;
-            Spring.Instant = false;
-            click.Invoke(FindNamed(island, "再抽一张"), null);
-            island.Open();
-            ((Tween)typeof(CardStage).GetField("clock", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(stage)).Step(1);
-            Spring.Instant = true;
-            Check(!stage.Active && host.Cards.Ready == ready, "点了再抽一张，前一张还在往回收时打开卡片区，就不抽了");
-            island.Close();
-
             // 没有 WS_VISIBLE，不会出现在屏幕上。
             using (HwndSource window = new HwndSource(new HwndSourceParameters("card") { WindowStyle = 0 }))
             {
@@ -629,6 +650,167 @@ namespace SessionBoard
             island.ShowUsage();
             click.Invoke(tiny, null);
             Check(!stage.Active && host.Cards.Ready == 0 && Equals(tiny.ToolTip, "还差 5.00 亿"), "没攒够时点了不抽，提示写着还差多少");
+            host.DeleteData();
+        }
+
+        /// <summary>
+        /// 砸窗的动画放着的时候，什么时候算抽了一张、什么时候收走。画面自己一帧一帧推，不等屏幕刷新；声音一直关着。
+        /// 除了卡，别的动画都直接到位。
+        /// </summary>
+        static void SmashOnToolbar()
+        {
+            if (Theme.ReducedMotion)
+            {
+                Console.WriteLine("SKIP 这台电脑关了动画效果，砸窗的动画不放");
+                return;
+            }
+            FakeHost host = new FakeHost(Session("smash", Group.Running));
+            host.Settings.Muted = true;
+            StartCollecting(host);
+            IslandView island = new IslandView(host, null, Theme.Current, false, null);
+            island.ShowUsage();
+            CardStage stage = Descendants(island).OfType<CardStage>().Single();
+            StuckSticker stuck = Descendants(island).OfType<StuckSticker>().Single();
+            Button tiny = Ancestors(Descendants(island).OfType<TinyCard>().Single()).OfType<Button>().First();
+            BindingFlags inner = BindingFlags.Instance | BindingFlags.NonPublic;
+            Func<Smash> play = () => (Smash)typeof(CardStage).GetField("play", inner).GetValue(stage);
+            Func<bool> moving = () => (bool)typeof(CardStage).GetField("running", inner).GetValue(stage);
+            Action<Button> press = button =>
+            {
+                Spring.Instant = false;
+                click.Invoke(button, null);
+                Spring.Instant = true;
+            };
+            Func<double, Func<bool>, bool> within = (seconds, done) =>
+            {
+                for (double t = 0; t < seconds && !done(); t += 1 / 60.0) stage.Step(1 / 60.0);
+                return done();
+            };
+            Func<bool> waiting = () => stage.Active && play().Now == Smash.Mode.Wait;
+            Func<bool> gone = () => !stage.Active;
+            // 点小卡就是砸一下，砸到翻开。
+            Func<bool> open = () => within(30, () =>
+            {
+                if (waiting()) press(tiny);
+                return stage.IsOpen;
+            });
+            Point middle = new Point(IslandView.CardWidth / 2, 162);
+            double low = island.ContentBottom, bare = island.ToolbarWidth;
+
+            press(tiny);
+            Check(within(2, waiting) && host.Cards.Ready == 10 && Equals(tiny.ToolTip, "可以抽 10 张") && stage.Shown == null, "卡掉下来等着砸，还没抽");
+            Check(stage.Claims(middle) && !stage.Claims(new Point(middle.X, 340)), "按在卡上是砸，不拖浮窗");
+            Button mute = FindNamed(island, "打开声音");
+            click.Invoke(mute, null);
+            Check(Shown(mute) && !host.Settings.Muted && AutomationProperties.GetName(mute) == "静音", "声音的开关在卡旁边，点一下打开");
+            click.Invoke(mute, null);
+            Check(host.Settings.Muted && AutomationProperties.GetName(mute) == "打开声音", "再点一下静音");
+            within(12, () => !moving());
+            Check(!moving() && stage.Active, "没人碰，就停着不动，不占处理器");
+            island.Open();
+            Check(!Shown(mute) && within(1, gone) && host.Cards.Ready == 10 && island.ContentBottom > low, "没砸就打开卡片区，卡收回去，一张都没花");
+            island.Close();
+
+            press(tiny);
+            within(2, waiting);
+            press(tiny);
+            Check(within(1, () => host.Cards.Ready == 9) && !stage.IsOpen && host.Cards.Owns(stage.Shown) && Equals(tiny.ToolTip, "可以抽 9 张"), "第一锤砸到玻璃就抽好、存下了，卡还没翻开");
+            Check(open() && host.Cards.Ready == 9, "接着砸到翻开，还是这一张");
+            press(tiny);
+            within(0.3, () => false);
+            press(tiny);
+            Check(stage.IsOpen && host.Cards.Ready == 9, "刚翻开时多点的几下不算，不会没看清就收走再抽");
+            within(9, () => !moving());
+            Check(!moving() && stage.IsOpen && Shown(FindNamed(island, "再抽一张")) && Shown(FindNamed(island, "收下")), "翻开以后动画放完就停，按钮都在");
+            Check(new[] { "hammer", "flyer" }.All(name => ((Surface)typeof(CardStage).GetField(name, inner).GetValue(stage)).Room == 0), "翻开停着的时候，锤子和飞的贴纸那两块大图不留着");
+            press(FindNamed(island, "再抽一张"));
+            within(0.1, () => false);
+            UIElement pad = (UIElement)typeof(CardStage).GetField("pad", inner).GetValue(stage);
+            Check(Shown(pad), "接着抽，指针还归卡管");
+            island.Open();
+            Check(!Shown(pad) && play() != null, "卡一开始收，指针就还给底下的会话卡片，不等动画放完");
+            Check(within(3, gone) && host.Cards.Ready == 9, "点了再抽一张，前一张还在收时打开卡片区，就不抽了");
+            island.Close();
+            within(5, () => play() == null);
+            Check(play() == null && !moving(), "都收好了，图也放掉");
+
+            press(tiny);
+            FieldInfo clock = typeof(Smash).GetField("real", inner);
+            int beats = 0, drawn = 0;
+            while (!waiting() && beats < 300)
+            {
+                double was = (double)clock.GetValue(play());
+                stage.Step(1 / 144.0);
+                beats++;
+                if ((double)clock.GetValue(play()) != was) drawn++;
+                else Check(stage.InPlace, "没画的那一拍不用通知别人");
+            }
+            Check(drawn == beats / 2 && beats / 144.0 > 0.26 && beats / 144.0 < 0.3, "144Hz 的屏幕隔一次刷新画一次，快慢不变 " + beats);
+            Check(open(), "再抽一张砸开");
+            Sticker got = stage.Shown;
+            press(FindNamed(island, "贴到浮窗上"));
+            Check(host.Cards.Stuck == got && stuck.Sticker == null && within(1, gone) && stuck.Sticker == got && island.ToolbarWidth > bare, "贴到浮窗上：先存好，飞到了再露出来，工具条加长");
+            host.Cards.Stick(null);
+            foreach (bool still in new[] { false, true })
+            {
+                within(5, () => play() == null);
+                Spring.Instant = still;
+                host.Settings.Muted = false;
+                stage.Show(got);
+                Check(((Sounds)typeof(CardStage).GetField("sound", inner).GetValue(stage)).Muted == still, still ? "关了动画就不出声" : "没静音就有声音");
+                host.Settings.Muted = true;
+                Spring.Instant = true;
+                Smash card = play();
+                Action run = () =>
+                {
+                    typeof(CardStage).GetMethod("Run", inner).Invoke(stage, null);
+                    within(0.5, () => false);
+                };
+                // 走起来才量得到工具条上贴在哪。
+                run();
+                card.Down(new Vector(10, 0));
+                card.Move(new Vector(40, 40));
+                run();
+                island.ShowUsage();
+                Check(stuck.Opacity < 1, "手里抓着贴纸时刷新用量，工具条上那张还是淡的");
+                FieldInfo lowered = typeof(SpinLayers).GetField("lowered", BindingFlags.Static | BindingFlags.NonPublic);
+                Check((bool)lowered.GetValue(null), "手里抓着贴纸时，工具条上的转圈在它底下");
+                card.Move(card.Spot);
+                run();
+                typeof(CardStage).GetMethod("LetGo", inner).Invoke(stage, null);
+                Check(host.Cards.Stuck == got && within(1, gone) && stuck.Sticker == got, "把贴纸拖过去松手也贴上" + (still ? "，关了动画也一样" : ""));
+                Check(!(bool)lowered.GetValue(null), "贴好以后转圈回到最上面");
+                host.Cards.Stick(null);
+                island.ShowUsage();
+            }
+
+            island.SetDocked(DockEdge.Top, true);
+            MethodInfo retract = typeof(IslandView).GetMethod("Retract", inner);
+            press(tiny);
+            within(2, waiting);
+            long ready = host.Cards.Ready;
+            retract.Invoke(island, null);
+            Check(within(1, gone) && host.Cards.Ready == ready, "吸边时没砸就走开，卡收回去");
+            press(tiny);
+            within(2, waiting);
+            press(tiny);
+            within(1, () => host.Cards.Ready == ready - 1);
+            retract.Invoke(island, null);
+            Check(stage.Active && within(20, () => stage.IsOpen), "砸了一下就走开，她自己从里面砸开");
+            retract.Invoke(island, null);
+            Check(within(1, gone) && host.Cards.Ready == ready - 1, "给人看过再收");
+            island.SetDocked(DockEdge.None, true);
+
+            // 没有 WS_VISIBLE，不会出现在屏幕上。
+            using (HwndSource window = new HwndSource(new HwndSourceParameters("smash") { WindowStyle = 0 }))
+            {
+                window.RootVisual = island;
+                press(tiny);
+                within(2, waiting);
+                bool was = moving();
+                window.RootVisual = null;
+                Check(was && play() == null && !moving(), "正抽着浮窗就藏起来：直接收干净，不在看不见的时候接着动");
+            }
             host.DeleteData();
         }
 

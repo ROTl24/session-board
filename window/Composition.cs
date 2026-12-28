@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -87,9 +88,10 @@ namespace SessionBoard
     static class SpinLayers
     {
         static readonly Dictionary<Window, ISpinLayer> layers = new Dictionary<Window, ISpinLayer>();
-        /// <summary>看得见、但所在窗口还没有合成层的转圈：WPF 会在窗口句柄建好之前就让内容可见。</summary>
-        static readonly HashSet<Spinner> waiting = new HashSet<Spinner>();
+        /// <summary>看得见的转圈。WPF 会在窗口句柄建好之前就让内容可见，合成层建好以后要回头找它们。</summary>
+        static readonly HashSet<Spinner> visible = new HashSet<Spinner>();
         static bool reported;
+        static bool lowered;
 
         /// <summary>窗口有了句柄之后调用。已经显示出来的转圈随即搬到合成层上。</summary>
         public static void Attach(Window window, IntPtr hwnd, Action<string> note)
@@ -107,17 +109,28 @@ namespace SessionBoard
                 note("转圈改由窗口自己画（合成层不可用）：" + e.GetType().Name + ": " + e.Message);
                 return;
             }
-            foreach (Spinner spinner in new List<Spinner>(waiting))
+            foreach (Spinner spinner in visible.ToArray())
             {
                 if (Window.GetWindow(spinner) == window) spinner.Refresh();
             }
         }
 
-        /// <summary>转圈自己画着、在等合成层时登记；有了合成层或不再显示时注销。</summary>
-        public static void Wait(Spinner spinner, bool on)
+        /// <summary>转圈显示出来时登记，不再显示时注销。</summary>
+        public static void Track(Spinner spinner, bool on)
         {
-            if (on) waiting.Add(spinner);
-            else waiting.Remove(spinner);
+            if (on) visible.Add(spinner);
+            else visible.Remove(spinner);
+        }
+
+        /// <summary>合成层在整个窗口上面。有东西要从转圈上面过的时候，转圈先由窗口自己画，才会被它盖住。</summary>
+        public static bool Lowered
+        {
+            set
+            {
+                if (value == lowered) return;
+                lowered = value;
+                foreach (Spinner spinner in visible.ToArray()) spinner.Refresh();
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -130,7 +143,7 @@ namespace SessionBoard
         {
             Window window = Window.GetWindow(element);
             ISpinLayer layer;
-            return window != null && layers.TryGetValue(window, out layer) ? layer : null;
+            return !lowered && window != null && layers.TryGetValue(window, out layer) ? layer : null;
         }
     }
 

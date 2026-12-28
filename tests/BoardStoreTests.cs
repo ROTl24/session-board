@@ -68,8 +68,11 @@ namespace SessionBoard
             settings.Chosen[Tool.T3] = true;
             settings.Chosen[Tool.Codex] = false;
             settings.View = "usage";
+            Check(!settings.Muted, "抽卡默认有声音");
+            settings.Muted = true;
             settings.Save();
             settings = Settings.Load(root);
+            Check(settings.Muted, "静音了下次启动还是静音");
             Check(settings.Shows(Tool.T3, now, now) && !settings.Shows(Tool.Codex, now, now) && !settings.Counts(Tool.Codex), "勾过、去掉过的保留到下次启动");
             Check(settings.Chosen.Count == 2 && settings.View == "usage", "没动过的不写进去；停在哪一页也记着");
             Write(root, "window.json", "{\"view\":\"别的\",\"tools\":{\"codex\":1,\"cursor\":true}}");

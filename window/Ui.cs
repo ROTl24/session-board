@@ -667,8 +667,8 @@ namespace SessionBoard
                 if (layer != null) layer.Add(this);
             }
             drawing.Visibility = layer != null ? Visibility.Hidden : Visibility.Visible;
+            SpinLayers.Track(this, active);
             bool spin = active && layer == null;
-            SpinLayers.Wait(this, spin);
             if (spin == spinning) return;
             spinning = spin;
             WpfSpin.Use(island, spin);
@@ -759,6 +759,12 @@ namespace SessionBoard
             if (handler != null) handler();
         }
 
+        /// <summary>有动画在跑，只在原地动的也算。</summary>
+        public static bool Running
+        {
+            get { return running.Count > 0; }
+        }
+
         /// <summary>从下一帧起每帧推进它，直到 Stop。</summary>
         internal static void Run(IAnimated item)
         {
@@ -813,22 +819,29 @@ namespace SessionBoard
 
         static void Tick(double at)
         {
-            queued = 0;
-            if (!ticking) return;
-            double dt = Step(at) / 1000;
-            if (running.Count == 0)
+            // 这一拍做完才接下一拍：做得比屏幕刷新还慢的时候，先接就会一拍接一拍地占着界面线程，重画和点击都轮不上。
+            try
             {
-                ticking = false;
-                return;
+                if (!ticking) return;
+                double dt = Step(at) / 1000;
+                if (running.Count == 0)
+                {
+                    ticking = false;
+                    return;
+                }
+                // 推进中动画可能停下、也可能接着启动别的动画：按这一帧开始时的名单推进，新启动的下一帧再动。
+                bool moved = false;
+                foreach (IAnimated item in running.ToArray())
+                {
+                    item.Step(dt);
+                    moved |= !item.InPlace;
+                }
+                if (moved) Notify();
             }
-            // 推进中动画可能停下、也可能接着启动别的动画：按这一帧开始时的名单推进，新启动的下一帧再动。
-            bool moved = false;
-            foreach (IAnimated item in running.ToArray())
+            finally
             {
-                item.Step(dt);
-                moved |= !item.InPlace;
+                queued = 0;
             }
-            if (moved) Notify();
         }
 
         /// <summary>

@@ -467,7 +467,7 @@ namespace SessionBoard
         /// 停下来以后完整回收，大块的也挪到一起，要停几毫秒，这时没有东西在动，看不出来。
         /// </summary>
         readonly DispatcherTimer tidy;
-        /// <summary>tidy 上次到点以后，界面又动过：有动画，或者改了窗口大小。</summary>
+        /// <summary>tidy 上次到点以后，界面又动过：有东西挪了位置，或者改了窗口大小。</summary>
         bool moved;
         bool quitting;
 
@@ -481,7 +481,7 @@ namespace SessionBoard
             tidy = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromSeconds(3) };
             tidy.Tick += delegate
             {
-                if (moved)
+                if (moved || Frames.Running)
                 {
                     moved = false;
                     GC.Collect(2, GCCollectionMode.Forced, false);

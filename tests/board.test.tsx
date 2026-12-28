@@ -485,6 +485,12 @@ const SOURCES = [
   'Cards.cs',
   'CardArt.cs',
   'CardStage.cs',
+  'CardFace.cs',
+  'Pixels.cs',
+  'Bits.cs',
+  'Smash.cs',
+  'SmashPaint.cs',
+  'Sound.cs',
   'StickerPage.cs',
 ]
 const WINMD = 'C:\\Windows\\System32\\WinMetadata'
@@ -555,6 +561,7 @@ test('第一次打开独立窗口：用 csc 编译到临时文件，改名成 ex
     expect.stringMatching(/^\/win32icon:.*\\window\\app\.ico$/),
     expect.stringMatching(/^\/resource:.*\\window\\stickers\.png,stickers\.png$/),
     expect.stringMatching(/^\/resource:.*\\window\\cards\.png,cards\.png$/),
+    expect.stringMatching(/^\/resource:.*\\window\\smash\.png,smash\.png$/),
     expect.stringMatching(/^\/resource:.*\\window\\names\.ttf,names\.ttf$/),
     `/r:${CSC_DIR}\\WPF\\PresentationFramework.dll`,
     `/r:${CSC_DIR}\\WPF\\PresentationCore.dll`,
@@ -595,7 +602,7 @@ test('换了图标、贴纸、卡面或者字体会重新编译', async ($, on) 
   const { files, host } = windowsHost(on)
   await openWindow($)
 
-  for (const [i, name] of ['app.ico', 'stickers.png', 'cards.png', 'names.ttf'].entries()) {
+  for (const [i, name] of ['app.ico', 'stickers.png', 'cards.png', 'smash.png', 'names.ttf'].entries()) {
     files.disk.set(files.looks.find(path => path.endsWith(`/window/${name}`)) ?? '', `新的 ${name}`)
     await openWindow($)
     expect(host.runs.filter(isCsc)).toHaveLength(i + 2)

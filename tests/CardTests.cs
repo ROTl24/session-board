@@ -123,6 +123,7 @@ namespace SessionBoard
                     Sticker nearest = Sticker.All.FirstOrDefault(sticker => sticker.Tier > pull.First.Tier && sticker.Condition == null && !had.Contains(sticker));
                     bool due = again && spare[pull.First.Tier] >= 3 && nearest != null;
                     Check(due == (pull.Swap != null), "凑够三张重复的才换");
+                    Check(pull.Fresh == (!again || due), "最后拿到手的那张以前没有，才算新的");
                     if (!due) continue;
                     spare[pull.First.Tier] -= 3;
                     Check(pull.Swap.Tier == nearest.Tier && pull.Swap.Condition == null && had.Add(pull.Swap), "换来的是最近的高一档里还没有的");

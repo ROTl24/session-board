@@ -221,12 +221,16 @@ namespace SessionBoard
             public Rect Area;
         }
 
-        /// <summary>最近算出的几张。卡片都一样大，共用一张；工具条变形时每帧一个大小，旧的随后丢掉。</summary>
+        /// <summary>最近算出的几张。卡片都一样大，共用一张；工具条收起、展开时每帧一个高度，旧的随后丢掉。</summary>
         static readonly List<Sheet> recent = new List<Sheet>();
         const int Keep = 6;
+        /// <summary>够宽的玻璃，图的宽度取它的整数倍（DIP）：工具条变宽变窄时一直用同一张。</summary>
+        const double Room = 160;
 
         readonly GlassSkin skin;
-        readonly ImageBrush brush = new ImageBrush();
+        /// <summary>左右两半各用一个画刷，图是同一张。</summary>
+        readonly ImageBrush left = new ImageBrush { ViewportUnits = BrushMappingMode.Absolute };
+        readonly ImageBrush right = new ImageBrush { ViewportUnits = BrushMappingMode.Absolute };
         double radius;
 
         public GlassShadow(GlassSkin skin)
@@ -235,6 +239,8 @@ namespace SessionBoard
             // 贴图不插值：在处理器上画，插值要慢五倍，展开卡片时一大半时间花在这里。停稳的玻璃对齐整像素，画出来一样；
             // 动的时候投影最多偏半个像素，它本来就是糊的，看不出来。
             RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
+            // 左右两半接着的地方不抗锯齿：落在半个像素上时，两边各画半透明的一列，会叠出一条浅线。
+            RenderOptions.SetEdgeMode(this, EdgeMode.Aliased);
             IsHitTestVisible = false;
         }
 
@@ -252,7 +258,7 @@ namespace SessionBoard
         /// <summary>深浅，0 到 1。改的是画刷的透明度，不用为它多垫一层。</summary>
         public double Level
         {
-            set { brush.Opacity = value; }
+            set { left.Opacity = right.Opacity = value; }
         }
 
         protected override void OnDpiChanged(DpiScale before, DpiScale now)
@@ -263,15 +269,26 @@ namespace SessionBoard
 
         protected override void OnRender(DrawingContext dc)
         {
-            if (skin.Shadows.Length == 0 || RenderSize.Width <= 0 || RenderSize.Height <= 0) return;
+            double width = RenderSize.Width;
+            double height = RenderSize.Height;
+            if (skin.Shadows.Length == 0 || width <= 0 || height <= 0) return;
             double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
-            Sheet sheet = recent.Find(x => x.Skin == skin && x.Size == RenderSize && x.Radius == radius && x.Scale == scale);
-            if (sheet == null) sheet = Draw(skin, RenderSize, radius, scale);
+            // 离两头够远的地方，投影每一列都一样。玻璃比这宽，就从宽一些的图的两头各取一半，不用每个宽度算一张。
+            double ends = 2 * skin.Shadows.Max(s => Math.Max(radius, Inset(s)) + Blur.Tail * s.Blur / 3);
+            Size size = new Size(width < ends ? width : Math.Ceiling(Math.Ceiling(width / Room) * Room * scale) / scale, height);
+            Sheet sheet = recent.Find(x => x.Skin == skin && x.Size == size && x.Radius == radius && x.Scale == scale);
+            if (sheet == null) sheet = Draw(skin, size, radius, scale);
             else recent.Remove(sheet);
             recent.Insert(0, sheet);
             if (recent.Count > Keep) recent.RemoveAt(Keep);
-            brush.ImageSource = sheet.Image;
-            dc.DrawRectangle(brush, null, sheet.Area);
+            left.ImageSource = right.ImageSource = sheet.Image;
+            Rect area = sheet.Area;
+            double middle = Math.Round(width * scale / 2) / scale;
+            double spare = Math.Round((size.Width - width) * scale) / scale;
+            left.Viewport = area;
+            right.Viewport = Rect.Offset(area, -spare, 0);
+            dc.DrawRectangle(left, null, new Rect(area.TopLeft, new Point(middle, area.Bottom)));
+            dc.DrawRectangle(right, null, new Rect(new Point(middle, area.Top), right.Viewport.BottomRight));
         }
 
         static Sheet Draw(GlassSkin skin, Size size, double radius, double scale)
@@ -347,7 +364,7 @@ namespace SessionBoard
         sealed class Blur
         {
             /// <summary>标准正态分布的累积函数，从 -Tail 到 Tail，每 1 分成 Steps 格。</summary>
-            const int Tail = 4;
+            public const int Tail = 4;
             const int Steps = 128;
             static readonly double[] phi = Cumulative();
 

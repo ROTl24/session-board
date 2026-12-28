@@ -103,6 +103,8 @@ namespace SessionBoard
     {
         public Sticker First;
         public Sticker Swap;
+        /// <summary>最后拿到手的那张以前没有。</summary>
+        public bool Fresh;
 
         public Sticker Last
         {
@@ -251,7 +253,8 @@ namespace SessionBoard
             drawn++;
             Pull pull = new Pull { First = Next() };
             int tier = pull.First.Tier;
-            if (!Take(pull.First) && ++spare[tier] >= SwapFor)
+            pull.Fresh = Take(pull.First);
+            if (!pull.Fresh && ++spare[tier] >= SwapFor)
             {
                 Sticker[] missing = Sticker.All.Where(sticker => sticker.Tier > tier && sticker.Condition == null && !owned.Contains(sticker)).ToArray();
                 if (missing.Length > 0)
@@ -259,7 +262,7 @@ namespace SessionBoard
                     spare[tier] -= SwapFor;
                     Sticker[] nearest = missing.Where(sticker => sticker.Tier == missing[0].Tier).ToArray();
                     pull.Swap = nearest[random.Next(nearest.Length)];
-                    Take(pull.Swap);
+                    pull.Fresh = Take(pull.Swap);
                 }
             }
             Save();

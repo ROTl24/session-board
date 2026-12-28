@@ -1187,6 +1187,8 @@ namespace SessionBoard
         public bool Pinned;
         public bool IdleOpen;
         public bool IslandStarred;
+        /// <summary>抽卡不出声。</summary>
+        public bool Muted;
         /// <summary>浮窗玻璃的通透程度。</summary>
         public Clarity Glass = Clarity.Regular;
         /// <summary>
@@ -1253,6 +1255,7 @@ namespace SessionBoard
                 s.Pinned = Json.Bool(d, "pinned");
                 s.IdleOpen = Json.Bool(d, "idleOpen");
                 s.IslandStarred = Json.Bool(d, "islandStarred");
+                s.Muted = Json.Bool(d, "muted");
                 switch (Json.Str(d, "glass"))
                 {
                     case "clear": s.Glass = Clarity.Clear; break;
@@ -1300,6 +1303,7 @@ namespace SessionBoard
             d["pinned"] = Pinned;
             d["idleOpen"] = IdleOpen;
             d["islandStarred"] = IslandStarred;
+            d["muted"] = Muted;
             d["glass"] = Glass.ToString().ToLowerInvariant();
             d["islandHidden"] = IslandHidden;
             if (Chosen.Count > 0) d["tools"] = Chosen.ToDictionary(pair => Tools.Key(pair.Key), pair => (object)pair.Value);

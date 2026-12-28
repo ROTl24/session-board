@@ -11,7 +11,7 @@
 | `peers/<旧文件键>.json` | 对应会话的插件 | 最新活动（停下来问人时是它问的问题）、回复首行（新一轮开始时清空）与轮次身份；只在窗口开着时写，没有变化时 15～20 秒续写一次；30 秒内的记录才视为存活 |
 | `requests-v2/<session>/<turn>.stop` | 原生窗口 | 只由指定会话的指定轮次消费 |
 | `board.json`、`stars.json` | 旧版兼容输入 | 新版继续读取，但不再用它们发布新列表或新关注操作 |
-| `window.json` | 原生窗口 | 窗口位置、形态、看哪一页（`view`：`all`、`starred`、`usage`、`stickers`）、用户勾过或去掉过的工具（`tools`，如 `{"t3":true,"codex":false}`，没动过的不写），以及从浮窗移除的会话 ID（`islandHidden`）；与列表成功时间无关 |
+| `window.json` | 原生窗口 | 窗口位置、形态、看哪一页（`view`：`all`、`starred`、`usage`、`stickers`）、用户勾过或去掉过的工具（`tools`，如 `{"t3":true,"codex":false}`，没动过的不写）、抽卡静不静音（`muted`），以及从浮窗移除的会话 ID（`islandHidden`）；与列表成功时间无关 |
 | `quota.json` | 会话插件 | Claude 订阅的剩余额度，见[额度](#剩余额度) |
 | `quota-antigravity.json` | 原生窗口 | `agy usage --json` 上一次成功的输出，原样存着；文件的修改时间就是读到的时间 |
 | `agy-home/` | 原生窗口运行的 `agy` | 给它当用户目录的空目录，见[额度](#剩余额度)；下次运行前删掉重建 |

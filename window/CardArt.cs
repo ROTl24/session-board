@@ -121,14 +121,29 @@ namespace SessionBoard
         }
     }
 
+    /// <summary>解开的一张图，颜色是预乘过透明度的 ARGB。</summary>
+    struct Picture
+    {
+        public int Width;
+        public int[] Pixels;
+    }
+
+    /// <summary>要印到卡上的一样东西，和它的左上角离卡的左上角几个像素。</summary>
+    struct Print
+    {
+        public int Left;
+        public int Top;
+        public int Width;
+        public int Height;
+        public int[] Pixels;
+    }
+
     /// <summary>画卡和贴纸。图和名字用的字体都嵌在程序里，用到时才解开；图用完就放掉，字体留着。</summary>
     static class CardArt
     {
-        /// <summary>一张卡的大小（DIP）。卡面的图是 50×70 格，一格 4 DIP，在常见的缩放比例下都是整数个像素。</summary>
+        /// <summary>一张卡的大小（DIP）。</summary>
         public const double Width = 200;
         public const double Height = 280;
-        const int FaceColumns = 50;
-        const int FaceRows = 70;
         /// <summary>stickers.png 里一张贴纸占的格子数，和一行有几张。</summary>
         const int SheetCell = 40;
         const int SheetColumns = 8;
@@ -144,29 +159,28 @@ namespace SessionBoard
             return typeof(CardArt).Assembly.GetManifestResourceStream(name);
         }
 
-        static BitmapSource Picture(string name)
+        static BitmapSource Decode(string name)
         {
             using (Stream stream = Resource(name)) return new PngBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0];
         }
 
-        /// <summary>各档卡的背面，从低到高。</summary>
-        public static ImageSource[] Backs()
+        public static Picture Read(string name)
         {
-            BitmapSource cards = Picture("cards.png");
-            return Enumerable.Range(0, Sticker.Tiers.Length).Select(tier => Face(cards, tier, true)).ToArray();
+            BitmapSource image = Decode(name);
+            return new Picture { Width = image.PixelWidth, Pixels = PixelsOf(image) };
         }
 
-        static ImageSource Face(BitmapSource cards, int tier, bool back)
+        static int[] PixelsOf(BitmapSource image)
         {
-            CroppedBitmap face = new CroppedBitmap(cards, new Int32Rect(tier * FaceColumns, back ? FaceRows : 0, FaceColumns, FaceRows));
-            face.Freeze();
-            return face;
+            int[] pixels = new int[image.PixelWidth * image.PixelHeight];
+            new FormatConvertedBitmap(image, PixelFormats.Pbgra32, null, 0).CopyPixels(pixels, image.PixelWidth * 4, 0);
+            return pixels;
         }
 
         /// <summary>这几张贴纸的像素画。图靠在自己那一格的左上角，右边和下面空着的裁掉。</summary>
         public static Sprite[] Sprites(IEnumerable<Sticker> stickers)
         {
-            BitmapSource sheet = Picture("stickers.png");
+            BitmapSource sheet = Decode("stickers.png");
             return stickers.Select(sticker =>
             {
                 int[] all = new int[SheetCell * SheetCell];
@@ -285,31 +299,68 @@ namespace SessionBoard
         /// <summary>白边有几格宽。</summary>
         public const double Rim = 1.6;
 
-        /// <summary>sticker 的卡的正面；sprite 是 null 时只画卡，贴纸已经揭走了。</summary>
-        public static BitmapSource Front(Sticker sticker, Sprite sprite, double scale)
+        /// <summary>卡上印的字：名字、章里那个字、那句话。</summary>
+        public static Print[] Prints(Sticker sticker, double scale)
         {
-            return Paint(Width, Height, scale, dc =>
+            return new[]
             {
-                dc.DrawImage(Face(Picture("cards.png"), sticker.Tier, false), new Rect(0, 0, Width, Height));
-                if (sprite != null)
+                Printed(new Rect(20, 14, 134, 40), scale, dc => DrawLetters(dc, sticker.Name, 26, new Point(24, 34), 0)),
+                Printed(new Rect(148, 16, 36, 36), scale, dc => DrawLetters(dc, Sticker.Tiers[sticker.Tier], 26, new Point(166, 34), 0.5)),
+                Printed(new Rect(8, 226, 184, 32), scale, dc =>
                 {
-                    double cell = CellOnCard(sprite, scale);
-                    DrawSticker(dc, sprite, sticker.Tier, OnCard, cell, Rim * cell, 0, scale);
-                }
-                DrawLetters(dc, sticker.Name, 26, new Point(24, 34), 0);
-                DrawLetters(dc, Sticker.Tiers[sticker.Tier], 26, new Point(166, 34), 0.5);
-                FormattedText line = new FormattedText(sticker.Line, System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    new Typeface(Ui.Font, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal), sticker.Line.Length > 11 ? 13.5 : 14, ink, null, TextFormattingMode.Display, scale);
-                // 句号只占左下角，按整个字宽居中看着偏左，往右补一点。
-                double x = 100 - line.Width / 2 + (sticker.Line.EndsWith("。") ? 3 : 0);
-                dc.DrawText(line, new Point(Math.Round(x * scale) / scale, Math.Round((242 - line.Height / 2) * scale) / scale));
-            });
+                    FormattedText line = new FormattedText(sticker.Line, System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                        new Typeface(Ui.Font, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal), sticker.Line.Length > 11 ? 13.5 : 14, ink, null, TextFormattingMode.Display, scale);
+                    // 句号只占左下角，按整个字宽居中看着偏左，往右补一点。
+                    double x = 100 - line.Width / 2 + (sticker.Line.EndsWith("。") ? 3 : 0);
+                    dc.DrawText(line, new Point(Math.Round(x * scale) / scale, Math.Round((242 - line.Height / 2) * scale) / scale));
+                }),
+            };
+        }
+
+        /// <summary>只把 at 这一块画成图，坐标还是从卡的左上角算。</summary>
+        static Print Printed(Rect at, double scale, Action<DrawingContext> draw)
+        {
+            int left = (int)Math.Round(at.X * scale), top = (int)Math.Round(at.Y * scale);
+            return Placed(left, top, Paint(at.Width, at.Height, scale, dc =>
+            {
+                dc.PushTransform(new TranslateTransform(-left / scale, -top / scale));
+                draw(dc);
+                dc.Pop();
+            }));
+        }
+
+        static Print Placed(int left, int top, BitmapSource image)
+        {
+            return new Print { Left = left, Top = top, Width = image.PixelWidth, Height = image.PixelHeight, Pixels = PixelsOf(image) };
+        }
+
+        /// <summary>卡上的贴纸，白边外面没有等级色：卡本身就是那个颜色。</summary>
+        public static Print Art(Sticker sticker, Sprite sprite, double scale)
+        {
+            double cell = CellOnCard(sprite, scale);
+            BitmapSource image = Cut(sprite, sticker.Tier, null, cell, Rim * cell, 0, scale);
+            return Placed((int)Math.Round(OnCard.X * scale) - image.PixelWidth / 2, (int)Math.Round(OnCard.Y * scale) - image.PixelHeight / 2, image);
+        }
+
+        /// <summary>一个字画在 size 见方的格子正中，字号 height：哪些格子上有墨。</summary>
+        public static bool[] Letter(string text, int height, int size)
+        {
+            Open();
+            Geometry shape = letters.GetGlyphOutline(letters.CharacterToGlyphMap[text[0]], height, height);
+            Rect all = shape.Bounds;
+            int[] pixels = PixelsOf(Paint(size, size, 1, dc =>
+            {
+                dc.PushTransform(new TranslateTransform((size - all.Width) / 2 - all.X, (size - all.Height) / 2 - all.Y));
+                dc.DrawGeometry(ink, null, shape);
+                dc.Pop();
+            }));
+            return Array.ConvertAll(pixels, color => (color >> 24 & 255) > 110);
         }
 
         /// <summary>用卡上的那种字写一行，竖着以 at 居中，横着从 at 开始（align 是 0）或者以它居中（0.5）。</summary>
         static void DrawLetters(DrawingContext dc, string text, double size, Point at, double align)
         {
-            if (letters == null) letters = Letters();
+            Open();
             ushort[] glyphs = text.Select(c => letters.CharacterToGlyphMap[c]).ToArray();
             double x = at.X - align * glyphs.Sum(glyph => letters.AdvanceWidths[glyph]) * size;
             double baseline = at.Y - letters.Height * size / 2 + letters.Baseline * size;
@@ -322,16 +373,20 @@ namespace SessionBoard
             }
         }
 
-        /// <summary>WPF 只认得文件和“包”里的字体：把嵌着的字体放进一个内存里的包，按包里的地址打开它。</summary>
-        static GlyphTypeface Letters()
+        /// <summary>
+        /// 把卡上用的字体打开。要二十来毫秒，动画开始前先叫一次，免得放到一半卡一下。
+        /// WPF 只认得文件和“包”里的字体：把嵌着的字体放进一个内存里的包，按包里的地址打开它。
+        /// </summary>
+        public static void Open()
         {
+            if (letters != null) return;
             Package package = Package.Open(new MemoryStream(), FileMode.Create, FileAccess.ReadWrite);
             Uri part = new Uri("/names.ttf", UriKind.Relative);
             using (Stream from = Resource("names.ttf"))
             using (Stream to = package.CreatePart(part, "application/x-font-ttf").GetStream()) from.CopyTo(to);
             Uri id = new Uri("session-board:cards");
             PackageStore.AddPackage(id, package);
-            return new GlyphTypeface(PackUriHelper.Create(id, part));
+            letters = new GlyphTypeface(PackUriHelper.Create(id, part));
         }
     }
 }

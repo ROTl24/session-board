@@ -118,6 +118,12 @@ const WINDOW_SOURCES = [
   'Cards.cs',
   'CardArt.cs',
   'CardStage.cs',
+  'CardFace.cs',
+  'Pixels.cs',
+  'Bits.cs',
+  'Smash.cs',
+  'SmashPaint.cs',
+  'Sound.cs',
   'StickerPage.cs',
 ] as const
 /** 窗口程序的清单（按每块显示器的缩放比例画），编译时嵌进 exe，内容也算进构建号。 */
@@ -125,7 +131,7 @@ const WINDOW_MANIFEST = 'app.manifest'
 /** 窗口程序的图标，由 tools/icon/build.js 画出来，同样嵌进 exe、算进构建号。 */
 const WINDOW_ICON = 'app.ico'
 /** 抽卡用的图和字体，嵌进 exe，程序里按文件名取；同样算进构建号。 */
-const WINDOW_RESOURCES = ['stickers.png', 'cards.png', 'names.ttf'] as const
+const WINDOW_RESOURCES = ['stickers.png', 'cards.png', 'smash.png', 'names.ttf'] as const
 /** csc.exe 在 Windows 目录下的位置：先 64 位，再 32 位。 */
 const CSC_DIRS = [
   'Microsoft.NET\\Framework64\\v4.0.30319',
