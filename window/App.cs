@@ -27,6 +27,8 @@ namespace SessionBoard
         long[] UsageOn(DateTime day);
         /// <summary>显示着的工具里，有订阅额度的那几个。</summary>
         IList<ToolQuota> Quotas { get; }
+        /// <summary>攒着的卡和抽到的贴纸。</summary>
+        Cards Cards { get; }
         /// <summary>这台电脑上找到的工具，和显示不显示。</summary>
         IDictionary<Tool, bool> Found { get; }
         void Choose(Tool tool, bool shown);
@@ -62,6 +64,8 @@ namespace SessionBoard
         public string Island = "open";
         public string View = "all";
         public bool IdleOpen;
+        /// <summary>贴纸册里点开哪一张。</summary>
+        public string Pick;
         public Clarity Glass = Clarity.Regular;
         /// <summary>完整窗口的列表往下滚多少（DIP），看标题栏的玻璃。</summary>
         public double Scroll;
@@ -90,6 +94,7 @@ namespace SessionBoard
                     case "--theme": o.Dark = next == "dark"; i++; break;
                     case "--island": o.Island = next; i++; break;
                     case "--view": o.View = next; i++; break;
+                    case "--pick": o.Pick = next; i++; break;
                     case "--glass": o.Glass = next == "clear" ? Clarity.Clear : next == "frosted" ? Clarity.Frosted : Clarity.Regular; i++; break;
                     case "--scale": o.Scale = double.Parse(next, System.Globalization.CultureInfo.InvariantCulture); i++; break;
                     case "--width": o.Width = double.Parse(next, System.Globalization.CultureInfo.InvariantCulture); i++; break;
@@ -284,6 +289,7 @@ namespace SessionBoard
 
         public readonly Settings Settings;
         public readonly BoardStore Store;
+        public readonly Cards Cards;
         readonly ToolSessions sessions;
         readonly UsageMeter meter;
         readonly UsageHistory history;
@@ -299,6 +305,7 @@ namespace SessionBoard
             Settings = settings;
             this.dispatcher = dispatcher;
             Store = new BoardStore(o.Data, dispatcher);
+            Cards = new Cards(o.Data, new Random(), note);
             sessions = new ToolSessions(o.Home, dispatcher, note);
             Follow();
             List<UsageSource> sources = UsageSource.Find(o.Projects, o.Home);
@@ -309,7 +316,9 @@ namespace SessionBoard
             timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromSeconds(3) };
             timer.Tick += delegate
             {
-                if (quotas.Look() | history.Look()) Changed();
+                bool changed = quotas.Look() | history.Look();
+                Collect();
+                if (changed) Changed();
                 quotas.Ask(Clock.Now());
                 history.Fill(DateTime.Now);
             };
@@ -350,6 +359,7 @@ namespace SessionBoard
             {
                 // Codex 的额度是和用量一起读到的。
                 quotas.Look();
+                Collect();
                 Changed();
             };
             quotas.Changed += () => Changed();
@@ -365,6 +375,21 @@ namespace SessionBoard
             meter.Dispose();
             history.Dispose();
             timer.Stop();
+        }
+
+        /// <summary>抽卡按所有工具用掉的 token 攒，去掉了的工具也算：去掉只是不显示。</summary>
+        void Collect()
+        {
+            if (meter.Current == null) return;
+            long now = Clock.Now();
+            Cards.Collect(meter.Day, meter.Current.Sum(usage => usage.Total), history.Days, new Moment
+            {
+                Now = now,
+                Rows = Store.Snapshot.Rows,
+                Stale = Store.IsStale(now),
+                PerMinute = Usage.Value.PerMinute,
+                Quotas = Quotas,
+            });
         }
 
         void Follow()
@@ -473,6 +498,7 @@ namespace SessionBoard
         public Usage? Usage { get { return data.Usage; } }
         public long[] UsageOn(DateTime day) { return data.UsageOn(day); }
         public IList<ToolQuota> Quotas { get { return data.Quotas; } }
+        public Cards Cards { get { return data.Cards; } }
         public IDictionary<Tool, bool> Found { get { return data.Found; } }
         public bool Quitting { get { return quitting; } }
 
@@ -649,6 +675,7 @@ namespace SessionBoard
             public Usage? Usage { get { return data.Usage; } }
             public long[] UsageOn(DateTime day) { return data.UsageOn(day); }
             public IList<ToolQuota> Quotas { get { return data.Quotas; } }
+            public Cards Cards { get { return data.Cards; } }
             public IDictionary<Tool, bool> Found { get { return data.Found; } }
             public void Choose(Tool tool, bool shown) { }
             public bool Quitting { get { return false; } }
@@ -752,9 +779,10 @@ namespace SessionBoard
 
                 Size size = new Size(width, height);
                 Layout(scene, size);
-                if (full != null && o.Scroll > 0)
+                if (full != null && (o.Scroll > 0 || o.Pick != null))
                 {
                     full.ScrollTo(o.Scroll);
+                    if (o.Pick != null) full.PickSticker(o.Pick);
                     Layout(scene, size);
                 }
                 if (island != null)

@@ -35,6 +35,8 @@ test('演示目录只能改写自身数据；切换场景清理旧 peer', () => 
     return ids
   }
   assert.deepEqual(codex(), ['demo-users', 'demo-gateway', 'demo-ci'])
+  const rules = fs.readFileSync(path.resolve(__dirname, '../window/Cards.cs'), 'utf8')
+  assert.ok(read('cards.json').owned.every(key => rules.includes(`"${key}"`)), '抽到过的贴纸窗口都认得')
   const days = read('usage-days.json').claude
   assert.ok(Object.keys(days.days).length > 200 && Object.keys(days.days).every(day => day <= days.through), '过去每天的用量到昨天为止')
   fs.writeFileSync(path.join(dir, 'window.json'), 'window preferences')
@@ -43,7 +45,7 @@ test('演示目录只能改写自身数据；切换场景清理旧 peer', () => 
   assert.deepEqual(requests(), ['demo-used'], '没有会话在运行时，最近也没有请求')
   assert.deepEqual(codex(), ['demo-ci'])
   write(dir, 'empty')
-  for (const file of ['board.json', 'stars.json', 'quota.json']) assert.equal(fs.existsSync(path.join(dir, file)), false)
+  for (const file of ['board.json', 'stars.json', 'quota.json', 'cards.json']) assert.equal(fs.existsSync(path.join(dir, file)), false)
   assert.deepEqual(fs.readdirSync(path.join(dir, 'peers')), [])
   assert.deepEqual(codex(), [])
   assert.equal(fs.readFileSync(path.join(dir, 'window.json'), 'utf8'), 'window preferences')

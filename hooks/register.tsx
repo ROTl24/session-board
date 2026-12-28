@@ -115,11 +115,17 @@ const WINDOW_SOURCES = [
   'MainWindow.cs',
   'UsagePage.cs',
   'IslandWindow.cs',
+  'Cards.cs',
+  'CardArt.cs',
+  'CardStage.cs',
+  'StickerPage.cs',
 ] as const
 /** 窗口程序的清单（按每块显示器的缩放比例画），编译时嵌进 exe，内容也算进构建号。 */
 const WINDOW_MANIFEST = 'app.manifest'
 /** 窗口程序的图标，由 tools/icon/build.js 画出来，同样嵌进 exe、算进构建号。 */
 const WINDOW_ICON = 'app.ico'
+/** 抽卡用的图和字体，嵌进 exe，程序里按文件名取；同样算进构建号。 */
+const WINDOW_RESOURCES = ['stickers.png', 'cards.png', 'names.ttf'] as const
 /** csc.exe 在 Windows 目录下的位置：先 64 位，再 32 位。 */
 const CSC_DIRS = [
   'Microsoft.NET\\Framework64\\v4.0.30319',
@@ -1073,6 +1079,7 @@ function cscArgs(
   out: string,
   manifest: string,
   icon: string,
+  resources: readonly string[],
   sources: readonly string[],
 ): string[] {
   return [
@@ -1084,6 +1091,7 @@ function cscArgs(
     `/out:${out}`,
     `/win32manifest:${manifest}`,
     `/win32icon:${icon}`,
+    ...resources.map(path => `/resource:${path},${path.slice(path.lastIndexOf('\\') + 1)}`),
     `/r:${fw}\\WPF\\PresentationFramework.dll`,
     `/r:${fw}\\WPF\\PresentationCore.dll`,
     `/r:${fw}\\WPF\\WindowsBase.dll`,
@@ -1102,7 +1110,7 @@ function cscArgs(
 }
 
 /** 参数模板也算进构建号：改了编译参数就会重新编译。 */
-const BUILD_SALT = cscArgs('<fw>', '<winmd>', '<out>', '<manifest>', '<icon>', []).join(' ')
+const BUILD_SALT = cscArgs('<fw>', '<winmd>', '<out>', '<manifest>', '<icon>', WINDOW_RESOURCES, []).join(' ')
 
 /** FNV-1a 32 位哈希，按 UTF-8 字节算，返回 8 位十六进制。 */
 function fnv1a(text: string): string {
@@ -1181,7 +1189,15 @@ async function compileWindow(
   await $.fs.write(`${dir}/window/.keep`, '')
   $.ui.toast('正在编译会话看板独立窗口，第一次打开要等几秒…')
   const source = (name: string) => winPath(`${folder}/${name}`)
-  const args = cscArgs(fw, winmd, winPath(tmp), source(WINDOW_MANIFEST), source(WINDOW_ICON), WINDOW_SOURCES.map(source))
+  const args = cscArgs(
+    fw,
+    winmd,
+    winPath(tmp),
+    source(WINDOW_MANIFEST),
+    source(WINDOW_ICON),
+    WINDOW_RESOURCES.map(source),
+    WINDOW_SOURCES.map(source),
+  )
   const result = await $.process.run([csc, ...args], {
     timeoutMs: COMPILE_TIMEOUT_MS,
   })
@@ -1203,12 +1219,13 @@ const builds = new Map<string, Promise<void>>()
 /** 确保当前源码对应的窗口程序已编译好，返回 exe 的路径。 */
 async function buildWindow($: EngineInterface, paths: DataPaths): Promise<string> {
   const folder = `${$.plugin.root}/window`
-  const files = [...WINDOW_SOURCES, WINDOW_MANIFEST, WINDOW_ICON]
+  const texts = [...WINDOW_SOURCES, WINDOW_MANIFEST]
+  const files = [...texts, WINDOW_ICON, ...WINDOW_RESOURCES]
   const contents = await Promise.all(
-    files.map(name => {
+    files.map((name, i) => {
       const path = `${folder}/${name}`
-      // 图标是二进制，取它的 base64。
-      const content = name === WINDOW_ICON ? $.fs.read(path, { as: 'bytes' }).then(({ base64 }) => base64) : $.fs.read(path)
+      // 图标、图和字体是二进制，取它的 base64。
+      const content = i < texts.length ? $.fs.read(path) : $.fs.read(path, { as: 'bytes' }).then(({ base64 }) => base64)
       return content.catch((error: unknown) => {
         throw new Error(`读不到窗口源文件 ${name}：${messageOf(error)}`)
       })

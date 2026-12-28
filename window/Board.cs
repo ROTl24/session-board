@@ -448,13 +448,21 @@ namespace SessionBoard
         // 别的进程正开着目标文件时整体替换会被拒绝（5 拒绝访问，32 共享冲突）；对方读完就放开，稍等再试。
         static readonly int[] ReplaceRetryMs = { 20, 40, 80, 160, 300 };
 
-        /// <summary>先写临时文件再整体替换，读的一方永远看到完整内容。</summary>
-        public static void WriteAtomic(string path, string text)
+        /// <summary>
+        /// 先写临时文件再整体替换，读的一方永远看到完整内容。lasting 是等数据真的写进磁盘再替换：
+        /// 不等的话，刚写完就断电会留下一个空文件。丢了找不回来的才等，它要多花几毫秒。
+        /// </summary>
+        public static void WriteAtomic(string path, string text, bool lasting = false)
         {
             string dir = Path.GetDirectoryName(path);
             Directory.CreateDirectory(dir);
             string temp = Path.Combine(dir, Path.GetFileNameWithoutExtension(path) + "." + Guid.NewGuid().ToString("N") + ".tmp");
-            File.WriteAllText(temp, text, new UTF8Encoding(false));
+            byte[] bytes = new UTF8Encoding(false).GetBytes(text);
+            using (FileStream file = new FileStream(temp, FileMode.CreateNew))
+            {
+                file.Write(bytes, 0, bytes.Length);
+                file.Flush(lasting);
+            }
             for (int attempt = 0; ; attempt++)
             {
                 try
@@ -1174,7 +1182,7 @@ namespace SessionBoard
     sealed class Settings
     {
         public string Mode = "full";
-        /// <summary>完整窗口显示哪一页：all 全部，starred 关注，usage 用量。</summary>
+        /// <summary>完整窗口显示哪一页：all 全部，starred 关注，usage 用量，stickers 贴纸。</summary>
         public string View = "all";
         public bool Pinned;
         public bool IdleOpen;
@@ -1241,7 +1249,7 @@ namespace SessionBoard
                 if (d == null) return s;
                 s.Mode = Json.Str(d, "mode") == "island" ? "island" : "full";
                 string view = Json.Str(d, "view");
-                if (view == "starred" || view == "usage") s.View = view;
+                if (view == "starred" || view == "usage" || view == "stickers") s.View = view;
                 s.Pinned = Json.Bool(d, "pinned");
                 s.IdleOpen = Json.Bool(d, "idleOpen");
                 s.IslandStarred = Json.Bool(d, "islandStarred");

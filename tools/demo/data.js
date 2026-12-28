@@ -1,5 +1,5 @@
 // 演示用的模拟数据：Claude 的会话按插件写给独立窗口的格式（board.json、stars.json、peers/*.json、quota.json）生成，
-// 过去每天的 token 写成窗口自己存的 usage-days.json，今天的写成 Claude Code 的会话记录 projects/demo.jsonl；
+// 过去每天的 token、攒的卡和贴纸写成窗口自己存的 usage-days.json、cards.json，今天的 token 写成 Claude Code 的会话记录 projects/demo.jsonl；
 // home 是一个假的用户目录，里面是 Codex、OpenCode、Antigravity 自己的库和记录。启动窗口时用 --projects 和 --home 指到这里。
 // 截图和录屏都用它，不碰真实的数据目录。时间按写入那一刻往前推，相对时间（“2 分钟前”）不会随运行日期变。
 // 用法：node data.js <数据目录> <场景>（Node.js 22.13 以上，要用自带的 node:sqlite）
@@ -108,20 +108,34 @@ const USED = {
 }
 const USED_NOW = { input: 40, cacheWrite: 210_000, cacheRead: 4_960_000, output: 64_000 }
 
+/** 抽到过的贴纸，window/Cards.cs 里的 Key。 */
+const OWNED = [
+  'hourglass', 'hand', 'stool', 'coffee', 'noodles', 'parrot', 'plaster', 'doll', 'lens', 'duck', 'ladybug', 'cube', 'chameleon', 'snail', 'clock',
+  'goldfish', 'wok', 'disco', 'mushroom', 'poop', 'dice', 'owl', 'extinguisher', 'car', 'pillow',
+]
+
 const pick = (...ids) => SESSIONS.filter(s => ids.includes(s.id))
 const stop = s => ({ ...s, mark: 'idle', isRunning: false, peer: s.peer && { ...s.peer, running: false } })
 
-/** 每个场景：会话列表，以及快照写于多久以前（超过一分钟窗口就当数据过期）。 */
+/**
+ * 每个场景：会话列表，快照写于多久以前（超过一分钟窗口就当数据过期），以及攒的卡：ready 是能抽几张，
+ * saved 是下一张攒了几成，stuck 是贴在浮窗上的贴纸。没写 cards 就是能抽 2 张、什么都没贴。
+ */
 const SCENARIOS = {
   // 完整窗口、浮窗的默认样子：各个分组都有。
   main: () => ({ sessions: SESSIONS }),
+  // 抽到的贴纸贴在浮窗上。
+  sticker: () => ({ sessions: SESSIONS, cards: { ready: 2, saved: 0, stuck: 'duck' } }),
   // 只看关注，并且没有开着的会话在更新快照。
   stale: () => ({ sessions: SESSIONS, writtenAgo: 6 * MINUTE }),
   // 插件还没写过快照。
   empty: () => null,
   // 浮窗收起时除了有人等你（main），还有都在运行、全部停下两种样子。
-  running: () => ({ sessions: pick('demo-orders', 'demo-release', 'demo-fonts', 'demo-ci') }),
-  calm: () => ({ sessions: pick('demo-fonts', 'demo-ci', 'demo-flags').concat(pick('demo-orders').map(stop)) }),
+  running: () => ({ sessions: pick('demo-orders', 'demo-release', 'demo-fonts', 'demo-ci'), cards: { ready: 0, saved: 0.6 } }),
+  calm: () => ({
+    sessions: pick('demo-fonts', 'demo-ci', 'demo-flags').concat(pick('demo-orders').map(stop)),
+    cards: { ready: 0, saved: 0.3 },
+  }),
 
   // 录屏的几个时刻：权限测试那个会话从运行到做完，另外两个会话的动态在变。
   'live-0': () => ({
@@ -165,6 +179,29 @@ function usageLine(id, at, used) {
   return `${JSON.stringify({ type: 'assistant', timestamp: new Date(at).toISOString(), message: { id, usage } })}\n`
 }
 
+/** 本地时间的哪一天，窗口存的文件里都这样写。 */
+function dayName(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+/** 窗口自己存的 cards.json。用掉的 token 写得很多：窗口真的开起来时只往上加，不会照模拟的用量改掉它。 */
+function cardsFile(now, { ready, saved, stuck = null }) {
+  const step = 500_000_000
+  return {
+    version: 1,
+    since: dayName(new Date(now)),
+    before: 0,
+    most: Math.round((60 + saved) * step),
+    drawn: 70 - ready,
+    sincePurple: 3,
+    sinceTop: 41,
+    spare: { 白: 1, 绿: 2 },
+    owned: OWNED,
+    due: [],
+    stuck,
+  }
+}
+
 /** 下一个星期几（0 是周日）的几点整。 */
 function nextWeekday(now, weekday, hour) {
   const at = new Date(now)
@@ -187,7 +224,6 @@ function usageDays(now) {
     d.setDate(d.getDate() - back)
     return d
   }
-  const name = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
   const tools = { claude: {}, codex: {}, opencode: {} }
   let busy = 0.6
   for (let back = 370; back > 0; back--) {
@@ -200,11 +236,11 @@ function usageDays(now) {
     if (total === 0) continue
     const codex = Math.round(total * (0.12 + 0.24 * c))
     const opencode = c > 0.55 ? Math.round(total * 0.05) : 0
-    tools.claude[name(day)] = Math.round(total) - codex - opencode
-    tools.codex[name(day)] = codex
-    if (opencode > 0) tools.opencode[name(day)] = opencode
+    tools.claude[dayName(day)] = Math.round(total) - codex - opencode
+    tools.codex[dayName(day)] = codex
+    if (opencode > 0) tools.opencode[dayName(day)] = opencode
   }
-  const through = name(date(1))
+  const through = dayName(date(1))
   return { version: 1, ...Object.fromEntries(Object.entries(tools).map(([tool, days]) => [tool, { through, days }])) }
 }
 
@@ -367,7 +403,7 @@ function write(dir, name) {
   for (const name of ['snapshots', 'stars', 'requests-v2']) {
     if (fs.existsSync(path.join(dir, name))) throw new Error(`目录含窗口或插件写入的 ${name}：请使用新的模拟数据目录`)
   }
-  for (const file of ['board.json', 'stars.json', 'quota.json', 'usage-days.json']) {
+  for (const file of ['board.json', 'stars.json', 'quota.json', 'usage-days.json', 'cards.json']) {
     const target = path.join(dir, file)
     if (fs.existsSync(target) && !fs.lstatSync(target).isFile()) throw new Error(`模拟数据文件不是普通文件：${file}`)
   }
@@ -399,7 +435,7 @@ function write(dir, name) {
   writeJson(path.join(dir, 'usage-days.json'), usageDays(now))
   writeTools(path.join(dir, 'home'), scenario ? scenario.sessions : [], now, usedAt)
   if (!scenario) {
-    for (const file of ['board.json', 'stars.json', 'quota.json']) fs.rmSync(path.join(dir, file), { force: true })
+    for (const file of ['board.json', 'stars.json', 'quota.json', 'cards.json']) fs.rmSync(path.join(dir, file), { force: true })
     for (const file of oldPeers) fs.unlinkSync(file)
     return
   }
@@ -415,6 +451,7 @@ function write(dir, name) {
       { label: 'Weekly · Fable', percentUsed: 42, resetsAt: new Date(nextWeekday(now, 1, 9)).toISOString() },
     ],
   })
+  writeJson(path.join(dir, 'cards.json'), cardsFile(now, scenario.cards ?? { ready: 2, saved: 0 }))
   writeJson(path.join(dir, 'board.json'), {
     version: 1,
     writtenAt,

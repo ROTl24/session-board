@@ -239,6 +239,12 @@ namespace SessionBoard
             Print(unit, 0, 70);
         }
 
+        /// <summary>这个速度指针在不在红区里。</summary>
+        public static bool InRed(long perMinute)
+        {
+            return perMinute / PerMark >= RedFrom;
+        }
+
         /// <summary>换上最新的速度，没有请求时整块表暗下去。</summary>
         public void Show(long perMinute, bool animate)
         {
@@ -247,7 +253,7 @@ namespace SessionBoard
             if (number != null)
             {
                 number.Text = (perMinute < 100000 ? perMinute / 1000 / 10m : perMinute / 10000).ToString("0.#", CultureInfo.InvariantCulture);
-                number.Foreground = speed >= RedFrom ? P.Redline : P.Text;
+                number.Foreground = InRed(perMinute) ? P.Redline : P.Text;
             }
             animate = animate && IsVisible;
             double light = perMinute > 0 ? 1 : 0.5;

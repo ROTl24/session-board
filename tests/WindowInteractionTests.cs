@@ -5,9 +5,11 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -15,7 +17,7 @@ using System.Windows.Threading;
 
 namespace SessionBoard
 {
-    /// <summary>实际控件的 Click 路由回归；不显示窗口，不读写用户数据。</summary>
+    /// <summary>实际控件的 Click 路由回归；不显示窗口，不碰这台电脑上真的数据。</summary>
     static class WindowInteractionTests
     {
         static int failures;
@@ -45,6 +47,9 @@ namespace SessionBoard
             ToolMenu();
             QuotaGauges();
             UsageView();
+            CardOnToolbar();
+            StickerOnToolbar();
+            StickerAlbum();
             TaskbarIcon();
 
             Console.WriteLine("Window interaction tests: " + (checks - failures) + " passed, " + failures + " failed");
@@ -519,7 +524,7 @@ namespace SessionBoard
             DayChart chart = Descendants(full).OfType<DayChart>().Single();
             Check(Shown(list) && !Shown(chart), "平时显示会话列表");
 
-            click.Invoke(Descendants(full).OfType<Button>().Single(b => System.Windows.Automation.AutomationProperties.GetName(b) == "用量"), null);
+            click.Invoke(FindNamed(full, "用量"), null);
             Arrange(full, 380);
             Check(!Shown(list) && Shown(chart) && host.Settings.View == "usage", "点“用量”换成用量那一页");
             Check(Shows(full, "今天") && Shows(full, "3.00 亿") && Shows(full, "2.00 亿") && Shows(full, "1.00 亿") && Shows(full, "本周"), "写着今天各工具用了多少，和各档额度");
@@ -550,6 +555,167 @@ namespace SessionBoard
             host.Settings.View = "all";
             full.Refresh();
             Check(Shown(list) && !Shown(chart), "回到会话列表");
+        }
+
+        /// <summary>一次用掉 0 个 token，算开始攒：送的 10 张这时候就能抽。</summary>
+        static void StartCollecting(FakeHost host)
+        {
+            host.Cards.Collect(DateTime.Today, 0, new UsageDays(), new Moment { Now = Clock.Now(), Rows = new Row[0], Quotas = new ToolQuota[0] });
+        }
+
+        /// <summary>工具条上的小卡：点一下抽一张，抽到的可以再抽、收下，没攒够时点了没反应。</summary>
+        static void CardOnToolbar()
+        {
+            FakeHost host = new FakeHost(Session("card", Group.Running));
+            IslandView island = new IslandView(host, null, Theme.Current, false, null);
+            CardStage stage = Descendants(island).OfType<CardStage>().Single();
+            Tray tray = Descendants(island).OfType<Tray>().Single();
+            Button tiny = Ancestors(Descendants(island).OfType<TinyCard>().Single()).OfType<Button>().First();
+            double bare = island.ToolbarWidth, low = island.ContentBottom;
+            Check(!Shown(tiny), "还没数完今天的用量时，工具条上没有小卡");
+
+            StartCollecting(host);
+            island.ShowUsage();
+            Check(Shown(tiny) && Equals(tiny.ToolTip, "可以抽 10 张") && island.ToolbarWidth > bare, "开始攒以后多一张小卡，提示写着能抽几张");
+            click.Invoke(tiny, null);
+            Check(stage.IsOpen && host.Cards.Owns(stage.Shown) && host.Cards.Ready == 9 && Equals(tiny.ToolTip, "可以抽 9 张"), "点小卡抽一张，抽到的已经记下");
+            Sticker first = stage.Shown;
+            Check(Descendants(stage).OfType<UIElement>().Any(card => AutomationProperties.GetName(card) == Sticker.Tiers[first.Tier] + "，" + first.Name + "，" + first.Line), "读屏软件念得出抽到了什么");
+            Check(island.ContentBottom > low + CardArt.Height, "卡开着时，浮窗按卡的下沿算自己有多高");
+            click.Invoke(FindNamed(island, "再抽一张"), null);
+            Check(stage.IsOpen && host.Cards.Ready == 8, "再抽一张");
+            click.Invoke(FindNamed(island, "收下"), null);
+            Check(!stage.Active && stage.Shown == null && island.ContentBottom == low, "收下以后卡没了，浮窗变回原来的高度");
+
+            island.Open();
+            click.Invoke(tiny, null);
+            Check(stage.IsOpen && tray.Visibility != Visibility.Visible, "卡片区开着时抽卡，先收起卡片区");
+            island.Open();
+            Check(!stage.Active && tray.Visibility == Visibility.Visible, "卡开着时打开卡片区，先收下卡");
+            island.Close();
+
+            click.Invoke(tiny, null);
+            long ready = host.Cards.Ready;
+            Spring.Instant = false;
+            click.Invoke(FindNamed(island, "再抽一张"), null);
+            island.Open();
+            ((Tween)typeof(CardStage).GetField("clock", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(stage)).Step(1);
+            Spring.Instant = true;
+            Check(!stage.Active && host.Cards.Ready == ready, "点了再抽一张，前一张还在往回收时打开卡片区，就不抽了");
+            island.Close();
+
+            // 没有 WS_VISIBLE，不会出现在屏幕上。
+            using (HwndSource window = new HwndSource(new HwndSourceParameters("card") { WindowStyle = 0 }))
+            {
+                window.RootVisual = island;
+                click.Invoke(tiny, null);
+                bool shown = stage.IsOpen;
+                window.RootVisual = null;
+                Check(shown && !stage.Active, "浮窗藏起来时，开着的卡收掉");
+            }
+
+            island.SetDocked(DockEdge.Top, true);
+            click.Invoke(tiny, null);
+            MethodInfo retract = typeof(IslandView).GetMethod("Retract", BindingFlags.Instance | BindingFlags.NonPublic);
+            Spring awake = Awake(island);
+            awake.Snap(1);
+            retract.Invoke(island, null);
+            Check(!stage.Active && awake.Value == 1, "吸边时没人管，先收下卡");
+            retract.Invoke(island, null);
+            Check(awake.Value == 0, "再缩回边上");
+            island.SetDocked(DockEdge.None, true);
+
+            while (host.Cards.Ready > 0) host.Cards.Draw();
+            island.ShowUsage();
+            click.Invoke(tiny, null);
+            Check(!stage.Active && host.Cards.Ready == 0 && Equals(tiny.ToolTip, "还差 5.00 亿"), "没攒够时点了不抽，提示写着还差多少");
+            host.DeleteData();
+        }
+
+        /// <summary>吸边时展开了多少：1 是整条工具条，0 是边上的小块。</summary>
+        static Spring Awake(IslandView island)
+        {
+            return (Spring)typeof(IslandView).GetField("awake", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(island);
+        }
+
+        /// <summary>贴在工具条一头的贴纸：平时在左头，吸在屏幕左边时换到右头，工具条给它让出地方。</summary>
+        static void StickerOnToolbar()
+        {
+            FakeHost host = new FakeHost(Session("sticker", Group.Running));
+            StartCollecting(host);
+            IslandView island = new IslandView(host, null, Theme.Current, false, null);
+            StuckSticker stuck = Descendants(island).OfType<StuckSticker>().Single();
+            double bare = island.ToolbarWidth;
+            click.Invoke(Ancestors(Descendants(island).OfType<TinyCard>().Single()).OfType<Button>().First(), null);
+            Sticker got = Descendants(island).OfType<CardStage>().Single().Shown;
+            click.Invoke(FindNamed(island, "贴到浮窗上"), null);
+            double wide = island.ToolbarWidth;
+            Check(host.Cards.Stuck == got && stuck.Sticker == got && wide > bare, "抽到的贴到浮窗上，工具条加长一截");
+
+            Func<DockEdge, double> side = edge =>
+            {
+                island.SetDocked(edge, true);
+                Awake(island).Snap(1);
+                Arrange(island, IslandView.ViewWidth);
+                return stuck.TranslatePoint(new Point(), island).X - island.CapsuleCenter(edge).X;
+            };
+            Check(side(DockEdge.None) < -wide / 3 && side(DockEdge.Top) < -wide / 3 && side(DockEdge.Right) < -wide / 3, "平时、吸在顶上和右边时，贴纸在左头");
+            Check(side(DockEdge.Left) > wide / 3, "吸在左边时换到右头");
+            side(DockEdge.None);
+
+            IslandView again = new IslandView(host, null, Theme.Current, false, island);
+            Check(Descendants(again).OfType<StuckSticker>().Single().Sticker == got && again.ToolbarWidth == wide, "换主题以后还贴着");
+            host.Cards.Stick(null);
+            again.ShowUsage();
+            Check(Descendants(again).OfType<StuckSticker>().Single().Sticker == null && again.ToolbarWidth == bare, "揭下来以后工具条变回原来的宽度");
+            host.DeleteData();
+        }
+
+        /// <summary>“贴纸”一页：抽到的是贴纸，没抽到的是形状；点一张看它是什么，抽到的可以贴到浮窗上。</summary>
+        static void StickerAlbum()
+        {
+            FakeHost host = new FakeHost(Session("album", Group.Running));
+            StartCollecting(host);
+            Sticker got = host.Cards.Draw().Last;
+            FullView full = new FullView(host, null, Theme.Current);
+            full.Refresh();
+            Arrange(full, 370);
+            Button tab = FindNamed(full, "贴纸"), shrink = FindButton(full, "收起为浮窗");
+            Check(tab.TranslatePoint(new Point(tab.ActualWidth, 0), full).X <= shrink.TranslatePoint(new Point(), full).X, "窗口最窄时，标题栏放得下四个切换和右边的按钮");
+
+            click.Invoke(tab, null);
+            Arrange(full, 380);
+            StickerPage page = Descendants(full).OfType<StickerPage>().Single();
+            StickerSlot[] slots = Descendants(page).OfType<StickerSlot>().ToArray();
+            Check(Shown(page) && !Shown(Descendants(full).OfType<BoardList>().Single()) && host.Settings.View == "stickers", "点“贴纸”换成贴纸册");
+            Check(slots.Select(slot => slot.Sticker).SequenceEqual(Sticker.All) && slots.All(slot => slot.Painted && slot.Owned == (slot.Sticker == got)), "每一张都有一格，抽到的才是贴纸");
+            Func<int, Point> at = i => slots[i].TranslatePoint(new Point(), page);
+            Check(at(4).Y == at(0).Y && at(5).Y > at(4).Y && page.DesiredSize.Height + 50 <= 600, "默认大小的窗口里五张一排，不用滚");
+            Arrange(full, 760);
+            Check(at(9).Y == at(0).Y && at(10).Y > at(9).Y, "窗口宽了十张一排");
+            Arrange(full, 380);
+
+            Action<Sticker> press = sticker => slots.Single(slot => slot.Sticker == sticker).RaiseEvent(
+                new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.MouseDownEvent });
+            press(got);
+            Check(Shows(page, got.Name) && Shows(page, got.Line), "点抽到的，写着名字和那句话");
+            click.Invoke(FindNamed(page, "贴到浮窗上"), null);
+            Check(host.Cards.Stuck == got && Shows(page, "揭下来"), "在贴纸册里贴到浮窗上");
+            click.Invoke(FindNamed(page, "揭下来"), null);
+            Check(host.Cards.Stuck == null && Shows(page, "贴到浮窗上"), "再点一下揭下来");
+
+            Sticker plain = Sticker.All.First(sticker => sticker != got && sticker.Condition == null), limited = Sticker.All.First(sticker => sticker.Condition != null);
+            press(plain);
+            Check(Shows(page, "还没抽到") && !Shows(page, plain.Name) && !Shows(page, "贴到浮窗上"), "没抽到的不说是什么，也不能贴");
+            press(limited);
+            Check(Shows(page, limited.Name) && Shows(page, limited.Condition + "，就会出"), "没抽到的限定贴纸写着怎样才会出");
+            press(limited);
+            Check(!Shows(page, limited.Name), "再点一次收起来");
+
+            MainWindow hidden = new MainWindow(host);
+            new WindowInteropHelper(hidden).EnsureHandle();
+            Check(Descendants(hidden).OfType<StickerPage>().Any() && !Descendants(hidden).OfType<StickerSlot>().Any(), "完整窗口藏着时不画贴纸册");
+            host.DeleteData();
         }
 
         [DllImport("user32.dll")]
@@ -616,6 +782,12 @@ namespace SessionBoard
             return Descendants(root).OfType<Button>().Single(b => Equals(b.ToolTip, tip));
         }
 
+        /// <summary>按读屏软件念的名字找按钮：写着字的按钮没有提示文字。</summary>
+        static Button FindNamed(DependencyObject root, string name)
+        {
+            return Descendants(root).OfType<Button>().Single(b => AutomationProperties.GetName(b) == name);
+        }
+
         static IEnumerable<DependencyObject> Descendants(DependencyObject root)
         {
             foreach (object child in LogicalTreeHelper.GetChildren(root))
@@ -650,25 +822,31 @@ namespace SessionBoard
         {
             public readonly List<string> Actions = new List<string>();
             public readonly Dictionary<DateTime, long[]> Days = new Dictionary<DateTime, long[]>();
+            readonly string dir = Path.Combine(Path.GetTempPath(), "session-board-ui-" + Guid.NewGuid().ToString("N"));
             readonly BoardStore store;
+            readonly Cards cards;
             readonly Settings settings = new Settings();
             readonly List<ToolQuota> quotas = new List<ToolQuota>();
             readonly Dictionary<Tool, bool> found = new Dictionary<Tool, bool> { { Tool.Claude, true } };
 
             public FakeHost(params Row[] rows)
             {
-                // 目录不创建，BoardStore 构造只尝试读取；后续快照全部在内存里。
-                store = new BoardStore(Path.Combine(Path.GetTempPath(), "session-board-ui-" + Guid.NewGuid().ToString("N")), Dispatcher.CurrentDispatcher);
+                // 目录不创建，BoardStore 构造只尝试读取；后续快照全部在内存里。只有攒卡会写进去，用完要删（DeleteData）。
+                store = new BoardStore(dir, Dispatcher.CurrentDispatcher);
+                cards = new Cards(dir, new Random(1), Note);
                 store.Snapshot.Exists = true;
                 store.Snapshot.WrittenAt = Clock.Now();
                 store.Snapshot.Rows.AddRange(rows);
             }
+
+            public void DeleteData() { Directory.Delete(dir, true); }
 
             public BoardStore Store { get { return store; } }
             public Settings Settings { get { return settings; } }
             public Usage? Usage { get; set; }
             public long[] UsageOn(DateTime day) { return Days.ContainsKey(day) ? Days[day] : new long[Tools.All.Length]; }
             public IList<ToolQuota> Quotas { get { return quotas; } }
+            public Cards Cards { get { return cards; } }
             public IDictionary<Tool, bool> Found { get { return found; } }
             public void Choose(Tool tool, bool shown) { Actions.Add("choose:" + tool + ":" + shown); }
             public bool Quitting { get { return false; } }

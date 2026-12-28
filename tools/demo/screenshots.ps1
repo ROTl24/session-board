@@ -99,12 +99,15 @@ public static class DemoPlate
 $renders = @(
   @{ Name = 'full';     Scenario = 'main';    Args = '--mode', 'full', '--idle-open' }
   @{ Name = 'usage';    Scenario = 'main';    Args = '--mode', 'full', '--view', 'usage' }
+  @{ Name = 'stickers'; Scenario = 'main';    Args = '--mode', 'full', '--view', 'stickers', '--pick', 'snail' }
   @{ Name = 'stale';    Scenario = 'stale';   Args = '--mode', 'full', '--view', 'starred', '--idle-open' }
   @{ Name = 'empty';    Scenario = 'empty';   Args = '--mode', 'full' }
   @{ Name = 'stack';    Scenario = 'main';    Args = '--mode', 'island', '--island', 'open', '--height', '150' }
   @{ Name = 'alert';    Scenario = 'main';    Args = '--mode', 'island', '--island', 'alert', '--height', '150' }
   @{ Name = 'spread';   Scenario = 'main';    Args = '--mode', 'island', '--island', 'spread', '--height', '634' }
   @{ Name = 'hover';    Scenario = 'main';    Args = '--mode', 'island', '--island', 'hover', '--height', '380' }
+  @{ Name = 'card';     Scenario = 'main';    Args = '--mode', 'island', '--island', 'card-poop', '--height', '420' }
+  @{ Name = 'stuck';    Scenario = 'sticker'; Args = '--mode', 'island', '--island', 'spread', '--height', '634' }
   @{ Name = 'tb-main';  Scenario = 'main';    Args = '--mode', 'island', '--island', 'toolbar', '--height', '72' }
   @{ Name = 'tb-run';   Scenario = 'running'; Args = '--mode', 'island', '--island', 'toolbar', '--height', '72' }
   @{ Name = 'tb-calm';  Scenario = 'calm';    Args = '--mode', 'island', '--island', 'toolbar', '--height', '72' }
@@ -122,13 +125,16 @@ $col = 460 + $gap
 $boards = @(
   @{ Name = 'full';           Size = 460, 800;              Parts = @(, @('full', 0, 0, 460, 800, 0, 0)) }
   @{ Name = 'full-usage';     Size = 460, 800;              Parts = @(, @('usage', 0, 0, 460, 800, 0, 0)) }
+  @{ Name = 'full-stickers';  Size = 460, 800;              Parts = @(, @('stickers', 0, 0, 460, 800, 0, 0)) }
   @{ Name = 'full-states';    Size = (460 + $col), 800;     Parts = @(@('stale', 0, 0, 460, 800, 0, 0), @('empty', 0, 0, 460, 800, $col, 0)) }
   @{ Name = 'island-stack';   Size = 460, 150;              Parts = @(, @('stack', 0, 0, 460, 150, 0, 0)) }
   @{ Name = 'island-alert';   Size = 460, 150;              Parts = @(, @('alert', 0, 0, 460, 150, 0, 0)) }
   @{ Name = 'island-spread';  Size = 460, 380;              Parts = @(, @('spread', 0, 0, 460, 380, 0, 0)) }
   @{ Name = 'island-hover';   Size = 460, 380;              Parts = @(, @('hover', 0, 0, 460, 380, 0, 0)) }
-  @{ Name = 'island-toolbar'; Size = (300 * 3 + $gap * 2), 72; Parts = @(
-      @('tb-main', 80, 0, 300, 72, 0, 0), @('tb-run', 80, 0, 300, 72, (300 + $gap), 0), @('tb-calm', 80, 0, 300, 72, (600 + $gap * 2), 0)) }
+  @{ Name = 'island-card';    Size = 460, 800;              Parts = @(
+      @('card', 0, 0, 460, 420, 0, 0), @('stuck', 0, 0, 460, (800 - 420 - $gap), 0, (420 + $gap))) }
+  @{ Name = 'island-toolbar'; Size = (330 * 3 + $gap * 2), 72; Parts = @(
+      @('tb-main', 65, 0, 330, 72, 0, 0), @('tb-run', 65, 0, 330, 72, (330 + $gap), 0), @('tb-calm', 65, 0, 330, 72, (660 + $gap * 2), 0)) }
   @{ Name = 'island-dock';    Size = (460 + $col), (128 * 2 + $gap); Parts = @(
       @('dock-top', 0, 0, 460, 128, 0, 0), @('dock-pop', 0, 0, 460, 128, $col, 0),
       @('dock-l', 0, 0, 460, 128, 0, (128 + $gap)), @('dock-r', 0, 0, 460, 128, $col, (128 + $gap))) }

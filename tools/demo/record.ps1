@@ -67,7 +67,7 @@ $screenH = [DemoInput]::GetSystemMetrics(1)
 $regionW = 2 * [int](320 * $s); $regionH = 2 * [int](230 * $s)
 if ($Width -le 0) { $Width = $regionW }
 $regionX = [int](($screenW - $regionW) / 2)
-# 浮窗窗口宽 376 DIP：卡片 316，两边各 30 留给投影。
+# window.json 里存的横坐标是卡片列往左 30 DIP 的地方，卡片列宽 316 DIP：按 376 宽居中，卡片列就在正中。
 $islandX = [int](($screenW - 376 * $s) / 2)
 $islandY = [int](84 * $s)
 
@@ -76,13 +76,13 @@ function Write-Scene([string]$name) {
   if ($LASTEXITCODE -ne 0) { throw "写模拟数据失败：$name" }
 }
 
-# 浮窗里某处（相对浮窗窗口左上角的 DIP）在屏幕上的物理坐标。
+# 浮窗里某处（从上面那个横坐标和窗口上边算起的 DIP）在屏幕上的物理坐标。
 function Spot([double]$x, [double]$y) {
   return @(($islandX + $x * $s), ($islandY + $y * $s))
 }
 # 工具条上的铃铛，和用量、按钮之间的分隔线。
-$bell = Spot 300 32
-$grip = Spot 207 32
+$bell = Spot 312 32
+$grip = Spot 219 32
 
 $clock = [Diagnostics.Stopwatch]::new()
 function At([int]$ms) {

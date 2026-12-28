@@ -89,9 +89,9 @@ function plain(path: string): string {
   return path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
 }
 
-/** 插件 window/ 下的 C# 源文件、清单和图标，读到的是一行假内容。 */
+/** 插件 window/ 下的 C# 源文件、清单、图标、图和字体，读到的是一行假内容。 */
 function sourceOf(path: string): string | undefined {
-  const name = /\/window\/(\w+\.cs|app\.manifest|app\.ico)$/.exec(path)?.[1]
+  const name = /\/window\/(\w+\.(?:cs|png|ttf)|app\.manifest|app\.ico)$/.exec(path)?.[1]
   return name === undefined ? undefined : `// ${name}\n`
 }
 
@@ -482,6 +482,10 @@ const SOURCES = [
   'MainWindow.cs',
   'UsagePage.cs',
   'IslandWindow.cs',
+  'Cards.cs',
+  'CardArt.cs',
+  'CardStage.cs',
+  'StickerPage.cs',
 ]
 const WINMD = 'C:\\Windows\\System32\\WinMetadata'
 const EXE = /^\\data\\window\\SessionBoard-[0-9a-f]{8}\.exe$/
@@ -549,6 +553,9 @@ test('第一次打开独立窗口：用 csc 编译到临时文件，改名成 ex
     expect.stringMatching(/^\/out:\\data\\window\\SessionBoard-[0-9a-f]{8}\.exe\.s1\.tmp\.exe$/),
     expect.stringMatching(/^\/win32manifest:.*\\window\\app\.manifest$/),
     expect.stringMatching(/^\/win32icon:.*\\window\\app\.ico$/),
+    expect.stringMatching(/^\/resource:.*\\window\\stickers\.png,stickers\.png$/),
+    expect.stringMatching(/^\/resource:.*\\window\\cards\.png,cards\.png$/),
+    expect.stringMatching(/^\/resource:.*\\window\\names\.ttf,names\.ttf$/),
     `/r:${CSC_DIR}\\WPF\\PresentationFramework.dll`,
     `/r:${CSC_DIR}\\WPF\\PresentationCore.dll`,
     `/r:${CSC_DIR}\\WPF\\WindowsBase.dll`,
@@ -584,15 +591,15 @@ test('再次打开时 exe 已在，不再编译，直接启动', async ($, on) =
   expect(host.runs).toEqual([[expect.stringMatching(EXE), '--launch', '--data', '\\data']])
 })
 
-test('换了图标会重新编译', async ($, on) => {
+test('换了图标、贴纸、卡面或者字体会重新编译', async ($, on) => {
   const { files, host } = windowsHost(on)
   await openWindow($)
-  const icon = files.looks.find(path => path.endsWith('/window/app.ico')) ?? ''
-  files.disk.set(icon, '新图标')
 
-  await openWindow($)
-
-  expect(host.runs.filter(isCsc)).toHaveLength(2)
+  for (const [i, name] of ['app.ico', 'stickers.png', 'cards.png', 'names.ttf'].entries()) {
+    files.disk.set(files.looks.find(path => path.endsWith(`/window/${name}`)) ?? '', `新的 ${name}`)
+    await openWindow($)
+    expect(host.runs.filter(isCsc)).toHaveLength(i + 2)
+  }
 })
 
 test('启动新编译的窗口后删掉旧版本的 exe，其他文件不动', async ($, on) => {

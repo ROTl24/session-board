@@ -684,6 +684,8 @@ namespace SessionBoard
 
         /// <summary>各工具最新的用量，按 Tool 的顺序放，没有的是 0；第一遍还没数完时是 null。</summary>
         public Usage[] Current { get; private set; }
+        /// <summary>Current 是哪一天的：过了零点，到数完新的一天之前还是昨天。</summary>
+        public DateTime Day { get; private set; }
         public event EventHandler Changed;
 
         public UsageMeter(IEnumerable<UsageSource> sources, Dispatcher dispatcher, Action<string> note)
@@ -696,7 +698,9 @@ namespace SessionBoard
         /// <summary>在调用的线程上数一遍。只给离屏渲染用。</summary>
         public void Read()
         {
-            if (counters.Length > 0) Current = Count(DateTime.Now);
+            if (counters.Length == 0) return;
+            Current = Count(DateTime.Now);
+            Day = day;
         }
 
         public void Start()
@@ -725,15 +729,17 @@ namespace SessionBoard
                 if (last == null || !now.SequenceEqual(last))
                 {
                     last = now;
-                    dispatcher.BeginInvoke(new Action(() => Publish(now)));
+                    DateTime of = day;
+                    dispatcher.BeginInvoke(new Action(() => Publish(of, now)));
                 }
                 if (stop.WaitOne(Every)) return;
                 if (now.All(usage => usage.PerMinute == 0) && WaitHandle.WaitAny(either, IdleEvery) == 0) return;
             }
         }
 
-        void Publish(Usage[] usage)
+        void Publish(DateTime of, Usage[] usage)
         {
+            Day = of;
             Current = usage;
             EventHandler handler = Changed;
             if (handler != null) handler(this, EventArgs.Empty);

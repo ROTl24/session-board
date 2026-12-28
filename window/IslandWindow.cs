@@ -877,15 +877,17 @@ namespace SessionBoard
     /// 点这摞卡片展开成列表。吸在屏幕顶边或左右边上时，工具条平时缩成边上的一小块，指针移上去再展开；
     /// 有会话在等你时，这一小块整个点亮成陶土色。
     /// 吸在左右边上时小块是竖的，状态图标和数字上下排，展开的工具条和卡片靠那条边。
+    /// 工具条上还有一张小卡，攒够了点它抽一张，卡从那里飞到工具条下面（见 CardStage）；抽到的贴纸能贴在工具条的一头。
     /// 动画都只动发生变化的那部分：卡片区、单张卡片、卡片里的一行字、铃铛、胶囊本身。
     /// </summary>
     sealed class IslandView : Grid
     {
         public const double CardWidth = 316;
-        public const double ViewWidth = CardWidth + 60;
+        /// <summary>工具条字多、又贴着贴纸时比卡片宽得多，两边留够，不会被窗口的边切掉。</summary>
+        public const double ViewWidth = CardWidth + 192;
         public const double TopMargin = 14;
         public const double CapsuleHeight = 36;
-        /// <summary>卡片列两边留给阴影的空。</summary>
+        /// <summary>卡片列两边留的空。</summary>
         public const double SideMargin = (ViewWidth - CardWidth) / 2;
         const double BottomMargin = 36;
         const double FullRadius = 18;
@@ -898,7 +900,7 @@ namespace SessionBoard
         public const double DockOffset = TopMargin + DockHide;
         const int MaxCards = 6;
         const int RetractMs = 650;
-        /// <summary>提醒卡片停留多久；指针移开后再留一会儿。</summary>
+        /// <summary>提醒卡片停留多久；指针移开后再留一会儿。吸着边时抽到的卡也一样。</summary>
         const int AlertMs = 6500;
         const int AlertLingerMs = 2500;
 
@@ -918,7 +920,16 @@ namespace SessionBoard
         const double BellBadgeY = 8;
         /// <summary>铃铛在角标周围让出的一圈空。</summary>
         const double BellBadgeGap = 1.5;
+        const double ToolbarStart = 12;
         const double ToolbarEnd = 6;
+        /// <summary>贴着贴纸的那一头改成留这么多（左头、右头），贴纸的中心离胶囊的那一头 StickerInset。</summary>
+        const double StickerStart = 27;
+        const double StickerEnd = 24;
+        const double StickerInset = 2;
+        /// <summary>小卡的按钮比小卡宽，左右伸进旁边的空里，工具条只变宽 24。</summary>
+        const double TinyWidth = 27;
+        const double TinyOverlap = 6;
+        const double TinyGap = 3;
         /// <summary>
         /// 工具条上状态图标后面的字和两块表：字的行高，表离字多远、两块表隔多远，用量和“停在……”各自离图标多远，
         /// 它们右边到分隔线留多少；什么都没有时分隔线离图标 WordsNone。
@@ -976,6 +987,18 @@ namespace SessionBoard
         /// <summary>工具条的右半：分隔线和按钮。</summary>
         readonly StackPanel tools;
         readonly TranslateTransform toolsShift = new TranslateTransform();
+        /// <summary>工具条左头留的空，贴上、揭下贴纸时跟着变。</summary>
+        readonly Spring startWidth;
+        readonly TinyCard tiny;
+        readonly Button tinyButton;
+        /// <summary>贴着的贴纸，放在胶囊外面，不被圆角裁掉。</summary>
+        readonly StuckSticker stuck = new StuckSticker();
+        readonly Canvas stuckLayer = new Canvas();
+        readonly TranslateTransform stuckPlace = new TranslateTransform();
+        /// <summary>贴在右头。只有吸在屏幕左边时是，那时左头贴着屏幕边。</summary>
+        bool stuckRight;
+        readonly CardStage stage;
+        readonly TranslateTransform stageShift = new TranslateTransform();
         readonly TextSwap statusLabel;
         readonly StackPanel usageRow;
         readonly TextBlock usageTotal;
@@ -1030,7 +1053,7 @@ namespace SessionBoard
         double pixel = 1;
         string footerKey;
         /// <summary>工具条上现在写着的字；没有的是空的。</summary>
-        string statusText;
+        string statusText = "";
         string usageText = "";
 
         /// <param name="blurred">玻璃底下有背景模糊（模糊层开着，或离屏渲染里模拟的）；没有时玻璃用不透明的底色。</param>
@@ -1083,12 +1106,17 @@ namespace SessionBoard
             layers.Background = Brushes.Transparent;
             capsule.Content.Child = layers;
             slot.Children.Add(capsule);
+            stuckLayer.HorizontalAlignment = HorizontalAlignment.Left;
+            stuckLayer.VerticalAlignment = VerticalAlignment.Top;
+            stuckLayer.RenderTransform = stuckPlace;
+            stuckLayer.Children.Add(stuck);
+            slot.Children.Add(stuckLayer);
 
             StackPanel full = new StackPanel();
             fullRow = full;
             full.UseLayoutRounding = true;
             full.Orientation = Orientation.Horizontal;
-            full.Margin = new Thickness(12, 0, ToolbarEnd, 0);
+            full.Margin = new Thickness(ToolbarStart, 0, ToolbarEnd, 0);
             full.VerticalAlignment = VerticalAlignment.Center;
             full.HorizontalAlignment = HorizontalAlignment.Center;
             statusArea = new StackPanel();
@@ -1145,6 +1173,20 @@ namespace SessionBoard
             tools.VerticalAlignment = VerticalAlignment.Center;
             tools.RenderTransform = toolsShift;
             full.Children.Add(tools);
+            // 开始攒卡以前（第一次数完今天的用量）不出现，见 ShowCards。
+            tiny = new TinyCard(p);
+            tinyButton = ToolButton(null, tiny, null);
+            ((Border)tinyButton.Content).Width = TinyWidth;
+            tinyButton.Margin = new Thickness(-TinyOverlap, 0, TinyGap, 0);
+            tinyButton.Visibility = Visibility.Collapsed;
+            tinyButton.Click += delegate
+            {
+                if (!stage.Active && host.Cards.Ready == 0) return;
+                Close();
+                HideAlert(true);
+                stage.Tap();
+            };
+            tools.Children.Add(tinyButton);
             Border divider = new Border();
             divider.Width = 1;
             divider.Height = 16;
@@ -1153,9 +1195,10 @@ namespace SessionBoard
             divider.VerticalAlignment = VerticalAlignment.Center;
             tools.Children.Add(divider);
 
-            Button fullButton = ToolButton("打开完整窗口", Ui.Glyph(24, 16,
+            FrameworkElement fullGlyph = Ui.Glyph(24, 16,
                 Ui.Line(Ui.RoundRect(3.5, 4.5, 17, 15, 3.5), p.Text2, 1.7),
-                Ui.Line("M7.5 9h9M7.5 12.5h9M7.5 16h5", p.Text2, 1.7)), null);
+                Ui.Line("M7.5 9h9M7.5 12.5h9M7.5 16h5", p.Text2, 1.7));
+            Button fullButton = ToolButton("打开完整窗口", fullGlyph, null);
             fullButton.Click += delegate { host.ShowFull(); };
             tools.Children.Add(fullButton);
 
@@ -1224,6 +1267,7 @@ namespace SessionBoard
                 PlaceTools();
             });
             wordsWidth = new Spring(0, 0.32, 1.0, 0.3, v => { if (awake != null) PlaceTools(); });
+            startWidth = new Spring(ToolbarStart, 0.32, 1.0, 0.3, v => { if (awake != null) PlaceTools(); });
             fullLayer = new Grid();
             fullLayer.HorizontalAlignment = HorizontalAlignment.Center;
             fullLayer.VerticalAlignment = VerticalAlignment.Center;
@@ -1262,15 +1306,17 @@ namespace SessionBoard
                 if (awake != null) ApplyAwake(awake.Value);
             });
 
-            capsule.ContextMenu = Ui.Menu(p);
-            FillMenu(capsule.ContextMenu);
-            capsule.ContextMenuOpening += delegate { FillMenu(capsule.ContextMenu); };
+            // 胶囊和贴纸上右键都是这份菜单。
+            slot.ContextMenu = Ui.Menu(p);
+            FillMenu(slot.ContextMenu);
+            slot.ContextMenuOpening += delegate { FillMenu(slot.ContextMenu); };
 
-            // ── 工具条下面一格，提醒和卡片区叠在里面：提醒只在卡片区收着时出现。
-            // 卡片区收起时也占着位置，这一格总是卡片区展开成列表的高度，浮窗窗口跟着内容定高：
-            // 打开卡片区、展开列表、落下提醒都不改窗口大小。改一次窗口大小 WPF 要停一帧等它，动画一开头就卡一下。
+            // ── 工具条下面一格，提醒、卡片区和抽到的卡叠在里面，同一时间只出现一样。
+            // 卡片区收起时也占着位置，这一格总是卡片区展开成列表的高度，至少放得下抽到的卡，浮窗窗口跟着内容定高：
+            // 打开卡片区、展开列表、落下提醒、抽卡都不改窗口大小。改一次窗口大小 WPF 要停一帧等它，动画一开头就卡一下。
             // 多出来的地方全透明，分层窗口在那里不接收鼠标，点得到下面的东西。
             body = new Grid();
+            body.MinHeight = CardStage.Reach;
             column.Children.Add(body);
 
             // ── 提醒：有会话刚做完、在等你或出错时，那张卡片从工具条下面落下来，停几秒再收回去。
@@ -1311,6 +1357,18 @@ namespace SessionBoard
             // 打开卡片区时提醒正在收回，两张同样的卡片在同一个位置一个淡出、一个淡入。
             body.Children.Add(tray);
             body.Children.Add(alertSlot);
+
+            // ── 抽卡
+            stage = new CardStage(host, p, glass, tiny, fullGlyph, stuck);
+            stage.RenderTransform = stageShift;
+            stage.Changed += delegate
+            {
+                ShowCards(Animating);
+                // 翻开了、收好了，指针都不在浮窗上：过一会儿自己收起。
+                RetractIn(stage.Active ? AlertMs : RetractMs);
+            };
+            body.Children.Add(stage);
+            Children.Insert(0, stage.Sparks);
             // 用量的细目和卡片一样宽，摆在卡片的位置。
             Ui.Detail(usageRow, p, detail, Ui.PlaceAt(usageRow, tray, 0, capsule, false, CardGap));
 
@@ -1341,18 +1399,19 @@ namespace SessionBoard
                 retract.Stop();
                 if (Docked) awake.To(1);
             };
-            MouseLeave += delegate
-            {
-                if (Docked && !dragging) retract.Start();
-            };
+            MouseLeave += delegate { RetractIn(stage.Active ? AlertLingerMs : RetractMs); };
             WireDrag();
 
+            FitToolbar(false);
             if (previous != null)
             {
+                Sticker shown = previous.stage.Shown;
+                if (shown != null) stage.Show(shown);
+                open = previous.open;
                 SetDocked(previous.dock, true);
-                if (previous.open)
+                if (open)
                 {
-                    open = true;
+                    bellButton.ToolTip = "收起";
                     tray.Visibility = Visibility.Visible;
                     reveal.Snap(1);
                     bellMorph.Snap(1);
@@ -1436,7 +1495,8 @@ namespace SessionBoard
         {
             if (scale <= 0 || scale == pixel) return;
             pixel = scale;
-            if (awake != null) ApplyAwake(awake.Value);
+            if (awake == null) return;
+            ApplyAwake(awake.Value);
         }
 
         protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
@@ -1506,10 +1566,15 @@ namespace SessionBoard
             // 吸在左右边上时，卡片跟着工具条一起离开屏幕边。
             trayShift.X = shape.Shift.X;
             alertShift.X = shape.Shift.X;
+            stageShift.X = shape.Shift.X;
             PlaceBridge(shape.Shift);
             compactLayer.Opacity = Math.Max(0, Math.Min(1, 1 - v * 2.2));
             fullLayer.Opacity = Math.Max(0, Math.Min(1, v * 2 - 1));
             fullLayer.IsHitTestVisible = v > 0.5;
+            // 贴纸压在胶囊的一头上，跟着那一头走；收成小块时和工具条一起淡出。
+            stuckPlace.X = shape.Shift.X + shape.Left + (stuckRight ? shape.Width - Px(StickerInset) : Px(StickerInset));
+            stuckPlace.Y = shape.Shift.Y + Px(CapsuleHeight / 2);
+            stuckLayer.Opacity = fullLayer.Opacity;
         }
 
         /// <summary>
@@ -1559,7 +1624,7 @@ namespace SessionBoard
         }
 
         /// <summary>
-        /// 看得见的内容（工具条、提醒、卡片区）下沿离浮窗上边多远（DIP），按它们要到的样子算，
+        /// 看得见的内容（工具条、提醒、卡片区、抽到的卡）下沿离浮窗上边多远（DIP），按它们要到的样子算，
         /// 不算卡片区收着时留的位置，也不算下面留给投影的空。
         /// </summary>
         public double ContentBottom
@@ -1568,6 +1633,7 @@ namespace SessionBoard
             {
                 double below = 0;
                 if (open) below = tray.Margin.Top + tray.ShownHeight;
+                if (stage.Stays) below = Math.Max(below, CardStage.Reach);
                 if (alertCard != null && alertReveal.Target > 0) below = Math.Max(below, alertSlot.Margin.Top + alertSlot.DesiredSize.Height);
                 return TopMargin + Math.Max(slot.Height + below, IsSide(dock) ? sideCompact.Height : 0);
             }
@@ -1623,6 +1689,8 @@ namespace SessionBoard
             slot.Height = edge == DockEdge.Top ? CapsuleHeight + DockDrop : CapsuleHeight;
             LayoutCompact();
             FitColumn();
+            // 贴纸可能要换到另一头。
+            ShowCards(!instant && Animating);
             retract.Stop();
             if (edge == DockEdge.None)
             {
@@ -1630,15 +1698,32 @@ namespace SessionBoard
                 awake.Snap(1);
                 return;
             }
-            if (instant) awake.Snap(IsMouseOver || open ? 1 : 0);
+            if (instant) awake.Snap(IsMouseOver || open || stage.Active ? 1 : 0);
             else ApplyAwake(awake.Value);
-            if (!IsMouseOver && !dragging) retract.Start();
+            RetractIn(stage.Active ? AlertMs : RetractMs);
         }
 
-        /// <summary>吸边时，指针离开后收起：先收起卡片，胶囊缩回边上的小块。</summary>
+        /// <summary>吸着边、指针不在浮窗上：过 ms 毫秒收起。</summary>
+        void RetractIn(int ms)
+        {
+            if (!Docked || IsMouseOver || dragging) return;
+            retract.Stop();
+            retract.Interval = TimeSpan.FromMilliseconds(ms);
+            retract.Start();
+        }
+
+        /// <summary>
+        /// 吸边时，指针离开后收起：先收起卡片，胶囊缩回边上的小块。
+        /// 抽到的卡还在的话先收下它，动画没放完的等放完；收好、放完时都会再到这里来（stage.Changed）。
+        /// </summary>
         void Retract()
         {
             if (!Docked || IsMouseOver || dragging || peeking) return;
+            if (stage.Active)
+            {
+                if (stage.IsOpen) stage.Keep();
+                return;
+            }
             Close();
             awake.To(0);
         }
@@ -1656,11 +1741,12 @@ namespace SessionBoard
 
         /// <summary>
         /// 这个会话刚做完、在等你或出错：卡片从工具条下面落下来，停几秒再收回去，指针停在上面时不收。
-        /// 卡片区开着时不另外提醒，列表里就有它。吸边收着时胶囊先展开，提醒收回后再缩回去。
+        /// 卡片区开着时不另外提醒，列表里就有它；抽到的卡正开着时也不挡住它，看铃铛就行。
+        /// 吸边收着时胶囊先展开，提醒收回后再缩回去。
         /// </summary>
         void ShowAlert(Row row, long now)
         {
-            if (open) return;
+            if (open || stage.Active) return;
             bool animate = Animating;
             if (alertCard != null && alertCard.Id == row.Id) alertCard.Update(row, now, animate);
             else
@@ -1698,7 +1784,7 @@ namespace SessionBoard
                 alertSlot.Visibility = Visibility.Collapsed;
                 alertCard = null;
             }
-            if (Docked && !IsMouseOver && !dragging) retract.Start();
+            RetractIn(RetractMs);
         }
 
         /// <summary>指针离开提醒卡片后，再停一会儿收回。</summary>
@@ -1718,7 +1804,7 @@ namespace SessionBoard
         void DragEnded()
         {
             dragging = false;
-            if (Docked && !IsMouseOver) retract.Start();
+            RetractIn(stage.Active ? AlertLingerMs : RetractMs);
             LingerAlert();
         }
 
@@ -1770,6 +1856,7 @@ namespace SessionBoard
             if (open) return;
             open = true;
             HideAlert(true);
+            stage.Keep();
             bellButton.ToolTip = "收起";
             tray.Visibility = Visibility.Visible;
             if (Docked) awake.To(1);
@@ -1845,14 +1932,19 @@ namespace SessionBoard
         /// <summary>离屏渲染用：直接画成某个状态。</summary>
         public void Preview(string state)
         {
-            // docked、docked-left、docked-right，后面加 -open 是展开、打开卡片区的样子。
+            // docked、docked-left、docked-right 是吸在边上收着的样子，后面再接 - 和别的状态，是展开以后的样子。
             if (state.StartsWith("docked"))
             {
-                bool expanded = state.EndsWith("-open");
-                string edge = expanded ? state.Substring(0, state.Length - 5) : state;
-                SetDocked(edge == "docked-left" ? DockEdge.Left : edge == "docked-right" ? DockEdge.Right : DockEdge.Top, true);
-                awake.Snap(expanded ? 1 : 0);
-                if (expanded) Open();
+                string side = state.StartsWith("docked-left") ? "docked-left" : state.StartsWith("docked-right") ? "docked-right" : "docked";
+                SetDocked(side == "docked-left" ? DockEdge.Left : side == "docked-right" ? DockEdge.Right : DockEdge.Top, true);
+                awake.Snap(state == side ? 0 : 1);
+                if (state == side) return;
+                state = state.Substring(side.Length + 1);
+            }
+            // card- 后面是贴纸的名字（Sticker.Key）：抽到它、翻开了的样子。
+            if (state.StartsWith("card-"))
+            {
+                stage.Show(Sticker.All.Single(sticker => sticker.Key == state.Substring(5)));
                 return;
             }
             switch (state)
@@ -1963,7 +2055,7 @@ namespace SessionBoard
             }
             else tip = running > 0 ? running + " 个会话正在运行" : "没有会话在运行";
             if (!Equals(statusArea.ToolTip, tip)) statusArea.ToolTip = tip;
-            // 字没变，宽度也不变；量宽度要排一遍工具条，只在字变了（或还没量过）时做。
+            // 字没变，宽度也不变；量宽度要排一遍工具条，只在字变了时做。
             if (text == statusText) return;
             statusText = text;
             statusLabel.Set(text, animate);
@@ -1987,6 +2079,7 @@ namespace SessionBoard
             bool sweep = animate && awake.Value > 0.5;
             tach.Show(usage.PerMinute, sweep);
             if (tightest != null) fuel.Show(tightest, now, sweep);
+            ShowCards(animate);
 
             // 刚过零点还没有用量时，有额度也照样显示；第一遍还没数完时都不显示。
             bool shown = statusText.Length == 0 && host.Usage.HasValue && (usage.Total > 0 || tightest != null);
@@ -2005,6 +2098,45 @@ namespace SessionBoard
             }
             Ui.Show(usageRow, shown, animate);
             FitToolbar(animate);
+        }
+
+        /// <summary>换上最新的攒卡进度和贴着的贴纸；贴着贴纸的那一头多让出一块，字和按钮不被它盖住。</summary>
+        void ShowCards(bool animate)
+        {
+            Sticker sticker = host.Cards.Stuck;
+            bool right = dock == DockEdge.Left;
+            // 正从卡上飞过来的那张，落到工具条上才换上。
+            if (!stage.Peeling) PutSticker(sticker, right, animate);
+            tiny.Show(host.Cards.Ready, host.Cards.Part, animate);
+            string tip = host.Cards.Ready > 0 ? "可以抽 " + host.Cards.Ready + " 张" : "还差 " + TokenText.Short(host.Cards.Lacking);
+            if (!Equals(tinyButton.ToolTip, tip)) tinyButton.ToolTip = tip;
+
+            Visibility shown = host.Cards.Started ? Visibility.Visible : Visibility.Collapsed;
+            Thickness ends = new Thickness(sticker != null && !right ? StickerStart : ToolbarStart, 0, sticker != null && right ? StickerEnd : ToolbarEnd, 0);
+            if (tinyButton.Visibility == shown && fullRow.Margin == ends) return;
+            tinyButton.Visibility = shown;
+            fullRow.Margin = ends;
+            FitToolbar(animate);
+        }
+
+        /// <summary>工具条的一头贴上 sticker，null 是不贴。揭下来，或者换到另一头，原来那张先淡出。</summary>
+        void PutSticker(Sticker sticker, bool right, bool animate)
+        {
+            bool same = sticker == stuck.Sticker && right == stuckRight;
+            if (!same && animate && stuck.Sticker != null && (sticker == null || right != stuckRight))
+            {
+                Ui.FadeOpacity(stuck, 0, 140, 0, delegate { PutSticker(sticker, right, false); });
+                return;
+            }
+            if (!same)
+            {
+                bool appears = sticker != null && (stuck.Sticker == null || right != stuckRight);
+                stuck.Sticker = sticker;
+                stuckRight = right;
+                ApplyAwake(awake.Value);
+                Ui.SetOpacity(stuck, appears && Animating ? 0 : 1);
+            }
+            Ui.FadeOpacity(stuck, 1, 180);
         }
 
         /// <summary>还没放进窗口的一行字排出来多宽。</summary>
@@ -2032,14 +2164,16 @@ namespace SessionBoard
             }
             words.Width = PxUp(wide);
             // 里面的大小变了，外面一层才会重新量，所以从里往外量。
-            foreach (UIElement part in new UIElement[] { words, statusArea, bellButton, tools, fullRow }) part.Measure(any);
+            foreach (UIElement part in new UIElement[] { words, statusArea, tinyButton, bellButton, tools, fullRow }) part.Measure(any);
             double target = Math.Ceiling(fullRow.DesiredSize.Width);
-            if (fullWidth.Value <= 0 || !animate)
+            if (!animate)
             {
+                startWidth.Snap(fullRow.Margin.Left);
                 wordsWidth.Snap(words.Width);
                 fullWidth.Snap(target);
                 return;
             }
+            startWidth.To(fullRow.Margin.Left);
             wordsWidth.To(words.Width);
             fullWidth.To(target);
             // 内容马上按新的宽度排，这一帧就要挪回原来的位置，后面由弹簧带过去。
@@ -2048,14 +2182,14 @@ namespace SessionBoard
         }
 
         /// <summary>
-        /// 工具条的宽度还没到位时，左右两半各自该在哪里：状态图标贴着胶囊的左端，分隔线和按钮跟着中间露出来的宽度走。
+        /// 工具条的宽度还没到位时，左右两半各自该在哪里：状态图标跟着胶囊的左端走，分隔线和按钮跟着中间露出来的宽度走。
         /// 分隔线滑开多少，中间就露出来多少；图标和按钮一直在胶囊里，不会被裁掉。
         /// </summary>
         void PlaceTools()
         {
-            double lag = fullWidth.Target - fullWidth.Value;
-            statusShift.X = lag / 2;
-            toolsShift.X = lag / 2 - (wordsWidth.Target - wordsWidth.Value);
+            double start = (fullWidth.Target - fullWidth.Value) / 2 - (startWidth.Target - startWidth.Value);
+            statusShift.X = start;
+            toolsShift.X = start - (wordsWidth.Target - wordsWidth.Value);
             wordsClip.Rect = new Rect(0, 0, wordsWidth.Value, 2 * Tach.Small);
         }
 
@@ -2354,6 +2488,14 @@ namespace SessionBoard
         {
             menu.Items.Clear();
             menu.Items.Add(Ui.MenuEntry("打开完整窗口", delegate { host.ShowFull(); }));
+            if (host.Cards.Stuck != null)
+            {
+                menu.Items.Add(Ui.MenuEntry("揭下贴纸", delegate
+                {
+                    host.Cards.Stick(null);
+                    ShowCards(Animating);
+                }));
+            }
             if (window != null)
             {
                 menu.Items.Add(Ui.MenuDivider(p));
@@ -2457,8 +2599,10 @@ namespace SessionBoard
         const double PullGive = 100;
         /// <summary>吸边时离屏幕水平中线这么近（DIP）就吸到正中。</summary>
         const double CenterMagnet = 56;
-        /// <summary>窗口左右各有这么宽（DIP）的透明边留给投影，可以伸出屏幕。</summary>
+        /// <summary>窗口左右各有这么宽（DIP）的透明边，可以伸出屏幕。</summary>
         const double Side = (IslandView.ViewWidth - IslandView.CardWidth) / 2;
+        /// <summary>存下的横坐标是卡片列往左这么远（DIP）的地方：窗口以前只有这么宽的边，改宽以后，存过的位置照样能用。</summary>
+        const double SavedSide = 30;
         /// <summary>按松手前这么长时间（秒）里指针走的距离算速度；这段时间里没动就是放下，不是甩。</summary>
         const double VelocityWindow = 0.06;
         /// <summary>甩出去的速度上限（DIP/秒）。</summary>
@@ -2518,7 +2662,8 @@ namespace SessionBoard
             Settings s = host.Settings;
             Point saved = new Point(s.IslandX, s.IslandY);
             double sc = double.IsNaN(saved.X) || double.IsNaN(saved.Y) ? Native.PrimaryScale() : Native.ScaleAt(saved);
-            bool placed = MainWindow.OnScreen(saved.X, saved.Y + IslandView.TopMargin * sc, Width * sc);
+            bool placed = MainWindow.OnScreen(saved.X, saved.Y + IslandView.TopMargin * sc, (IslandView.CardWidth + 2 * SavedSide) * sc);
+            saved.X -= (Side - SavedSide) * sc;
             Native.NativeRect work = placed ? Native.WorkAreaAt(CapsuleCenter(saved, sc)) : Native.PrimaryWorkArea();
             bool nearTop = placed && s.IslandDock == DockEdge.None
                 && saved.Y >= work.Top - (IslandView.DockOffset + 1) * sc
@@ -2695,7 +2840,7 @@ namespace SessionBoard
             if (Handle == IntPtr.Zero) return;
             Point at = Native.WindowPosition(Handle);
             host.Settings.IslandDock = dock;
-            host.Settings.IslandX = at.X;
+            host.Settings.IslandX = at.X + (Side - SavedSide) * Scale;
             // 为了让卡片放得下临时往上挪的，记本来的位置。
             host.Settings.IslandY = double.IsNaN(homeY) ? at.Y : homeY;
             host.SaveSettings();
@@ -2856,8 +3001,7 @@ namespace SessionBoard
                 double x = at.X;
                 double center = work.Left + (work.Right - work.Left - w) / 2;
                 if (Math.Abs(x - center) < CenterMagnet * s) x = center;
-                x = Math.Max(work.Left - Side * s, Math.Min(work.Right - w + Side * s, x));
-                return new Point(x, work.Top - IslandView.DockOffset * s);
+                return new Point(Inside(x, work, s), work.Top - IslandView.DockOffset * s);
             }
             double left = edge == DockEdge.Left
                 ? work.Left - (Side + IslandView.DockHide) * s
@@ -2893,14 +3037,19 @@ namespace SessionBoard
             return best;
         }
 
-        /// <summary>不吸边时把窗口收进工作区：卡片那一列左右不出屏幕，工具条不出底边，离顶边比吸边范围再远 10 DIP，下次打开不会吸回去。</summary>
+        /// <summary>窗口的横坐标收到这个范围里：卡片那一列和工具条，哪个宽就按哪个，左右不出屏幕。</summary>
+        double Inside(double x, Native.NativeRect work, double s)
+        {
+            double spare = (Width - Math.Max(IslandView.CardWidth, view.ToolbarWidth)) / 2 * s;
+            return Math.Max(work.Left - spare, Math.Min(work.Right - Width * s + spare, x));
+        }
+
+        /// <summary>不吸边时把窗口收进工作区：左右不出屏幕，工具条不出底边，离顶边比吸边范围再远 10 DIP，下次打开不会吸回去。</summary>
         Point Keep(Point at, Native.NativeRect work, double s)
         {
-            double w = Width * s;
-            double x = Math.Max(work.Left - Side * s, Math.Min(work.Right - w + Side * s, at.X));
             double top = work.Top + (DockSnap + 10 - IslandView.TopMargin) * s;
             double bottom = work.Bottom - (IslandView.TopMargin + IslandView.CapsuleHeight + 8) * s;
-            return new Point(x, Math.Max(top, Math.Min(bottom, at.Y)));
+            return new Point(Inside(at.X, work, s), Math.Max(top, Math.Min(bottom, at.Y)));
         }
 
         /// <summary>

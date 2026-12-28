@@ -16,7 +16,7 @@ using System.Windows.Threading;
 namespace SessionBoard
 {
     /// <summary>
-    /// 完整窗口的内容：标题栏，会话列表（全部或者只看关注）或者用量，最下面是仪表盘。离屏渲染时不挂在窗口上。
+    /// 完整窗口的内容：标题栏，会话列表（全部或者只看关注）、用量或者贴纸，最下面是仪表盘。离屏渲染时不挂在窗口上。
     /// 玻璃只用在浮在内容上面的东西上：内容一直延伸到标题栏底下，停在最上面时标题栏和窗口底色连成一片；
     /// 往下滚后标题栏变成一条玻璃，透出底下模糊过的行。
     /// 标题栏里的火花对齐列表的图标列，点它选显示哪些工具；切换的水滴左边对齐列表的文字列。
@@ -25,24 +25,24 @@ namespace SessionBoard
     {
         const double HeaderHeight = 46;
         const double FooterHeight = 100;
-        const double SegWidth = 50;
+        const double SegWidth = 43;
         const double SegHeight = 26;
-        const double SegGap = 2;
         /// <summary>仪表盘上，“今日 token”最多占多宽，它和油表、油表和转速表各隔多远，油表之间隔多远。</summary>
         const double TodayWidth = 76;
         const double TodayGap = 10;
         const double TachGap = 12;
         const double FuelGap = 8;
         /// <summary>切换的几格，存进设置里的写法和显示的字。</summary>
-        static readonly string[] Views = { "all", "starred", "usage" };
-        static readonly string[] ViewNames = { "全部", "关注", "用量" };
+        static readonly string[] Views = { "all", "starred", "usage", "stickers" };
+        static readonly string[] ViewNames = { "全部", "关注", "用量", "贴纸" };
 
         readonly IBoardHost host;
         readonly Window window;
         readonly Palette p;
         readonly GlassLook glass;
         readonly BoardList list;
-        readonly UsagePage page;
+        readonly UsagePage usagePage;
+        readonly StickerPage stickerPage;
         readonly ScrollViewer scroller;
         readonly Border pane;
         readonly Border unseen;
@@ -97,11 +97,16 @@ namespace SessionBoard
             scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             scroller.Focusable = false;
             list = new BoardList(host, p, Refresh);
-            page = new UsagePage(host, p);
-            page.Visibility = Visibility.Collapsed;
+            usagePage = new UsagePage(host, p);
+            usagePage.Visibility = Visibility.Collapsed;
+            stickerPage = new StickerPage(host, p, glass, scroller);
+            stickerPage.Visibility = Visibility.Collapsed;
+            // 下面不留空，700 高的窗口正好放下全部贴纸，不用滚。
+            stickerPage.Margin = new Thickness(0, 2, 0, -10);
             Grid content = new Grid();
             content.Children.Add(list);
-            content.Children.Add(page);
+            content.Children.Add(usagePage);
+            content.Children.Add(stickerPage);
             pane = new Border();
             pane.Padding = new Thickness(0, HeaderHeight + 2, 0, 10);
             pane.Child = content;
@@ -183,6 +188,12 @@ namespace SessionBoard
         public void ScrollTo(double y)
         {
             scroller.ScrollToVerticalOffset(y);
+        }
+
+        /// <summary>离屏渲染用：在贴纸册里点开这一张。</summary>
+        public void PickSticker(string key)
+        {
+            stickerPage.Preview(key);
         }
 
         /// <summary>离屏渲染时没有窗口，直接画成最后的样子。</summary>
@@ -353,7 +364,7 @@ namespace SessionBoard
             return b;
         }
 
-        /// <summary>切换看全部、只看关注还是看用量：一颗水滴状的小玻璃滑到选中的那一项下面。</summary>
+        /// <summary>切换看全部、只看关注、看用量还是看贴纸：一颗水滴状的小玻璃滑到选中的那一项下面。</summary>
         UIElement BuildSegmented()
         {
             Grid track = new Grid();
@@ -364,7 +375,7 @@ namespace SessionBoard
             TranslateTransform shift = new TranslateTransform();
             thumb.RenderTransform = shift;
             // 水滴滑过去时略微冲过头再回来（阻尼 0.72，约 4%）。
-            segX = new Spring(ViewIndex * (SegWidth + SegGap), 0.32, 0.72, 0.05, v => shift.X = v);
+            segX = new Spring(ViewIndex * SegWidth, 0.32, 0.72, 0.05, v => shift.X = v);
             track.Children.Add(thumb);
 
             StackPanel row = new StackPanel();
@@ -382,7 +393,6 @@ namespace SessionBoard
                 surface.Background = Brushes.Transparent;
                 surface.Child = segTexts[i];
                 Button b = Ui.Bare(surface);
-                b.Margin = new Thickness(i > 0 ? SegGap : 0, 0, 0, 0);
                 AutomationProperties.SetName(b, ViewNames[i]);
                 Ui.Pressable(b);
                 WindowChrome.SetIsHitTestVisibleInChrome(b, true);
@@ -414,7 +424,7 @@ namespace SessionBoard
             host.Settings.View = view;
             host.SaveSettings();
             for (int i = 0; i < Views.Length; i++) ShadeSegment(i, 140);
-            segX.To(ViewIndex * (SegWidth + SegGap));
+            segX.To(ViewIndex * SegWidth);
             scroller.ScrollToVerticalOffset(0);
             Refresh();
         }
@@ -487,7 +497,7 @@ namespace SessionBoard
         {
             long now = Clock.Now();
             ShowQuotas(now);
-            if (page.Visibility == Visibility.Visible) page.Show(now);
+            if (usagePage.Visibility == Visibility.Visible) usagePage.Show(now);
             if (!host.Usage.HasValue) return;
             Usage usage = host.Usage.Value;
             usageTip.Show(usage);
@@ -527,19 +537,20 @@ namespace SessionBoard
         {
             IDictionary<Tool, bool> found = host.Found;
             toolsButton.IsHitTestVisible = found.Count > 1;
-            bool usage = host.Settings.View == "usage";
+            string view = host.Settings.View;
+            UIElement next = view == "usage" ? usagePage : view == "stickers" ? (UIElement)stickerPage : list;
             // 换了一页：新的一页整个淡入，列表里的行不再各自从旧位置滑过来。
-            bool turned = usage != (page.Visibility == Visibility.Visible);
+            bool turned = next.Visibility != Visibility.Visible;
             if (turned)
             {
-                page.Visibility = usage ? Visibility.Visible : Visibility.Collapsed;
-                list.Visibility = usage ? Visibility.Collapsed : Visibility.Visible;
-                UIElement next = usage ? (UIElement)page : list;
+                foreach (UIElement one in new UIElement[] { list, usagePage, stickerPage }) one.Visibility = one == next ? Visibility.Visible : Visibility.Collapsed;
                 Ui.SetOpacity(next, Animating ? 0 : 1);
                 Ui.FadeOpacity(next, 1, 180);
             }
-            if (usage) ShowEmpty(null, null);
-            else ShowSessions(found, Animating && !turned);
+            if (next == list) ShowSessions(found, Animating && !turned);
+            else ShowEmpty(null, null);
+            // 窗口藏着时换配色也会走到这里，不画；再打开时会重来一遍，那时才看得到又抽到了什么。
+            if (next == stickerPage && (window == null || window.IsVisible)) stickerPage.Show(Animating);
             ShowUsage();
         }
 
@@ -1187,7 +1198,7 @@ namespace SessionBoard
             Width = s.FullWidth;
             Height = s.FullHeight;
             // 再窄标题栏放不下。
-            MinWidth = 360;
+            MinWidth = 370;
             MinHeight = 360;
             // 上次的位置是物理像素，窗口建好后再挪过去：到了缩放比例不同的显示器上，WPF 会按那块屏的比例重排。
             bool placed = OnScreen(s.FullX, s.FullY, s.FullWidth * Native.ScaleAt(new Point(s.FullX, s.FullY)));
