@@ -456,9 +456,10 @@ namespace SessionBoard
             Put(Ui.Text("恢复", 12, p.Text3, FontWeights.Normal), 4).HorizontalAlignment = HorizontalAlignment.Right;
             foreach (ToolQuota quota in quotas)
             {
-                foreach (QuotaLine line in quota.Lines)
+                List<QuotaLine> lines = quota.Shown(now);
+                foreach (QuotaLine line in lines)
                 {
-                    bool first = line == quota.Lines[0];
+                    bool first = line == lines[0];
                     // 两个工具之间空出 6。
                     if (first && quota != quotas[0]) AddRow(6);
                     AddRow(21);

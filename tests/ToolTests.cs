@@ -38,6 +38,7 @@ namespace SessionBoard
                 Openers(root);
                 QuotaTexts();
                 ReadsQuotas(Path.Combine(root, "quota"));
+                AsksAfterUse(Path.Combine(root, "asks"));
                 Console.WriteLine("Tools: " + assertions + " assertions passed");
                 return 0;
             }
@@ -201,15 +202,16 @@ namespace SessionBoard
             }
         }
 
+        const string Summaries = "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, status TEXT, source TEXT, workspace_uris TEXT, last_modified_time TEXT, last_user_input_time TEXT, has_waiting_steps INTEGER, parent_conversation_id TEXT)";
+
         static void AntigravitySessions(string home)
         {
             string desktop = Path.Combine(home, @".gemini\antigravity"), terminal = Path.Combine(home, @".gemini\antigravity-cli");
-            const string table = "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, status TEXT, source TEXT, workspace_uris TEXT, last_modified_time TEXT, last_user_input_time TEXT, has_waiting_steps INTEGER, parent_conversation_id TEXT)";
             using (Database app = new Database(Path.Combine(desktop, "conversation_summaries.db")))
             using (Database cli = new Database(Path.Combine(terminal, "conversation_summaries.db")))
             {
-                app.Run(table);
-                cli.Run(table);
+                app.Run(Summaries);
+                cli.Run(Summaries);
                 Action<Database, string, string, long, long, string> add = (db, id, status, ago, inputAgo, more) =>
                     db.Run("INSERT INTO conversation_summaries VALUES ('" + id + "', '标题 " + id + "', '', 'CASCADE_RUN_STATUS_" + status + "', '', '[\"file:///d%3A/code/my%20app\"]', '" + Iso(now - ago) + "', '" + Iso(now - inputAgo) + "', 0, ''); " + more);
                 add(app, "running", "RUNNING", Minute, 5 * Minute, "");
@@ -224,7 +226,7 @@ namespace SessionBoard
                 Annotate(desktop, "seen", now - Minute);
                 // 命令行里手打的，和脚本用 agy -p 开的。
                 add(cli, "typed", "IDLE", 2 * Minute, 5 * Minute, "");
-                add(cli, "script", "IDLE", 2 * Minute, 20 * Minute, "");
+                add(cli, "script", "IDLE", Minute / 2, 20 * Minute, "");
                 File.WriteAllText(Path.Combine(terminal, "history.jsonl"), "{\"timestamp\":" + (now - 5 * Minute + 900) + ",\"display\":\"x\"}\n");
 
                 AntigravityReader reader = new AntigravityReader(home);
@@ -233,6 +235,15 @@ namespace SessionBoard
                 Row row = Find(reader, "antigravity:running");
                 Equal(row.Folder + "|" + row.Project + "|" + row.InTerminal, "d:\\code\\my app|my app|False", "目录从链接里解出来");
                 Check(Find(reader, "antigravity:typed").InTerminal, "命令行里开的，要回命令行里打开");
+                Equal(reader.State.UsedAt, now - Minute / 2, "脚本开的不列，但也用掉了额度，算用过它");
+                using (Database borrowed = new Database(Path.Combine(home, @".t3\userdata\providers\antigravity\5f1c\antigravity-acp\conversation_summaries.db")))
+                {
+                    borrowed.Run(Summaries);
+                    add(borrowed, "borrowed", "IDLE", 5000, 5000, "");
+                }
+                string listed = Groups(reader);
+                reader.Refresh(now, new string[0], true, new Open { { "antigravity", now - Hour } });
+                Equal(Groups(reader) + "|" + (now - reader.State.UsedAt), listed + "|5000", "T3 Code 开的由 T3 Code 那边列，这里只算用过");
             }
         }
 
@@ -426,9 +437,7 @@ namespace SessionBoard
 
         static void ReadsQuotas(string root)
         {
-            string home = Path.Combine(root, "home"), agy = Path.Combine(home, @"AppData\Local\agy\bin\agy.exe"), asked = Path.Combine(Path.GetDirectoryName(agy), "asked");
-            Directory.CreateDirectory(Path.GetDirectoryName(agy));
-            File.Copy(Assembly.GetExecutingAssembly().Location, agy, true);
+            string home = Path.Combine(root, "home"), asked = InstallAgy(home);
             List<string> notes = new List<string>();
             long usedAt = 0;
             Func<Quotas> start = () => new Quotas(root, home, null, () => usedAt, Dispatcher.CurrentDispatcher, notes.Add);
@@ -450,39 +459,108 @@ namespace SessionBoard
             Equal(all(quotas), "Claude 5 小时剩 84% |Claude 本周剩 35% |Claude 本周 Fable剩 0% |Claude Something new剩 99% ", "英文名字换成中文，不认识的照写");
             Equal(quotas.Current.Single().Tightest(now).Name, "本周 Fable", "剩得最少的一档");
 
-            quotas.Ask();
+            long at = Clock.Now();
+            quotas.Ask(at);
             Pump(100);
             Check(!File.Exists(asked), "没用过 Antigravity 就不去问");
-            usedAt = Clock.Now() + Hour;
+            usedAt = at;
             int changes = 0;
             quotas.Changed += () => changes++;
-            quotas.Ask();
+            quotas.Ask(at);
             Until(() => changes == 1, "用过以后去问，问到了通知");
-            Equal(string.Join("|", quotas.Current.Last().Lines.Select(l => l.Name + " " + l.Percent(now))), "Gemini 91|Claude/GPT 40", "每组只留剩得少的一档");
+            Func<long, string> shown = when => string.Join("|", quotas.Current.Last().Shown(when).Select(l => l.Name + " " + l.Percent(when) + (l.ResetsAt > now + Day ? " 本周" : "")));
+            Equal(shown(now), "Gemini 40|Claude/GPT 65 本周", "每组写剩得少的一档");
+            Equal(shown(now + 4 * Hour), "Gemini 91 本周|Claude/GPT 65 本周", "5 小时的恢复了就换成本周的，不写着 100%");
+            Equal(shown(now + 7 * Day), "Gemini 100 本周|Claude/GPT 100 本周", "都恢复了才是满的");
+            Check(ToolQuota.Describe(quotas.Current.ToList(), now) != ToolQuota.Describe(quotas.Current.ToList(), now + 4 * Hour), "换了一档要重排");
             Equal(File.ReadAllText(asked + "-home"), Path.Combine(root, "agy-home") + " 0", "给它一个空的用户目录，它就不会把用户配置的 MCP 服务都开起来");
-            quotas.Ask();
+            quotas.Ask(at + Hour);
             Pump(300);
-            Equal(File.ReadAllText(asked), "1", "十分钟内不再问");
-            quotas = start();
-            quotas.Ask();
-            Equal(string.Join("|", quotas.Current.Last().Lines.Select(l => l.Name + " " + l.Percent(now))), "Gemini 91|Claude/GPT 40", "重开窗口先用上次问到的");
+            Equal(File.ReadAllText(asked), "1", "问过以后没再用，就不再问");
+            usedAt = at + Minute;
+            quotas.Ask(at + 2 * Minute - 1);
             Pump(300);
-            Equal(File.ReadAllText(asked) + notes.Count, "10", "重开窗口也不马上再问，没有出过错");
-            File.SetLastWriteTimeUtc(Path.Combine(root, "quota-antigravity.json"), DateTime.UtcNow.AddMinutes(-11));
-            quotas = start();
-            quotas.Changed += () => changes++;
-            quotas.Ask();
-            Until(() => changes == 2, "过了十分钟、又用过，再问一次");
+            Equal(File.ReadAllText(asked), "1", "又用过，两分钟内也不再问");
+            quotas.Ask(at + 2 * Minute);
+            Until(() => changes == 2, "过了两分钟再问一次");
             Equal(File.ReadAllText(asked + "-home"), Path.Combine(root, "agy-home") + " 0", "上次留在用户目录里的日志清掉了");
 
-            File.WriteAllText(asked + "-child", "");
-            File.SetLastWriteTimeUtc(Path.Combine(root, "quota-antigravity.json"), DateTime.UtcNow.AddMinutes(-11));
+            // 从文件的修改时间算起。
+            at = Clock.Now();
+            usedAt = at + Hour;
             quotas = start();
             quotas.Changed += () => changes++;
-            quotas.Ask();
+            quotas.Ask(at + Minute);
+            Equal(shown(now), "Gemini 40|Claude/GPT 65 本周", "重开窗口先用上次问到的");
+            Pump(300);
+            Equal(File.ReadAllText(asked) + notes.Count, "20", "重开窗口也不马上再问，没有出过错");
+            File.WriteAllText(asked + "-child", "");
+            quotas.Ask(at + 2 * Minute);
             Until(() => changes == 3, "它开了别的进程没有关，也不用等");
             int child = int.Parse(File.ReadAllText(asked + "-child"));
             Until(() => Process.GetProcesses().All(process => process.Id != child), "它开的进程跟着结束");
+            File.Delete(asked + "-child");
+
+            File.WriteAllText(asked + "-fail", "");
+            at = usedAt + Minute;
+            quotas.Ask(at);
+            Until(() => notes.Count == 1 && changes == 3, "没问成，记下来");
+            quotas.Ask(at + 4 * Minute - 1);
+            Pump(300);
+            Equal(File.ReadAllText(asked), "4", "没问成的，隔得久一点再问");
+            quotas.Ask(at + 4 * Minute);
+            Until(() => notes.Count == 2, "没再用过，也还要问");
+            quotas.Ask(at + 11 * Minute);
+            Pump(300);
+            Equal(File.ReadAllText(asked), "5", "又没问成，隔得更久");
+            File.Delete(asked + "-fail");
+            usedAt = at + 10 * Minute;
+            quotas.Ask(at + 11 * Minute);
+            Until(() => changes == 4, "又用过它，就不用等那么久");
+            quotas.Ask(at + Day);
+            Pump(300);
+            Equal(File.ReadAllText(asked) + notes.Count, "62", "问成了就不再问");
+
+            Func<string, string> partly = buckets => ToolQuota.Describe(new[] { ToolQuota.Antigravity(
+                Json.ParseObject("{\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[" + buckets + "]}]}}}"), now) }, now);
+            Equal(partly("{\"remaining_fraction\":0.7},{\"id\":\"gemini-5h\"}") + "|" + partly("{\"id\":\"gemini-weekly\"},{\"remaining_fraction\":null}"), "Antigravity Gemini剩 70% |", "没说剩多少的那一档不列，不当成 100%");
+        }
+
+        /// <summary>窗口的数据接得对不对：会话库里有新动静就去读额度，没勾上它就不读。</summary>
+        static void AsksAfterUse(string root)
+        {
+            Func<bool, BoardData> open = chosen =>
+            {
+                string home = Path.Combine(root, chosen.ToString());
+                InstallAgy(home);
+                using (Database cli = new Database(Path.Combine(home, @".gemini\antigravity-cli\conversation_summaries.db")))
+                {
+                    cli.Run(Summaries);
+                    cli.Insert("conversation_summaries", "conversation_id", "script", "last_modified_time", Iso(now - Minute), "last_user_input_time", Iso(now - Minute));
+                }
+                Settings settings = new Settings();
+                settings.Chosen[Tool.Antigravity] = chosen;
+                BoardData board = new BoardData(new Options { Data = home, Home = home, Projects = Path.Combine(home, "projects") }, settings, Dispatcher.CurrentDispatcher, error => { throw new Exception(error); });
+                board.Changed += delegate { };
+                board.ReadSessions();
+                board.Start(System.Threading.Tasks.Task.FromResult(0));
+                return board;
+            };
+            using (BoardData without = open(false))
+            using (BoardData with = open(true))
+            {
+                Until(() => with.Quotas.Any(), "脚本用过 Antigravity，窗口就去读它的额度");
+                Check(!File.Exists(Path.Combine(root, @"False\AppData\Local\agy\bin\asked")), "没勾上它就不读");
+            }
+        }
+
+        /// <summary>把自己复制成 home 里的 agy.exe，返回它记事的文件，见 FakeAgy。</summary>
+        static string InstallAgy(string home)
+        {
+            string agy = Path.Combine(home, @"AppData\Local\agy\bin\agy.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(agy));
+            File.Copy(Assembly.GetExecutingAssembly().Location, agy, true);
+            return Path.Combine(Path.GetDirectoryName(agy), "asked");
         }
 
         /// <summary>agy usage --json 的输出，顺便在旁边记下被运行了几次、用户目录在哪里、里面有几样东西。它自己也往用户目录里写。</summary>
@@ -493,14 +571,19 @@ namespace SessionBoard
             string home = Environment.GetEnvironmentVariable("USERPROFILE");
             File.WriteAllText(asked + "-home", home + " " + Directory.GetFileSystemEntries(home).Length);
             File.WriteAllText(Path.Combine(home, "cli.log"), "");
+            if (File.Exists(asked + "-fail"))
+            {
+                Console.Write("{\"status\":\"ERROR\"}");
+                return 1;
+            }
             if (File.Exists(asked + "-child"))
             {
                 Process child = Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 60 127.0.0.1 > nul") { UseShellExecute = false });
                 File.WriteAllText(asked + "-child", child.Id.ToString());
             }
             Console.Write("{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[" +
-                "{\"name\":\"Gemini Models\",\"buckets\":[{\"remaining_fraction\":1,\"reset_time\":\"\"},{\"remaining_fraction\":0.91,\"reset_time\":\"\"}]}," +
-                "{\"name\":\"Claude and GPT models\",\"buckets\":[{\"remaining_fraction\":0.4,\"reset_time\":\"\"},{\"remaining_fraction\":0.7,\"reset_time\":\"\"}]}]}}}");
+                "{\"name\":\"Gemini Models\",\"buckets\":[{\"remaining_fraction\":0.91,\"reset_time\":\"" + Iso(now + 2 * Day) + "\"},{\"remaining_fraction\":0.4,\"reset_time\":\"" + Iso(now + 3 * Hour) + "\"}]}," +
+                "{\"name\":\"Claude and GPT models\",\"buckets\":[{\"remaining_fraction\":0.65,\"reset_time\":\"" + Iso(now + 5 * Day) + "\"},{\"remaining_fraction\":1}]}]}}}");
             return 0;
         }
 

@@ -77,7 +77,7 @@ namespace SessionBoard
             return base.MeasureOverride(available);
         }
 
-        /// <summary>一个订阅：标记和名字一行，下面每档额度一行。</summary>
+        /// <summary>一个订阅：标记和名字一行，下面每份额度一行。</summary>
         UIElement Section(ToolQuota quota, long now)
         {
             Grid g = Table(Indent, NameWidth, BarWidth);
@@ -88,7 +88,7 @@ namespace SessionBoard
             Grid.SetColumnSpan(Put(g, Ui.Text(Tools.Name(quota.Tool), 14, p.Text, FontWeights.Bold), 1), 2);
             Put(g, Ui.Text("剩余", 12, p.Text3, FontWeights.Normal), 3).Margin = new Thickness(9, 0, 0, 0);
             Put(g, Ui.Text("恢复", 12, p.Text3, FontWeights.Normal), 4).HorizontalAlignment = HorizontalAlignment.Right;
-            foreach (QuotaLine line in quota.Lines)
+            foreach (QuotaLine line in quota.Shown(now))
             {
                 g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(RowHeight) });
                 Put(g, Ui.Text(line.Name, 13, p.Text2, FontWeights.Normal), 1);

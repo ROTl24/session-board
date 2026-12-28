@@ -120,7 +120,7 @@ peer 的 `version` 为 2，运行时提供 `turnId`，空闲时为 `null`。旧 
 
 - **Claude**：插件调用桌面端的 `get_usage`，写进 `quota.json`：`{"version":1,"at":…,"windows":[{"label":"5-hour limit","percentUsed":16,"resetsAt":"…Z"}]}`，类型见 [`QuotaFile`](../types/index.d.ts)。只有刚自己读过会话列表的那个会话去读，所以平时只有一个会话在读；窗口没开着、或者文件 2 分钟内改过就不读。这次没拿到时留着上次的；按量付费、没有额度时 `windows` 是空的，窗口不显示油表。
 - **Codex**：每次请求的 `token_count` 行里带着 `rate_limits`（`primary`、`secondary` 各有 `used_percent`、`window_minutes`、`resets_at`），数用量时顺便取时间最新的一条。今天还没有请求时，从最近改过的 5 个文件末尾找。
-- **Antigravity**：窗口运行 `~/AppData/Local/agy/bin/agy.exe usage --json`。它要联网，一次好几秒，所以上次读过以后又用了 Antigravity 才再读，而且至少隔 10 分钟，超过 60 秒就不等了。agy 启动时会把用户配置的 MCP 服务全部开起来，所以把它的 `USERPROFILE` 指到一个空的目录 `agy-home/`（每次重新建），它就只运行自己；登录信息在系统的凭据管理器里，不受影响。Gemini 的模型和别家的模型各有一份额度，每份分 5 小时和一周两档，窗口各取剩得少的一档。
+- **Antigravity**：窗口运行 `~/AppData/Local/agy/bin/agy.exe usage --json`。它要联网，一次好几秒、近 100 MB 内存，所以上次读过以后又用了 Antigravity 才再读，而且至少隔 2 分钟，超过 60 秒就不等了。没读成的（断网、没登录）隔 4 分钟、8 分钟……再试，又用过它就回到 2 分钟。桌面版、命令行（包括脚本用 `agy -p` 跑的）和 T3 Code 里用的都算用过。agy 启动时会把用户配置的 MCP 服务全部开起来，所以把它的 `USERPROFILE` 指到一个空的目录 `agy-home/`（每次重新建），它就只运行自己；登录信息在系统的凭据管理器里，不受影响。Gemini 的模型和别家的模型各有一份额度，每份分 5 小时和一周两档，窗口写现在剩得少的一档，它恢复了就换成另一档；没有给 `remaining_fraction` 的那一档不算。
 
 ## 其他工具的会话
 
@@ -129,7 +129,7 @@ Codex、Antigravity、OpenCode、T3 Code 的会话不经过插件：窗口用系
 | 工具 | 读什么 |
 |---|---|
 | Codex | `~/.codex/state_<n>.sqlite` 的 `threads`；`thread_history_<n>.sqlite` 的 `thread_turns`、`thread_items`；`.codex-global-state.sqlite` 里桌面版记着的未读。升级后 `<n>` 会变，取最大的 |
-| Antigravity | `~/.gemini/antigravity/`（桌面版）和 `~/.gemini/antigravity-cli/`（命令行）的 `conversation_summaries.db`；桌面版的 `annotations/<id>.pbtxt` 里有上次打开看的时间；命令行的 `history.jsonl` 里有亲手输入的时间，对不上的是脚本用 `agy -p` 跑的，不列 |
+| Antigravity | `~/.gemini/antigravity/`（桌面版）和 `~/.gemini/antigravity-cli/`（命令行）的 `conversation_summaries.db`；桌面版的 `annotations/<id>.pbtxt` 里有上次打开看的时间；命令行的 `history.jsonl` 里有亲手输入的时间，对不上的是脚本用 `agy -p` 跑的，不列。`~/.t3/userdata/providers/antigravity/*/antigravity-acp/` 里有一样的库，是 T3 Code 用它跑的，这里也不列。不列的只算用过它，剩余额度要重读 |
 | OpenCode | `~/.local/share/opencode/opencode.db` 的 `session_v2`、`session_message`、`session_part` |
 | T3 Code | `~/.t3/userdata/statev2.sqlite`。它替用户开着别的工具，同一个会话在底层工具那边也有一份：两边都显示时只留它这边的 |
 

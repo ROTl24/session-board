@@ -295,7 +295,7 @@ namespace SessionBoard
             timer.Tick += delegate
             {
                 if (quotas.Look() | history.Look()) Changed();
-                quotas.Ask();
+                quotas.Ask(Clock.Now());
                 history.Fill(DateTime.Now);
             };
         }

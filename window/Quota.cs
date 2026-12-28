@@ -60,6 +60,7 @@ namespace SessionBoard
         public readonly Tool Tool;
         /// <summary>什么时候读到的。</summary>
         public readonly long At;
+        /// <summary>读到的每一档。名字一样的是同一份额度的几档，界面上只写其中一档，见 Shown。</summary>
         public readonly List<QuotaLine> Lines = new List<QuotaLine>();
 
         public ToolQuota(Tool tool, long at)
@@ -73,6 +74,15 @@ namespace SessionBoard
             Lines.Add(new QuotaLine { Name = name, Left = Math.Max(0, Math.Min(1, left)), ResetsAt = resetsAt });
         }
 
+        /// <summary>
+        /// 界面上写出来的几行。一份额度分几档的（Gemini 的 5 小时和一周）写现在剩得最少的那一档：
+        /// 它到时间恢复了，就换成别的档，不会一直写着 100%。
+        /// </summary>
+        public List<QuotaLine> Shown(long now)
+        {
+            return Lines.GroupBy(line => line.Name).Select(same => same.OrderBy(line => line.LeftAt(now)).First()).ToList();
+        }
+
         /// <summary>剩得最少的一档：先用完的是它。</summary>
         public QuotaLine Tightest(long now)
         {
@@ -82,7 +92,7 @@ namespace SessionBoard
         /// <summary>界面上会写出来的内容，变了才重排。</summary>
         public static string Describe(IEnumerable<ToolQuota> quotas, long now)
         {
-            return string.Join("|", quotas.SelectMany(quota => quota.Lines.Select(line =>
+            return string.Join("|", quotas.SelectMany(quota => quota.Shown(now).Select(line =>
                 Tools.Name(quota.Tool) + " " + line.Name + "剩 " + line.Percent(now) + "% " + line.Resets(now, false))));
         }
 
@@ -112,19 +122,22 @@ namespace SessionBoard
         }
 
         /// <summary>
-        /// agy usage --json 的输出。Gemini 的模型和别家的模型各有一份额度，每份又分 5 小时和一周两档；
-        /// 每份只留剩得少的那一档，是哪一档看恢复的时间就知道。
+        /// agy usage --json 的输出。Gemini 的模型和别家的模型各有一份额度，每份又分 5 小时和一周两档，两档用同一个名字；
+        /// 界面上写的是哪一档，看恢复的时间就知道。
         /// </summary>
         public static ToolQuota Antigravity(IDictionary<string, object> root, long at)
         {
             ToolQuota quota = new ToolQuota(Tool.Antigravity, at);
             foreach (IDictionary<string, object> group in Items(Child(Child(root, "command"), "data"), "groups"))
             {
-                IDictionary<string, object> least = Items(group, "buckets").OrderBy(bucket => Json.Num(bucket, "remaining_fraction", 1)).FirstOrDefault();
-                if (least == null) continue;
                 string name = Json.Str(group, "name") ?? "";
                 name = name.StartsWith("Gemini", StringComparison.Ordinal) ? "Gemini" : name.StartsWith("Claude and GPT", StringComparison.Ordinal) ? "Claude/GPT" : name;
-                quota.Add(name, Json.Num(least, "remaining_fraction", 1), Clock.Parse(Json.Str(least, "reset_time")));
+                foreach (IDictionary<string, object> bucket in Items(group, "buckets"))
+                {
+                    // 有时候问不到剩多少，agy 就不写 remaining_fraction。这一档不列，不当成还剩 100%。
+                    double left = Json.Num(bucket, "remaining_fraction", -1);
+                    if (left >= 0) quota.Add(name, left, Clock.Parse(Json.Str(bucket, "reset_time")));
+                }
             }
             return quota;
         }
@@ -146,11 +159,11 @@ namespace SessionBoard
 
     /// <summary>
     /// 各订阅的剩余额度，三家来路不同：Claude 的由插件写进 quota.json；Codex 每次请求都把剩余额度记在会话记录里，见 CodexUsage；
-    /// Antigravity 的要运行它的 agy usage，一次好几秒，所以用过它以后才去读，而且至少隔十分钟。见 RunAgy。
+    /// Antigravity 的要运行它的 agy usage，一次好几秒、近 100 MB 内存，所以用过它以后才去读，而且和 Claude 的一样至少隔两分钟。见 RunAgy。
     /// </summary>
     sealed class Quotas
     {
-        const long AskEveryMs = 10L * 60 * 1000;
+        const long AskEveryMs = 2L * 60 * 1000;
         const int AskTimeoutMs = 60000;
 
         readonly string claudePath;
@@ -165,7 +178,10 @@ namespace SessionBoard
         readonly Action<string> note;
         readonly Dictionary<Tool, ToolQuota> read = new Dictionary<Tool, ToolQuota>();
         string claudeStamp;
+        /// <summary>上次去读 Antigravity 的是什么时候，不管读没读成。</summary>
         long askedAt;
+        /// <summary>隔这么久才再读。没读成的一次比一次隔得久，断网、没登录的时候不用一直开着 agy；又用过它就回到两分钟。</summary>
+        long askEvery = AskEveryMs;
 
         public event Action Changed;
 
@@ -216,11 +232,14 @@ namespace SessionBoard
             return true;
         }
 
-        /// <summary>上次读过以后又用了 Antigravity，就再读一次，读到了由 Changed 通知。</summary>
-        public void Ask()
+        /// <summary>上次读成以后又用了 Antigravity，就再读一次，读到了由 Changed 通知。</summary>
+        public void Ask(long now)
         {
-            long now = Clock.Now();
-            if (now - askedAt < AskEveryMs || usedAt() <= askedAt || !File.Exists(agy)) return;
+            ToolQuota last;
+            read.TryGetValue(Tool.Antigravity, out last);
+            long used = usedAt();
+            if (used > askedAt) askEvery = AskEveryMs;
+            if (used <= (last == null ? 0 : last.At) || now - askedAt < askEvery || !File.Exists(agy)) return;
             askedAt = now;
             Task.Run(() =>
             {
@@ -233,6 +252,7 @@ namespace SessionBoard
             {
                 if (done.IsFaulted)
                 {
+                    askEvery *= 2;
                     note("读 Antigravity 的额度时出错：" + done.Exception.InnerException.Message);
                     return;
                 }

@@ -509,6 +509,22 @@ namespace SessionBoard
             Arrange(full, 380);
             Check(!Shown(list) && Shown(chart) && host.Settings.View == "usage", "点“用量”换成用量那一页");
             Check(Shows(full, "今天") && Shows(full, "3.00 亿") && Shows(full, "2.00 亿") && Shows(full, "1.00 亿") && Shows(full, "本周"), "写着今天各工具用了多少，和各档额度");
+            UsagePage page = Descendants(full).OfType<UsagePage>().Single();
+            ToolQuota antigravity = new ToolQuota(Tool.Antigravity, Clock.Now());
+            antigravity.Add("Gemini", 0.91, Clock.Now() + 2 * 86400000L);
+            antigravity.Add("Gemini", 0.4, Clock.Now() + 3600000);
+            host.Quotas.Add(antigravity);
+            QuotaTip tip = new QuotaTip(Theme.Current);
+            Action again = delegate
+            {
+                full.Refresh();
+                tip.Show(host.Quotas, Clock.Now());
+            };
+            again();
+            Check(Shows(page, "40%") && Shows(tip, "40%") && !Shows(page, "91%") && !Shows(tip, "91%"), "一份额度分几档的，只写剩得少的那一档");
+            antigravity.Lines[1].ResetsAt = Clock.Now() - 1;
+            again();
+            Check(Shows(page, "91%") && Shows(tip, "91%") && !Shows(page, "100%") && !Shows(tip, "100%"), "那一档恢复了就换成另一档");
             chart.Hover(busy);
             Check(Shows(full, TimeText.Date(busy)) && Shows(full, "5678 万") && !Shows(full, "今天"), "指针停在哪一天，下面就写哪一天的");
             chart.Hover(null);

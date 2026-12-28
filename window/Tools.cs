@@ -575,18 +575,20 @@ namespace SessionBoard
 
     /// <summary>
     /// Antigravity 的会话：桌面版和命令行各有一个库，表是一样的。库里没有回复内容，只有标题和状态。
-    /// 命令行的 agy -p 是给脚本用的，每次都会留下一个会话，那些不列。
+    /// 命令行的 agy -p 是给脚本用的，每次都会留下一个会话，那些不列；T3 Code 用它开的会话记在 T3 Code 的目录里，由 T3Reader 列。
+    /// 不列的也算用过它：用的是同一份额度，用过以后剩余额度要重新读。
     /// </summary>
     sealed class AntigravityReader : ToolReader
     {
         /// <summary>在命令行里按下回车的时间，和会话库里记的最多差这么多。</summary>
         const long TypedMs = 3000;
-        readonly string desktop, terminal;
+        readonly string desktop, terminal, t3;
 
         public AntigravityReader(string home) : base(Tool.Antigravity)
         {
             desktop = Path.Combine(home, @".gemini\antigravity");
             terminal = Path.Combine(home, @".gemini\antigravity-cli");
+            t3 = Path.Combine(home, @".t3\userdata\providers\antigravity");
         }
 
         static string Database(string dir)
@@ -596,26 +598,26 @@ namespace SessionBoard
 
         protected override IEnumerable<string> Files()
         {
-            return new[] { Database(desktop), Database(terminal) };
+            IEnumerable<string> borrowed = Directory.Exists(t3) ? Directory.EnumerateDirectories(t3).Select(dir => Path.Combine(dir, "antigravity-acp")) : new string[0];
+            return new[] { desktop, terminal }.Concat(borrowed).Select(Database);
         }
 
         protected override void Read(ToolState state, long now, HashSet<string> starred, Programs programs)
         {
-            foreach (string dir in new[] { desktop, terminal })
+            foreach (string path in Files().Where(File.Exists))
             {
-                if (!File.Exists(Database(dir))) continue;
-                bool typed = dir == terminal;
+                bool typed = path == Database(terminal), app = path == Database(desktop);
                 List<long> inputs = typed ? Typed() : null;
-                using (Sqlite db = new Sqlite(Database(dir)))
+                using (Sqlite db = new Sqlite(path))
                 {
                     foreach (IDictionary<string, object> c in db.Query("SELECT * FROM conversation_summaries"))
                     {
                         long at = Clock.Parse(Json.Str(c, "last_modified_time"));
                         long inputAt = Clock.Parse(Json.Str(c, "last_user_input_time"));
-                        // 桌面版的库里也有命令行的会话。
-                        bool mine = typed ? inputs.Any(input => Math.Abs(input - inputAt) < TypedMs) : Json.Str(c, "source") != "CORTEX_TRAJECTORY_SOURCE_CLI";
-                        if (!mine || !string.IsNullOrEmpty(Json.Str(c, "parent_conversation_id"))) continue;
                         state.UsedAt = Math.Max(state.UsedAt, at);
+                        // 桌面版的库里也有命令行的会话。
+                        bool mine = typed ? inputs.Any(input => Math.Abs(input - inputAt) < TypedMs) : app && Json.Str(c, "source") != "CORTEX_TRAJECTORY_SOURCE_CLI";
+                        if (!mine || !string.IsNullOrEmpty(Json.Str(c, "parent_conversation_id"))) continue;
                         string id = Json.Str(c, "conversation_id");
                         if (now - at > RecentMs && !starred.Contains(id)) continue;
 
