@@ -936,7 +936,7 @@ namespace SessionBoard
             host.DeleteData();
         }
 
-        /// <summary>工具条上样样都有时比卡片宽得多，两头照样露全。</summary>
+        /// <summary>工具条上样样都有时比卡片宽，两头照样露全。宽多少跟着屏幕缩放变，100% 时最窄。</summary>
         static void WideToolbar()
         {
             FakeHost host = new FakeHost(Enumerable.Range(0, 100).Select(i => Session("wide" + i, Group.Waiting)).ToArray());
@@ -956,7 +956,7 @@ namespace SessionBoard
                 island.SetDocked(edge, true);
                 Awake(island).Snap(1);
                 Arrange(island, IslandView.ViewWidth);
-                Check(capsule.ActualWidth > IslandView.CardWidth + 30 && Uncut(capsule, island), "工具条比卡片宽时两头不被裁掉：" + edge);
+                Check(capsule.ActualWidth > IslandView.CardWidth && Uncut(capsule, island), "工具条比卡片宽时两头不被裁掉：" + edge);
                 if (edge == DockEdge.None) continue;
                 Rect bar = new Rect(capsule.TranslatePoint(new Point(), island), capsule.RenderSize), reach = new Rect(bridge.TranslatePoint(new Point(), island), bridge.RenderSize);
                 bool covers = edge == DockEdge.Top ? Math.Abs(reach.Left - bar.Left) < 0.01 && Math.Abs(reach.Right - bar.Right) < 0.01
