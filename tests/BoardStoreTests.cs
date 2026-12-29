@@ -33,6 +33,7 @@ namespace SessionBoard
                 ChosenTools(Path.Combine(root, "tools"));
                 OtherToolsJoin(Path.Combine(root, "join"));
                 AliveMarker(Path.Combine(root, "alive"));
+                OneWindow(Path.Combine(root, "one"));
                 Console.WriteLine("BoardStore: " + assertions + " assertions passed");
                 return 0;
             }
@@ -41,6 +42,66 @@ namespace SessionBoard
                 Console.Error.WriteLine(error);
                 return 1;
             }
+        }
+
+        /// <summary>
+        /// 同一个数据目录只开一个窗口：新编译的接手，不比开着的新就只把它叫到前台，好几个一起打开也一样。
+        /// 一个线程当一个进程，锁认的是线程。
+        /// </summary>
+        static void OneWindow(string data)
+        {
+            object gate = new object();
+            List<long> opened = new List<long>();
+            int running = 0, most = 0;
+            EventWaitHandle show = null, quit = null;
+            Func<long, Thread> open = at =>
+            {
+                Thread thread = new Thread(delegate ()
+                {
+                    Instance instance = Instance.Take(data, at);
+                    if (instance == null) return;
+                    lock (gate)
+                    {
+                        opened.Add(at);
+                        most = Math.Max(most, ++running);
+                        show = instance.Show;
+                        quit = instance.Quit;
+                    }
+                    // 真的窗口要过一会儿才开始听。
+                    Thread.Sleep(20);
+                    instance.Quit.WaitOne();
+                    lock (gate) running--;
+                    instance.Release();
+                });
+                thread.IsBackground = true;
+                thread.Start();
+                return thread;
+            };
+            Func<string> state = delegate { lock (gate) return string.Join(" ", opened) + " / " + running; };
+
+            open(10);
+            Wait(() => state() == "10 / 1", "没有开着的就自己开");
+            Check(open(10).Join(2000) && show.WaitOne(0) && open(5).Join(2000) && show.WaitOne(0) && state() == "10 / 1", "一样新的、更旧的都只把开着的叫到前台");
+            open(20);
+            Wait(() => state() == "10 20 / 1", "更新的让开着的退出，自己接手");
+
+            Thread[] twice = Enumerable.Range(0, 8).Select(i => open(30)).ToArray();
+            Wait(() => twice.Count(thread => thread.Join(0)) == 7, "一起打开的八个，七个退出");
+            Thread.Sleep(100);
+            Check(state() == "10 20 30 / 1", "只接手一次，接手的不会又被关掉：" + state());
+
+            foreach (long at in new long[] { 33, 31, 38, 36, 32, 37, 35, 34 }) open(at);
+            Wait(() => state().EndsWith(" 38 / 1"), "新旧不同的一起打开，最后留下最新的");
+            Check(most == 1 && opened.SequenceEqual(opened.OrderBy(at => at)), "从头到尾都只有一个，而且只会换成更新的：" + state());
+            quit.Set();
+            Wait(() => state().EndsWith("/ 0"), "叫它退出就退出");
+        }
+
+        static void Wait(Func<bool> done, string label)
+        {
+            Stopwatch waited = Stopwatch.StartNew();
+            while (!done() && waited.ElapsedMilliseconds < 8000) Thread.Sleep(5);
+            Check(done(), label);
         }
 
         static void HiddenSessionsSurviveRestart(string root)
@@ -75,9 +136,13 @@ namespace SessionBoard
             Check(settings.Muted, "静音了下次启动还是静音");
             Check(settings.Shows(Tool.T3, now, now) && !settings.Shows(Tool.Codex, now, now) && !settings.Counts(Tool.Codex), "勾过、去掉过的保留到下次启动");
             Check(settings.Chosen.Count == 2 && settings.View == "usage", "没动过的不写进去；停在哪一页也记着");
-            Write(root, "window.json", "{\"view\":\"别的\",\"tools\":{\"codex\":1,\"cursor\":true}}");
+            Check(settings.Brand == null, "没定过用谁的颜色");
+            settings.Brand = Tool.T3;
+            settings.Save();
+            Check(Settings.Load(root).Brand == Tool.T3, "选过的颜色保留到下次启动");
+            Write(root, "window.json", "{\"view\":\"别的\",\"brand\":\"cursor\",\"tools\":{\"codex\":1,\"cursor\":true}}");
             settings = Settings.Load(root);
-            Check(settings.View == "all" && settings.Chosen.Count == 0, "不认识的写法当作没有");
+            Check(settings.View == "all" && settings.Chosen.Count == 0 && settings.Brand == null, "不认识的写法当作没有");
         }
 
         /// <summary>别的工具的会话和 Claude 的合在一起，关注、停更互不影响。</summary>
@@ -90,9 +155,9 @@ namespace SessionBoard
                 int changes = 0;
                 store.Changed += delegate { changes++; };
                 List<Row> others = new List<Row> { new Row { Tool = Tool.Codex, Id = "codex:c", Title = "C", Group = Group.Waiting } };
-                store.Combine(true, others);
+                store.Combine(others);
                 Check(changes == 1 && store.Snapshot.Rows.Count == 3, "别的工具的会话排进同一个列表");
-                store.Combine(true, others);
+                store.Combine(others);
                 Check(changes == 1, "内容没变就不重画");
                 BoardView view = BoardView.Build(store.Snapshot, false, now);
                 Check(view.Waiting.Single().Id == "codex:c" && view.Any(Tool.Codex) && view.Any(Tool.Claude) && !view.Any(Tool.T3), "按状态分组，不按工具分");
@@ -105,15 +170,21 @@ namespace SessionBoard
                 Reload(store);
                 Check(store.IsStale(now) && !store.NoData(now), "Claude 停更时，别的工具的会话还是新的");
                 Check(!others[0].WasRunning(true), "停更只说 Claude 的会话");
-                store.Combine(true, new List<Row>());
+                store.Combine(new List<Row>());
                 Check(store.NoData(now), "没有别的工具的会话时，停更就是没有新数据");
-                store.Combine(false, others);
+                // 最近几分钟没用过就算没在用，和真的“一个月没用过”是一个道理。
+                store.ShowsClaude = () => now - store.Snapshot.WrittenAt < 300000;
+                store.Combine(others);
                 Check(store.Snapshot.Rows.Count == 1 && !store.IsStale(now) && !store.NoData(now), "不显示 Claude 时，它停不停更都不提");
+                changes = 0;
+                Write(root, "board.json", Board(now, now, "Claude 的"));
+                Reload(store);
+                Check(changes == 1 && store.Snapshot.Rows.Count == 3, "很久没用的 Claude 又用起来，它的会话马上列出来");
             }
             using (BoardStore empty = new BoardStore(Path.Combine(root, "empty"), Dispatcher.CurrentDispatcher))
             {
-                Check(empty.NoData(now), "插件还没写过数据");
-                empty.Combine(true, new List<Row> { new Row { Tool = Tool.Codex, Id = "codex:c", Title = "C" } });
+                Check(!empty.NoData(now) && !empty.IsStale(now), "没有 Claude 的数据，不算停更");
+                empty.Combine(new List<Row> { new Row { Tool = Tool.Codex, Id = "codex:c", Title = "C" } });
                 Check(!empty.NoData(now) && empty.Snapshot.Rows.Count == 1, "没有 Claude 的数据时，别的工具的会话也显示");
             }
         }

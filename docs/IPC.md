@@ -2,6 +2,16 @@
 
 修改同步逻辑时，先确认谁拥有目标文件。插件不再共同覆盖一份会话列表，也不再整份重写关注列表。所有时间字段的单位都是 Unix 毫秒。
 
+## 数据目录在哪里
+
+下面这些文件都在同一个目录里。插件和窗口各自找它，规则一样，改的时候三处一起改：`hooks/register.tsx` 的 `pluginData`、`window/App.cs` 的 `Options.Parse`、`tools/build-window.ps1`。
+
+- 有 `~/.session-board/` 就用它。它是单独安装的窗口第一次打开时建的，后来再装插件，插件也用它。
+- 没有就用插件自己的 `<Claude 配置目录>/plugins/data/session-board-session-board/`。插件用过以后再单独安装的，窗口接着用这一个，不搬数据。Claude 配置目录是 `~/.claude/`，设了环境变量 `CLAUDE_CONFIG_DIR` 时是它指的目录。
+- 两个都没有时，窗口建 `~/.session-board/`。
+
+插件打开窗口时用 `--data` 把目录传过去。
+
 ## 文件的写入者与含义
 
 | 文件 | 写入者 | 读取规则 |
@@ -11,7 +21,7 @@
 | `peers/<旧文件键>.json` | 对应会话的插件 | 最新活动（停下来问人时是它问的问题）、回复首行（新一轮开始时清空）与轮次身份；只在窗口开着时写，没有变化时 15～20 秒续写一次；30 秒内的记录才视为存活 |
 | `requests-v2/<session>/<turn>.stop` | 原生窗口 | 只由指定会话的指定轮次消费 |
 | `board.json`、`stars.json` | 旧版兼容输入 | 新版继续读取，但不再用它们发布新列表或新关注操作 |
-| `window.json` | 原生窗口 | 窗口位置、形态、看哪一页（`view`：`all`、`starred`、`usage`、`stickers`）、用户勾过或去掉过的工具（`tools`，如 `{"t3":true,"codex":false}`，没动过的不写）、抽卡静不静音（`muted`），以及从浮窗移除的会话 ID（`islandHidden`）；与列表成功时间无关 |
+| `window.json` | 原生窗口 | 窗口位置、形态、看哪一页（`view`：`all`、`starred`、`usage`、`stickers`）、用户勾过或去掉过的工具（`tools`，如 `{"t3":true,"codex":false}`，没动过的不写）、重点色用哪个工具的（`brand`：`claude`、`codex`、`antigravity`、`opencode`、`t3`，还没定的不写）、抽卡静不静音（`muted`），以及从浮窗移除的会话 ID（`islandHidden`）；与列表成功时间无关 |
 | `quota.json` | 会话插件 | Claude 订阅的剩余额度，见[额度](#剩余额度) |
 | `quota-antigravity.json` | 原生窗口 | `agy usage --json` 上一次成功的输出，原样存着；文件的修改时间就是读到的时间 |
 | `agy-home/` | 原生窗口运行的 `agy` | 给它当用户目录的空目录，见[额度](#剩余额度)；下次运行前删掉重建 |
@@ -86,7 +96,7 @@ peer 的 `version` 为 2，运行时提供 `turnId`，空闲时为 `null`。旧 
 
 ### Claude
 
-记录在 `<Claude 配置目录>/projects` 下（从插件数据目录往上三层算出来，测试和截图用 `--projects` 指到别处），一个会话一个 `.jsonl`，子代理的在 `<会话>/subagents/` 里。用到的字段只有这些：
+记录在 `<Claude 配置目录>/projects` 下（数据在插件的目录里时，配置目录从它往上三层算出来；在 `~/.session-board/` 里时照[上面](#数据目录在哪里)的规则找。测试和截图用 `--projects` 指到别处），一个会话一个 `.jsonl`，子代理的在 `<会话>/subagents/` 里。用到的字段只有这些：
 
 - `type` 是 `assistant`；`timestamp` 是带 `Z` 的世界时间，换成本地时间后按零点分天。
 - `message.id` 是请求编号。同一次请求有几块内容就写几行，分叉、续接会话时旧的行原样抄进新文件，都只算一次。
@@ -150,9 +160,15 @@ Codex、Antigravity、OpenCode、T3 Code 的会话不经过插件：窗口用系
 - 每个工具最多列 100 个 24 小时内有动静的会话，关注了的不限时间。
 - 库里写着运行中还不够：1 小时内有动静、而且那个工具的程序在这一轮开始之前就开着，才算运行中，不然算停下。程序被强行关掉时，库里的状态会一直停在运行中。
 - 读失败时，2 秒后再试一次；连着不成，就等库变了或者过半分钟再试。上次读到的最多再留 1 分钟，原因写进 `window/window.log`，同一个原因只写一次；别的工具照常读。
-- 30 天内用过的工具默认显示；T3 Code 默认不显示。用户在菜单里选过的以 `window.json` 的 `tools` 为准。去掉了的工具，它的会话、额度和 token 都不显示；它的库 10 分钟才读一次，只为了让菜单知道最近用没用过。
+- 30 天内用过的工具默认显示；T3 Code 默认不显示。Claude 什么时候用过，看插件最近一次写好的列表和 `projects/` 里最近改过的目录，哪个晚算哪个；都没有就是没用过，菜单里不列它。用户在菜单里选过的以 `window.json` 的 `tools` 为准。去掉了的工具，它的会话、额度和 token 都不显示；它的库 10 分钟才读一次，只为了让菜单知道最近用没用过。
 
 点一行时启动什么在 `Tools.Opener`：Codex 用 `codex://threads/<id>`，OpenCode 用 `opencode://session/<id>`，系统里没登记这两种链接时，在会话的目录里开终端运行 `codex resume <id>`、`opencode --session <id>`；Antigravity 命令行的会话用 `agy --conversation <id>`；Antigravity 桌面版和 T3 Code 没有直达会话的办法，只启动程序。ID 里有别的字符（不是字母、数字、`-`、`_`）时不打开。
+
+## 只开一个窗口
+
+一个数据目录只有一个窗口在跑。后打开的比正在跑的编译得晚，就让它退出、自己接手，等 5 秒它还没退就算了；不晚就只把它叫到前台。同时打开了好几个就排队（`.turn`），前一个看完、接手完，再轮到下一个。
+
+编译得早还是晚看 exe 的修改时间。正在跑的把自己的写进一块有名字的共享内存（`.built`，8 字节，`DateTime.Ticks`），它退出后就没有了。0.2.33 和更早的不写，读到的是 0，算旧的。
 
 ## 升级与回归入口
 

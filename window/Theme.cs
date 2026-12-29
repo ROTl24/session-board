@@ -24,7 +24,7 @@ namespace SessionBoard
 
     /// <summary>
     /// 一种玻璃面的画法：半透明底色、上沿往下淡出的一层柔光、一圈细环、跟着指针的高光，以及形状外面的投影。
-    /// 细环上亮下暗，最暗处在纯黑的桌面上也看得见。Lamp 是点亮时盖上去的陶土色，LampRing、LampGlint 是那时的细环和高光。
+    /// 细环上亮下暗，最暗处在纯黑的桌面上也看得见。Lamp 是点亮时盖上去的重点色，LampRing、LampGlint 是那时的细环和高光。
     /// </summary>
     sealed class GlassSkin
     {
@@ -55,31 +55,37 @@ namespace SessionBoard
 
     /// <summary>
     /// 一套配色。底和字是偏暖的中性色，和 Claude 桌面端一致。整个界面只有一处大面积的颜色：
-    /// 在等你的会话用 Claude 的陶土色点亮（Lamp），上面压深色字（Ink），深浅两套配色用同一个陶土色。
+    /// 在等你的会话用重点色点亮（Lamp），上面的字用配它的墨色（Ink）。重点色是哪个工具的由用户选（Brand）。
     /// 出错、完成只在符号上用一点颜色，运行中和停下的都是中性色。
     /// </summary>
     sealed class Palette
     {
         public bool Dark;
+        /// <summary>重点色用哪个工具的；左上角和空闲时的标记也是它的。</summary>
+        public Tool Brand;
 
         public Brush Text, Text2, Text3;
         public Brush Window;
-        /// <summary>点亮的底：上浅下深一点点的陶土色。</summary>
+        /// <summary>重点色，标记和角标用。</summary>
+        public Brush Accent;
+        /// <summary>点亮的底：上浅下深一点点的重点色。</summary>
         public Brush Lamp, LampRing;
-        /// <summary>陶土色上的字：标题和内容用 Ink，时间和项目用 Ink2。</summary>
+        /// <summary>重点色上的字：标题和内容用 Ink，时间和项目用 Ink2。</summary>
         public Color Ink, Ink2;
-        /// <summary>浮窗卡片上操作按钮的底，和它压在陶土色上时的底。</summary>
+        /// <summary>浮窗卡片上操作按钮的底，和它压在重点色上时的底。</summary>
         public Color Chip, ChipOnLamp;
         public Brush Separator;
         /// <summary>一行悬停、按下时叠上去的颜色。</summary>
         public Color RowHover, RowPress, LampHover, LampPress;
+        /// <summary>点亮的玻璃上跟着指针的高光。</summary>
+        public Color LampGlint;
         /// <summary>工具按钮悬停、按下时的底。</summary>
         public Color ToolHover, ToolPress;
-        public Brush Clay, Star;
+        public Brush Star;
         public Color CloseHover;
 
         public Color Failed, Done;
-        /// <summary>转圈的弧和底下那一圈；压在陶土色上时用另一对。</summary>
+        /// <summary>转圈的弧和底下那一圈；压在重点色上时用另一对。</summary>
         public Color Spin, SpinTrack, SpinOnLamp, SpinTrackOnLamp;
         /// <summary>转速表：盘面、盘边的一圈、表心的盖子，和指针、红区的红。</summary>
         public Brush Dial, DialRing, DialCap, Redline;
@@ -104,8 +110,20 @@ namespace SessionBoard
         /// <summary>系统设置里的“透明效果”开着；关掉后浮窗不垫模糊层，玻璃换成不透明的。</summary>
         public static bool Transparency { get; private set; }
 
-        /// <summary>深浅色或透明效果开关变了。</summary>
+        /// <summary>深浅色、透明效果开关或者重点色变了。</summary>
         public static event EventHandler Changed;
+
+        /// <summary>重点色用哪个工具的。</summary>
+        public static Tool Brand
+        {
+            get { return Current.Brand; }
+            set
+            {
+                if (value == Current.Brand) return;
+                Current = For(Current.Dark, value);
+                Raise();
+            }
+        }
 
         /// <summary>系统设置里关闭了动画效果时为 true；弹簧动画直接跳到终点，转圈放慢。</summary>
         public static bool ReducedMotion
@@ -116,7 +134,7 @@ namespace SessionBoard
         public static void Init(bool? forceDark)
         {
             forced = forceDark;
-            Current = For(forced ?? SystemDark());
+            Current = For(forced ?? SystemDark(), Tool.Claude);
             Transparency = SystemTransparency();
             SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
         }
@@ -130,11 +148,16 @@ namespace SessionBoard
                 bool dark = forced ?? SystemDark();
                 bool transparency = SystemTransparency();
                 if (dark == Current.Dark && transparency == Transparency) return;
-                if (dark != Current.Dark) Current = For(dark);
+                if (dark != Current.Dark) Current = For(dark, Brand);
                 Transparency = transparency;
-                EventHandler handler = Changed;
-                if (handler != null) handler(null, EventArgs.Empty);
+                Raise();
             }));
+        }
+
+        static void Raise()
+        {
+            EventHandler handler = Changed;
+            if (handler != null) handler(null, EventArgs.Empty);
         }
 
         public static bool SystemDark()
@@ -194,22 +217,55 @@ namespace SessionBoard
             return Color.FromArgb(0, c.R, c.G, c.B);
         }
 
-        public static Palette For(bool dark)
+        /// <summary>
+        /// 一套配色。重点色照各家自己的来：Claude 是陶土色，Antigravity 是标志上最多的蓝，OpenCode 是它品牌说明里的灰。
+        /// Codex 和 T3 Code 的标志只有黑白，深色界面上用白的，浅色界面上白的看不见，用黑的。
+        /// </summary>
+        public static Palette For(bool dark, Tool brand)
         {
             Palette p = dark ? DarkPalette() : LightPalette();
             p.Dark = dark;
-            p.Clay = Solid(Hex("#D97757"));
-            p.Lamp = Vertical(Hex("#E28A6E"), 0, Hex("#D97757"), 1);
-            p.LampRing = Vertical(Rgba(255, 255, 255, 0.34), 0, Rgba(255, 255, 255, 0.10), 1);
-            p.Ink = Hex("#1D120D");
-            p.Ink2 = Hex("#44210F");
-            p.ChipOnLamp = Rgba(29, 18, 13, 0.14);
-            p.LampHover = Rgba(255, 255, 255, 0.12);
-            p.LampPress = Rgba(29, 18, 13, 0.10);
-            p.SpinOnLamp = p.Ink;
-            p.SpinTrackOnLamp = Rgba(29, 18, 13, 0.24);
+            p.Brand = brand;
+            switch (brand)
+            {
+                case Tool.Claude: SetAccent(p, "#E28A6E", "#D97757", "#1D120D", "#44210F"); break;
+                case Tool.Antigravity: SetAccent(p, "#5C9EFF", "#3186FF", "#05122B", "#08214A"); break;
+                case Tool.OpenCode:
+                    if (dark) SetAccent(p, "#C2C2C2", "#AEAEAE", "#141414", "#383838");
+                    else SetAccent(p, "#6A6A6A", "#626262", "#FFFFFF", "#EDEDED");
+                    break;
+                default:
+                    if (dark) SetAccent(p, "#FFFFFF", "#ECECEC", "#0D0D0D", "#4D4D4D");
+                    else SetAccent(p, "#3A3A3A", "#171717", "#FFFFFF", "#C8C8C8");
+                    break;
+            }
             p.CloseHover = Hex("#C42B1C");
             return p;
+        }
+
+        /// <summary>
+        /// 定下重点色：点亮的底从 top 到 main，上面的字是 ink 和 ink2，叠在底上的几层也从这几个颜色来。
+        /// 悬停和跟着指针的高光让底变亮，底是白的就变暗。
+        /// </summary>
+        static void SetAccent(Palette p, string top, string main, string ink, string ink2)
+        {
+            p.Accent = Solid(Hex(main));
+            p.Lamp = Vertical(Hex(top), 0, Hex(main), 1);
+            p.Ink = Hex(ink);
+            p.Ink2 = Hex(ink2);
+            bool white = Hex(top) == Colors.White, black = p.Ink == Colors.White;
+            p.LampRing = white ? Vertical(Fade(p.Ink, 0.06), 0, Fade(p.Ink, 0.16), 1) : Vertical(Rgba(255, 255, 255, black ? 0.26 : 0.34), 0, Rgba(255, 255, 255, 0.10), 1);
+            p.LampHover = white ? Fade(p.Ink, 0.05) : Rgba(255, 255, 255, 0.12);
+            p.LampPress = Fade(p.Ink, black ? 0.2 : 0.10);
+            p.LampGlint = white ? Fade(p.Ink, 0.06) : Rgba(255, 255, 255, 0.2);
+            p.ChipOnLamp = Fade(p.Ink, 0.14);
+            p.SpinOnLamp = p.Ink;
+            p.SpinTrackOnLamp = Fade(p.Ink, 0.24);
+        }
+
+        static Color Fade(Color c, double a)
+        {
+            return Rgba(c.R, c.G, c.B, a);
         }
 
         /// <summary>
@@ -261,7 +317,7 @@ namespace SessionBoard
 
             f.Lamp = p.Lamp;
             f.LampRing = p.LampRing;
-            f.LampGlint = Rgba(255, 255, 255, 0.2);
+            f.LampGlint = p.LampGlint;
             f.GlintRadius = 170;
             f.Backdrop = true;
             pill.Glint = f.Glint;

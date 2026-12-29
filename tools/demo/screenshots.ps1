@@ -117,6 +117,10 @@ $renders = @(
   @{ Name = 'dock-r';   Scenario = 'main';    Args = '--mode', 'island', '--island', 'docked-right', '--height', '128' }
   @{ Name = 'g-clear';  Scenario = 'main';    Args = '--mode', 'island', '--island', 'alert', '--height', '150', '--glass', 'clear' }
   @{ Name = 'g-frost';  Scenario = 'main';    Args = '--mode', 'island', '--island', 'alert', '--height', '150', '--glass', 'frosted' }
+  @{ Name = 'b-codex';  Scenario = 'main';    Args = '--mode', 'full', '--brand', 'codex' }
+  @{ Name = 'b-anti';   Scenario = 'main';    Args = '--mode', 'full', '--brand', 'antigravity' }
+  @{ Name = 'b-open';   Scenario = 'main';    Args = '--mode', 'full', '--brand', 'opencode' }
+  @{ Name = 'b-t3';     Scenario = 'main';    Args = '--mode', 'full', '--brand', 't3' }
 )
 
 # 拼图：输出名、画布大小（DIP），每块是 渲染名、裁剪 x y 宽 高、摆放 x y。
@@ -140,6 +144,9 @@ $boards = @(
       @('dock-l', 0, 0, 460, 128, 0, (128 + $gap)), @('dock-r', 0, 0, 460, 128, $col, (128 + $gap))) }
   @{ Name = 'island-glass';   Size = (340 * 3 + $gap * 2), 150; Parts = @(
       @('g-clear', 60, 0, 340, 150, 0, 0), @('alert', 60, 0, 340, 150, (340 + $gap), 0), @('g-frost', 60, 0, 340, 150, (680 + $gap * 2), 0)) }
+  @{ Name = 'full-brand';     Size = (196 * 5 + $gap * 4), 104; Parts = @(
+      @('full', 40, 50, 196, 104, 0, 0), @('b-codex', 40, 50, 196, 104, (196 + $gap), 0), @('b-anti', 40, 50, 196, 104, ((196 + $gap) * 2), 0),
+      @('b-open', 40, 50, 196, 104, ((196 + $gap) * 3), 0), @('b-t3', 40, 50, 196, 104, ((196 + $gap) * 4), 0)) }
   @{ Name = 'hero';           Size = (460 + $col), 800;     Parts = @(
       @('full', 0, 0, 460, 800, 0, 0), @('alert', 0, 0, 460, 150, $col, 0), @('spread', 0, 0, 460, (800 - 150 - $gap), $col, (150 + $gap))) }
 )

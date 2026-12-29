@@ -115,7 +115,6 @@ namespace SessionBoard
         /// <summary>数据为什么停了：有会话在读但读不到，写原因；否则是没有开着的会话在更新。</summary>
         public string StaleCause(long now)
         {
-            if (!Exists || WrittenAt == 0) return "新开或重新打开一个 Claude 会话后就有了";
             if (!string.IsNullOrEmpty(Error) && now - CheckedAt < 60000) return "读不到 Claude 的会话列表：" + Error;
             return "没有开着的 Claude 会话在更新";
         }
@@ -123,7 +122,7 @@ namespace SessionBoard
         /// <summary>停在什么时候，加上原因。</summary>
         public string StaleReason(long now)
         {
-            return (!Exists || WrittenAt == 0 ? "还没有会话数据，" : "数据停在 " + TimeText.Ago(WrittenAt, now) + "，") + StaleCause(now);
+            return (WrittenAt == 0 ? "还没有会话数据，" : "数据停在 " + TimeText.Ago(WrittenAt, now) + "，") + StaleCause(now);
         }
     }
 
@@ -545,7 +544,8 @@ namespace SessionBoard
         /// <summary>插件写的 Claude 会话；和别的工具的会话合在一起是 Snapshot.Rows。</summary>
         List<Row> claude = new List<Row>();
         List<Row> others = new List<Row>();
-        bool showClaude = true;
+        /// <summary>要不要显示 Claude 的会话。用到时现问：一个多月没用的又用起来，插件写来新的列表，马上就该显示。</summary>
+        public Func<bool> ShowsClaude = () => true;
 
         public Snapshot Snapshot { get; private set; }
         public event EventHandler Changed;
@@ -631,13 +631,13 @@ namespace SessionBoard
         /// <summary>Claude 的会话列表停更了。</summary>
         public bool IsStale(long now)
         {
-            return showClaude && Snapshot.Exists && now - Snapshot.WrittenAt > StaleAfterMs;
+            return ShowsClaude() && Snapshot.Exists && now - Snapshot.WrittenAt > StaleAfterMs;
         }
 
-        /// <summary>没有新数据可以显示：Claude 的列表没有或者停更了，也没有别的工具的会话。</summary>
+        /// <summary>没有新数据可以显示：Claude 的列表停更了，也没有别的工具的会话。</summary>
         public bool NoData(long now)
         {
-            return showClaude && others.Count == 0 && (!Snapshot.Exists || IsStale(now));
+            return others.Count == 0 && IsStale(now);
         }
 
         /// <summary>所有关注的会话 id。</summary>
@@ -646,10 +646,9 @@ namespace SessionBoard
             get { return stars ?? new HashSet<string>(); }
         }
 
-        /// <summary>换上别的工具的会话；showClaude 是要不要显示 Claude 的。</summary>
-        public void Combine(bool showClaude, List<Row> others)
+        /// <summary>换上别的工具的会话。</summary>
+        public void Combine(List<Row> others)
         {
-            this.showClaude = showClaude;
             this.others = others;
             Merge();
             ApplyStars();
@@ -658,7 +657,7 @@ namespace SessionBoard
 
         void Merge()
         {
-            Snapshot.Rows = showClaude ? claude.Concat(others).ToList() : others;
+            Snapshot.Rows = ShowsClaude() ? claude.Concat(others).ToList() : others;
         }
 
         public void ToggleStar(string id)
@@ -1191,6 +1190,8 @@ namespace SessionBoard
         public bool Muted;
         /// <summary>浮窗玻璃的通透程度。</summary>
         public Clarity Glass = Clarity.Regular;
+        /// <summary>重点色用哪个工具的；null 是还没定。</summary>
+        public Tool? Brand;
         /// <summary>
         /// 点 × 从浮窗移除的会话：不再出卡片，也不再提醒，直到在完整窗口里放回。
         /// 会话列表只取最近的一批，暂时不在列表里的 ID 也留着，再出现时仍然不打扰。
@@ -1261,6 +1262,8 @@ namespace SessionBoard
                     case "clear": s.Glass = Clarity.Clear; break;
                     case "frosted": s.Glass = Clarity.Frosted; break;
                 }
+                string brand = Json.Str(d, "brand");
+                foreach (Tool tool in Tools.All.Where(tool => Tools.Key(tool) == brand)) s.Brand = tool;
                 object hidden;
                 if (d.TryGetValue("islandHidden", out hidden) && hidden is List<object>) s.IslandHidden.UnionWith(((List<object>)hidden).OfType<string>());
                 object tools;
@@ -1305,6 +1308,7 @@ namespace SessionBoard
             d["islandStarred"] = IslandStarred;
             d["muted"] = Muted;
             d["glass"] = Glass.ToString().ToLowerInvariant();
+            if (Brand != null) d["brand"] = Tools.Key(Brand.Value);
             d["islandHidden"] = IslandHidden;
             if (Chosen.Count > 0) d["tools"] = Chosen.ToDictionary(pair => Tools.Key(pair.Key), pair => (object)pair.Value);
             if (IslandDock != DockEdge.None) d["islandDock"] = IslandDock.ToString().ToLowerInvariant();

@@ -384,11 +384,14 @@ function write(dir, name) {
     parent = next
   }
   dir = path.resolve(fs.realpathSync(parent), path.relative(parent, dir))
-  const homeData = path.join(os.homedir(), '.claude')
-  const config = fs.existsSync(homeData) ? fs.realpathSync(homeData) : path.join(fs.realpathSync(os.homedir()), '.claude')
-  const relative = path.relative(config, dir)
-  if (relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))) {
-    throw new Error('模拟数据不能写入真实 Claude 配置或数据目录')
+  // 后一个是单独安装的窗口的数据目录：平白多出它来，用户自己的窗口就会改用它。
+  for (const name of ['.claude', '.session-board']) {
+    const homeData = path.join(os.homedir(), name)
+    const real = fs.existsSync(homeData) ? fs.realpathSync(homeData) : path.join(fs.realpathSync(os.homedir()), name)
+    const relative = path.relative(real, dir)
+    if (relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))) {
+      throw new Error('模拟数据不能写入真实的 Claude 配置或看板数据目录')
+    }
   }
   fs.mkdirSync(dir, { recursive: true })
   const marker = path.join(dir, '.session-board-demo')

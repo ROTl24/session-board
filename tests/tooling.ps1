@@ -88,6 +88,72 @@ Assert (-not (Test-Path -LiteralPath (Join-Path $fixture 'check-build-called.txt
 Write-Output 'PASS check propagates failure'
 $passed++
 
+# 单独安装：程序和快捷方式都放进临时目录，不碰用户的开始菜单，也不打开窗口。
+$installed = Join-Path $OutDir '安 装'
+$program = Join-Path $installed '程序'
+$shortcuts = Join-Path $installed '菜单'
+$exe = Join-Path $program 'SessionBoard.exe'
+New-Item -ItemType Directory -Path $shortcuts -Force | Out-Null
+$installLog = Join-Path $installed 'install.log'
+$install = (Join-Path $repo 'tools\install.ps1'), '-Program', $program, '-Shortcuts', $shortcuts, '-NoLaunch'
+Invoke-Script $installLog $install
+Assert ($LASTEXITCODE -eq 0) "安装失败：$(Get-Content -LiteralPath $installLog -Raw)"
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $shortcuts '会话看板.lnk'))
+Assert ($link.TargetPath -eq $exe -and $link.Arguments -eq '--launch') "快捷方式不对：$($link.TargetPath) $($link.Arguments)"
+Assert (((Get-ChildItem -LiteralPath $program, $shortcuts).Name -join ' ') -eq 'SessionBoard.exe 会话看板.lnk') '装完只该留下程序和快捷方式'
+Write-Output 'PASS standalone install'
+$passed++
+
+# 更新时旧的常常正开着，也可能连着双击了两次。旧的按程序的方式映射进内存，和运行中的一样：能改名，删不掉；两个一起装。
+Add-Type -Namespace SessionBoardTests -Name Image -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr LoadLibraryEx(string file, System.IntPtr reserved, uint flags);
+[System.Runtime.InteropServices.DllImport("kernel32")]
+public static extern bool FreeLibrary(System.IntPtr module);
+'@
+Set-Content -LiteralPath (Join-Path $program 'old-1.exe') -Value '更早留下的'
+$before = (Get-Item -LiteralPath $exe).LastWriteTimeUtc
+$image = [SessionBoardTests.Image]::LoadLibraryEx($exe, [IntPtr]::Zero, 0x20)
+Assert ($image -ne [IntPtr]::Zero) '没能映射旧的程序'
+$start = New-Object Diagnostics.ProcessStartInfo $shell, "-NoProfile -ExecutionPolicy Bypass -File `"$($install[0])`" -Program `"$program`" -Shortcuts `"$shortcuts`" -NoLaunch"
+$start.UseShellExecute = $false
+$start.RedirectStandardOutput = $true
+try {
+  $both = 1..2 | ForEach-Object { [Diagnostics.Process]::Start($start) }
+  $both | ForEach-Object { $_.WaitForExit() }
+}
+finally { [void][SessionBoardTests.Image]::FreeLibrary($image) }
+Assert (($both.ExitCode -join ' ') -eq '0 0') "旧的开着、两个一起更新时失败：$($both | ForEach-Object { $_.StandardOutput.ReadToEnd() })"
+Assert ((Get-Item -LiteralPath $exe).LastWriteTimeUtc -gt $before) '没有换成新编译的'
+$left = @(Get-ChildItem -LiteralPath $program | Where-Object Name -ne 'SessionBoard.exe')
+Assert ($left.Count -eq 1 -and $left[0].LastWriteTimeUtc -eq $before) "只该留下还开着的那个旧程序：$($left.Name)"
+Write-Output 'PASS update while the old program is in use'
+$passed++
+
+# 编译失败：原来装好的照旧，退出码非零，install.cmd 才会停下来让人看到原因。
+Copy-Item -LiteralPath (Join-Path $repo 'tools\install.ps1') -Destination (Join-Path $fixture 'install.ps1')
+$before = (Get-Item -LiteralPath $exe).LastWriteTimeUtc
+Invoke-Script $installLog (Join-Path $fixture 'install.ps1'), '-Program', $program, '-Shortcuts', (Join-Path $installed '没有'), '-NoLaunch'
+Assert ($LASTEXITCODE -eq 1) '编译失败时安装应返回 1'
+Assert ((Get-Item -LiteralPath $exe).LastWriteTimeUtc -eq $before) '编译失败却动了原来的程序'
+Write-Output 'PASS failed install keeps the old one'
+$passed++
+
+# 双击的 install.cmd：在 ZIP 里直接双击时旁边没有别的文件，要说清楚；脚本失败时停下来，不能一闪而过。
+$entry = Join-Path $OutDir 'install-cmd'
+New-Item -ItemType Directory -Path (Join-Path $entry '完 整\tools') -Force | Out-Null
+foreach ($dir in $entry, (Join-Path $entry '完 整')) { Copy-Item -LiteralPath (Join-Path $repo 'install.cmd') -Destination $dir }
+'exit [int]$env:SESSION_BOARD_EXIT' | Set-Content -LiteralPath (Join-Path $entry '完 整\tools\install.ps1') -Encoding utf8
+$output = '' | & $env:ComSpec /d /c "`"$entry\install.cmd`""
+Assert ($LASTEXITCODE -eq 1 -and ($output -join '') -match 'ZIP') '没解压就双击时要说先解压'
+foreach ($code in 0, 3) {
+  $env:SESSION_BOARD_EXIT = $code
+  $output = '' | & $env:ComSpec /d /c "`"$entry\完 整\install.cmd`""
+  Assert ($LASTEXITCODE -eq [Math]::Min($code, 1) -and [bool]($output -join '') -eq ($code -ne 0)) "install.cmd 没有照 $code 处理"
+}
+Write-Output 'PASS install.cmd'
+$passed++
+
 # 同名进程中只停止函数收到的那个进程对象；两个进程都是测试自己创建的隐藏休眠进程。
 . (Join-Path $repo 'tools\demo\common.ps1')
 $owned = $null; $other = $null

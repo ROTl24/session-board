@@ -51,6 +51,8 @@ namespace SessionBoard
         {
             public ControlTemplate Menu;
             public Style Item;
+            /// <summary>一行里有好几样能点的：指针移上去时整行不变色。</summary>
+            public ControlTemplate Plain;
             public ControlTemplate Divider;
             public Brush Check;
         }
@@ -151,7 +153,7 @@ namespace SessionBoard
             return glyph;
         }
 
-        /// <summary>工具的标记。都用字的颜色，不用各家自己的：界面上只有在等你的会话是陶土色。</summary>
+        /// <summary>工具的标记。会话行里的都用字的颜色，不用各家自己的：界面上只有在等你的会话是重点色。</summary>
         public static FrameworkElement Mark(Tool tool, Brush color, double size)
         {
             if (tool == Tool.Claude) return Spark(color, size);
@@ -167,7 +169,7 @@ namespace SessionBoard
         }
 
         /// <summary>
-        /// 会话状态的符号：在等你的是压在陶土色上的深色的工具标记，出错是实心的红圈，做完了是一个对勾，
+        /// 会话状态的符号：在等你的是压在重点色上的工具标记，出错是实心的红圈，做完了是一个对勾，
         /// 运行中是转圈。停下的不画。
         /// </summary>
         public static FrameworkElement Status(Row row, bool wasRunning, Palette p, bool island)
@@ -466,17 +468,11 @@ namespace SessionBoard
             items.SetValue(KeyboardNavigation.DirectionalNavigationProperty, KeyboardNavigationMode.Cycle);
             ControlTemplate menu = GlassPopup(p, typeof(ContextMenu), 12, new Thickness(4), items);
 
-            FrameworkElementFactory row = new FrameworkElementFactory(typeof(Border), "Bd");
-            row.SetValue(Border.BackgroundProperty, Brushes.Transparent);
-            row.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
-            row.SetValue(Border.PaddingProperty, new Thickness(10, 6, 12, 6));
-            row.SetValue(FrameworkElement.MinWidthProperty, 150.0);
-            FrameworkElementFactory header = new FrameworkElementFactory(typeof(ContentPresenter));
-            header.SetValue(ContentPresenter.ContentProperty, new TemplateBindingExtension(HeaderedItemsControl.HeaderProperty));
-            header.SetValue(ContentPresenter.RecognizesAccessKeyProperty, true);
-            row.AppendChild(header);
+            ControlTemplate plain = new ControlTemplate(typeof(MenuItem));
+            plain.VisualTree = MenuRow();
+            plain.Seal();
             ControlTemplate item = new ControlTemplate(typeof(MenuItem));
-            item.VisualTree = row;
+            item.VisualTree = MenuRow();
             Trigger lit = new Trigger();
             lit.Property = MenuItem.IsHighlightedProperty;
             lit.Value = true;
@@ -499,10 +495,25 @@ namespace SessionBoard
             look = new MenuLook();
             look.Menu = menu;
             look.Item = style;
+            look.Plain = plain;
             look.Divider = divider;
             look.Check = p.Text;
             menuLooks.Add(p, look);
             return look;
+        }
+
+        static FrameworkElementFactory MenuRow()
+        {
+            FrameworkElementFactory row = new FrameworkElementFactory(typeof(Border), "Bd");
+            row.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+            row.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+            row.SetValue(Border.PaddingProperty, new Thickness(10, 6, 12, 6));
+            row.SetValue(FrameworkElement.MinWidthProperty, 150.0);
+            FrameworkElementFactory header = new FrameworkElementFactory(typeof(ContentPresenter));
+            header.SetValue(ContentPresenter.ContentProperty, new TemplateBindingExtension(HeaderedItemsControl.HeaderProperty));
+            header.SetValue(ContentPresenter.RecognizesAccessKeyProperty, true);
+            row.AppendChild(header);
+            return row;
         }
 
         public static MenuItem MenuEntry(string header, Action action)
@@ -561,6 +572,56 @@ namespace SessionBoard
                 paint();
                 choose(on);
             };
+            return item;
+        }
+
+        /// <summary>选重点色：每个工具一个圆点，画着它的颜色和标记，正在用的外面套一圈。点了换上，menu 收起。</summary>
+        public static MenuItem MenuBrands(Palette p, ContextMenu menu, Action<Tool> choose)
+        {
+            const double dot = 23, ring = 29;
+            StackPanel row = new StackPanel();
+            row.Orientation = Orientation.Horizontal;
+            // 圈比圆点大出来的那一截不算，圆点的边和上下几行的字对齐。
+            row.Margin = new Thickness((dot - ring) / 2, 0, (dot - ring) / 2, 0);
+            foreach (Tool tool in Tools.All)
+            {
+                Tool target = tool;
+                Palette look = Theme.For(p.Dark, tool);
+                Border fill = new Border();
+                fill.Width = dot;
+                fill.Height = dot;
+                fill.CornerRadius = new CornerRadius(dot / 2);
+                fill.Background = look.Lamp;
+                fill.BorderBrush = look.LampRing;
+                fill.BorderThickness = new Thickness(1);
+                fill.Child = Mark(tool, Theme.Solid(look.Ink), 13);
+                Border around = new Border();
+                around.Width = ring;
+                around.Height = ring;
+                around.CornerRadius = new CornerRadius(ring / 2);
+                around.Background = Brushes.Transparent;
+                around.BorderBrush = tool == p.Brand ? p.Text : null;
+                around.BorderThickness = new Thickness(1.5);
+                around.Child = fill;
+                Button b = Bare(around);
+                b.ToolTip = Tools.Name(tool);
+                AutomationProperties.SetItemStatus(b, tool == p.Brand ? "正在用" : "");
+                if (row.Children.Count > 0) b.Margin = new Thickness(5, 0, 0, 0);
+                Pressable(b);
+                b.Click += delegate
+                {
+                    menu.IsOpen = false;
+                    choose(target);
+                };
+                row.Children.Add(b);
+            }
+            MenuItem item = new MenuItem();
+            item.Template = Look(p).Plain;
+            item.Header = row;
+            item.Resources.Add(typeof(ToolTip), Tips(p));
+            item.Cursor = Cursors.Arrow;
+            // 点在两个圆点中间时不收起。
+            item.StaysOpenOnClick = true;
             return item;
         }
 

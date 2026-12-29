@@ -107,16 +107,17 @@ test('链接边界在写入前被拒绝（模拟 lstat，不要求创建链接�
   assert.equal(fs.existsSync(path.join(target, 'peers', 'demo-orders.json')), true)
 })
 
-test('Claude 数据路径在创建文件之前被拒绝', () => {
+test('看板真正的数据目录在创建文件之前被拒绝', () => {
   const home = path.join(root, 'fake-home')
   fs.mkdirSync(home)
-  const dir = path.join(home, '.claude', 'plugins', 'data', 'session-board-session-board')
-  const result = spawnSync(process.execPath, [path.resolve(__dirname, '../tools/demo/data.js'), dir, 'main'], {
-    env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8',
-  })
-  assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /不能写入真实 Claude/)
-  assert.equal(fs.existsSync(path.join(home, '.claude')), false)
+  for (const dir of ['.claude/plugins/data/session-board-session-board', '.session-board']) {
+    const result = spawnSync(process.execPath, [path.resolve(__dirname, '../tools/demo/data.js'), path.join(home, dir), 'main'], {
+      env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8',
+    })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /不能写入真实的 Claude 配置或看板数据目录/)
+  }
+  assert.deepEqual(fs.readdirSync(home), [])
 })
 
 test('无效场景不会创建目录', () => {

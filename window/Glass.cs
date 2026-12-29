@@ -14,7 +14,7 @@ using WinComp = Windows.UI.Composition;
 namespace SessionBoard
 {
     /// <summary>
-    /// 一块玻璃，从下往上：形状外面的投影，半透明底色，上沿淡出的柔光，点亮时的陶土色，
+    /// 一块玻璃，从下往上：形状外面的投影，半透明底色，上沿淡出的柔光，点亮时的重点色，
     /// 跟着指针的高光，内容，最上面是一圈 1px 的细环。
     /// 背景模糊不在这里：浮窗底下的模糊层按这些块的位置、圆角画出背后桌面的模糊（见 IGlassPlate）。
     /// 圆角可以随时改，浮窗工具条变形时用。
@@ -121,7 +121,7 @@ namespace SessionBoard
             set { shadow.Level = Math.Max(0, Math.Min(1, value)); }
         }
 
-        /// <summary>点亮的程度，0 到 1：盖上不透明的陶土色，细环和高光跟着换。</summary>
+        /// <summary>点亮的程度，0 到 1：盖上不透明的重点色，细环和高光跟着换。</summary>
         public double Lit
         {
             set

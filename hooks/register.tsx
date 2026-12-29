@@ -441,14 +441,25 @@ async function isOnDesktop($: EngineInterface): Promise<boolean> {
   }
 }
 
-/** 插件的数据目录，和给本会话临时文件起名用的标记。 */
+/** 和窗口共用的数据目录，和给本会话临时文件起名用的标记。 */
 type DataPaths = { dir: string; token: string; writer: string }
+
+/**
+ * 没装 Claude 的人单独安装过的窗口，数据在用户目录下的 .session-board 里。后来又装了插件时，插件也用它，
+ * 不然会开出两个窗口，各攒各的卡。窗口那边的规则在 App.cs 的 Options.Parse。
+ */
+async function standaloneData($: EngineInterface): Promise<string | undefined> {
+  const home = await $.env.get('USERPROFILE').catch(() => undefined)
+  if (home === undefined || home === '') return undefined
+  const dir = `${home}/.session-board`
+  return (await $.fs.exists(dir).catch(() => false)) ? dir : undefined
+}
 
 let dataPaths: Promise<DataPaths> | undefined
 
 function pluginData($: EngineInterface): Promise<DataPaths> {
-  dataPaths ??= $.process.hookEnv().then(env => {
-    const dir = env.CLAUDE_PLUGIN_DATA
+  dataPaths ??= Promise.all([$.process.hookEnv(), standaloneData($)]).then(([env, standalone]) => {
+    const dir = standalone ?? env.CLAUDE_PLUGIN_DATA
     if (dir === undefined || dir === '') {
       throw new Error('拿不到插件数据目录')
     }

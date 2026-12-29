@@ -19,7 +19,7 @@ namespace SessionBoard
     /// 完整窗口的内容：标题栏，会话列表（全部或者只看关注）、用量或者贴纸，最下面是仪表盘。离屏渲染时不挂在窗口上。
     /// 玻璃只用在浮在内容上面的东西上：内容一直延伸到标题栏底下，停在最上面时标题栏和窗口底色连成一片；
     /// 往下滚后标题栏变成一条玻璃，透出底下模糊过的行。
-    /// 标题栏里的火花对齐列表的图标列，点它选显示哪些工具；切换的水滴左边对齐列表的文字列。
+    /// 标题栏最左边的标记对齐列表的图标列，点它选显示哪些工具、用谁的颜色；切换的水滴左边对齐列表的文字列。
     /// </summary>
     sealed class FullView : Grid
     {
@@ -51,7 +51,7 @@ namespace SessionBoard
         readonly VisualBrush barContent;
         readonly double barReach;
         readonly Grid emptyHost;
-        string emptyTitle;
+        string emptyShown;
         bool barShown;
 
         Border footerLine;
@@ -213,14 +213,14 @@ namespace SessionBoard
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            // 宽是单数，17px 的火花落在正中的整像素上。
-            const double sparkButton = 29;
+            // 宽是单数，17px 的标记落在正中的整像素上。
+            const double size = 29;
             Border opened = new Border();
-            opened.CornerRadius = new CornerRadius(sparkButton / 2);
+            opened.CornerRadius = new CornerRadius(size / 2);
             opened.Background = Theme.Solid(p.ToolHover);
             opened.Visibility = Visibility.Hidden;
-            toolsButton = ToolButton("显示哪些工具", Ui.Spark(p.Clay, BoardRow.IconSize), opened, sparkButton);
-            double around = (sparkButton - BoardRow.IconSize) / 2;
+            toolsButton = ToolButton("工具和颜色", Ui.Mark(p.Brand, p.Accent, BoardRow.IconSize), opened, size);
+            double around = (size - BoardRow.IconSize) / 2;
             toolsButton.Margin = new Thickness(BoardRow.IconX - around, 0, BoardRow.TextX - BoardRow.IconX - BoardRow.IconSize - around, 0);
             toolsButton.VerticalAlignment = VerticalAlignment.Center;
             BuildToolsMenu(opened);
@@ -267,7 +267,7 @@ namespace SessionBoard
             return header;
         }
 
-        /// <summary>点火花打开的菜单：这台电脑上找到的工具，勾了的才显示。</summary>
+        /// <summary>点左上角的标记打开的菜单。</summary>
         void BuildToolsMenu(Border opened)
         {
             toolsMenu = Ui.Menu(p);
@@ -276,7 +276,7 @@ namespace SessionBoard
             toolsMenu.HorizontalOffset = 0;
             toolsMenu.VerticalOffset = 0;
             toolsMenu.CustomPopupPlacementCallback = Ui.PlaceAt(this, toolsButton, -3, toolsButton, false, 5.5);
-            // 菜单开着时再点火花，按下时菜单先收起，紧接着的点击不能又把它打开。
+            // 菜单开着时再点一下，按下时菜单先收起，紧接着的点击不能又把它打开。
             bool closedByPress = false;
             toolsButton.Click += delegate
             {
@@ -285,12 +285,7 @@ namespace SessionBoard
                     closedByPress = false;
                     return;
                 }
-                toolsMenu.Items.Clear();
-                foreach (KeyValuePair<Tool, bool> found in host.Found)
-                {
-                    Tool tool = found.Key;
-                    toolsMenu.Items.Add(Ui.MenuTool(p, tool, found.Value, shown => host.Choose(tool, shown)));
-                }
+                FillTools(toolsMenu);
                 opened.Visibility = Visibility.Visible;
                 toolsMenu.IsOpen = true;
             };
@@ -299,6 +294,24 @@ namespace SessionBoard
                 opened.Visibility = Visibility.Hidden;
                 closedByPress = Mouse.LeftButton == MouseButtonState.Pressed && new Rect(toolsButton.RenderSize).Contains(Mouse.GetPosition(toolsButton));
             };
+        }
+
+        /// <summary>这台电脑上找到的工具，勾了的才显示；最下面选重点色。</summary>
+        public void FillTools(ContextMenu menu)
+        {
+            menu.Items.Clear();
+            IDictionary<Tool, bool> found = host.Found;
+            // 只有一种工具、又显示着，没有什么可选的。
+            if (found.Count > 1 || found.Values.Contains(false))
+            {
+                foreach (KeyValuePair<Tool, bool> one in found)
+                {
+                    Tool tool = one.Key;
+                    menu.Items.Add(Ui.MenuTool(p, tool, one.Value, shown => host.Choose(tool, shown)));
+                }
+                menu.Items.Add(Ui.MenuDivider(p));
+            }
+            menu.Items.Add(Ui.MenuBrands(p, menu, host.SetBrand));
         }
 
         Button ToolButton(string tip, UIElement glyph, Border pressedFill, double size)
@@ -536,7 +549,6 @@ namespace SessionBoard
         public void Refresh()
         {
             IDictionary<Tool, bool> found = host.Found;
-            toolsButton.IsHitTestVisible = found.Count > 1;
             string view = host.Settings.View;
             UIElement next = view == "usage" ? usagePage : view == "stickers" ? (UIElement)stickerPage : list;
             // 换了一页：新的一页整个淡入，列表里的行不再各自从旧位置滑过来。
@@ -562,8 +574,11 @@ namespace SessionBoard
             BoardView view = BoardView.Build(snap, starred, now);
             string stale = host.Store.IsStale(now) && view.Any(Tool.Claude) ? snap.StaleReason(now) : null;
             list.Show(view, starred, stale, found.Values.Count(shown => shown) > 1, now, animate);
+            bool claude;
+            found.TryGetValue(Tool.Claude, out claude);
             if (view.Visible > 0) ShowEmpty(null, null);
-            else if (found[Tool.Claude] && snap.Rows.Count == 0) ShowEmpty("还没有会话数据", "打开任意一个 Claude 桌面会话\n这里就会列出所有项目的会话");
+            else if (found.Count == 0) ShowEmpty("还没有会话", "用 Codex、Antigravity 或 OpenCode\n开一个，就会列在这里");
+            else if (claude && !snap.Exists && snap.Rows.Count == 0) ShowEmpty("还没有会话", "在装了插件的 Claude 桌面版里开一个\n这里就会列出所有项目的会话");
             else if (starred) ShowEmpty("还没有关注的会话", "在「全部」里点会话右端的星标");
             else ShowEmpty("24 小时内没有会话活动", null);
         }
@@ -571,8 +586,8 @@ namespace SessionBoard
         /// <summary>没有会话可列时，窗口中间写清楚原因；title 为 null 时收起。</summary>
         void ShowEmpty(string title, string body)
         {
-            if (title == emptyTitle) return;
-            emptyTitle = title;
+            if (title + body == emptyShown) return;
+            emptyShown = title + body;
             emptyHost.Children.Clear();
             emptyHost.Visibility = title != null ? Visibility.Visible : Visibility.Collapsed;
             if (title == null) return;
@@ -582,9 +597,9 @@ namespace SessionBoard
             panel.VerticalAlignment = VerticalAlignment.Center;
             // 标题栏和最下面的仪表盘不一样高，补上差的这一截，正好在整个窗口的中间。
             panel.Margin = new Thickness(20, 0, 20, HeaderHeight - FooterHeight);
-            FrameworkElement spark = Ui.Spark(p.Clay, 33);
-            spark.Margin = new Thickness(0, 0, 0, 16);
-            panel.Children.Add(spark);
+            FrameworkElement mark = Ui.Mark(p.Brand, p.Accent, 33);
+            mark.Margin = new Thickness(0, 0, 0, 16);
+            panel.Children.Add(mark);
             TextBlock heading = Ui.Text(title, 14, p.Text, FontWeights.Bold);
             heading.HorizontalAlignment = HorizontalAlignment.Center;
             panel.Children.Add(heading);
@@ -604,7 +619,7 @@ namespace SessionBoard
     }
 
     /// <summary>
-    /// 完整窗口的列表。在等你的会话排在最上面，底下垫着同一块陶土色；出错、做完、运行中的接着排，每个两行；
+    /// 完整窗口的列表。在等你的会话排在最上面，底下垫着同一块重点色；出错、做完、运行中的接着排，每个两行；
     /// 停下的收在一个可以折叠的标题下面，每个一行。
     /// 一行跟着它的会话一直在，数据变了只改变了的部分：前后有增减的滑过去补位，新来的淡入，离开的淡出。
     /// 换了分组的会话当成离开再新来：旧的一行在原地淡出，新的在新位置淡入，不从别的行上面穿过去。
@@ -612,7 +627,7 @@ namespace SessionBoard
     sealed class BoardList : Panel
     {
         const double SectionGap = 8;
-        /// <summary>陶土色比上面垫着的行多出来的一圈。</summary>
+        /// <summary>重点色比上面垫着的行多出来的一圈。</summary>
         const double LampPad = 4;
         /// <summary>淡入多久；晚这么久开始，先让别的行让出位置（毫秒）。</summary>
         const double EnterMs = 200;
@@ -874,7 +889,7 @@ namespace SessionBoard
         }
     }
 
-    /// <summary>垫在“在等你”那几行底下的陶土色：位置和高度跟着那几行走，没人等你时淡出。</summary>
+    /// <summary>垫在“在等你”那几行底下的重点色：位置和高度跟着那几行走，没人等你时淡出。</summary>
     sealed class LampPlate : FrameworkElement
     {
         const double Radius = 14;
@@ -933,9 +948,9 @@ namespace SessionBoard
     /// <summary>
     /// 完整窗口里的一行，画法由会话所在的分组定，换了分组就换一行。两行高的：标题和时间一行，
     /// 它现在说的话和项目一行，没有话时第二行直接写项目；停下的只有一行：标题、项目、时间。
-    /// 在等你的压在陶土色上，说的话和项目一行放不下时占满宽度换行，最多三行，项目另起一行。
+    /// 在等你的压在重点色上，说的话和项目一行放不下时占满宽度换行，最多三行，项目另起一行。
     /// 每一行的图标、文字、时间都落在同样的几条竖线上，标题栏也用这几条线。图标列上面是状态，下面是哪个工具的；
-    /// 在等你的不画状态，陶土色已经说明了，只画工具；停下的没有状态，也只画工具。
+    /// 在等你的不画状态，重点色已经说明了，只画工具；停下的没有状态，也只画工具。
     /// 指针移上来时右端的时间换成关注按钮。
     /// </summary>
     sealed class BoardRow : Panel
@@ -970,7 +985,7 @@ namespace SessionBoard
         readonly IBoardHost host;
         readonly Palette p;
         readonly Action refresh;
-        /// <summary>在等你，压在陶土色上。</summary>
+        /// <summary>在等你，压在重点色上。</summary>
         readonly bool lit;
         /// <summary>停下的，只有一行高。</summary>
         readonly bool single;

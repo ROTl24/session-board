@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.Linq;
 using System.Runtime;
 using System.Threading;
@@ -42,6 +43,8 @@ namespace SessionBoard
         void ShowIsland();
         /// <summary>换玻璃的通透程度：存下来，两个窗口都按新的配方重建。</summary>
         void SetGlass(Clarity clarity);
+        /// <summary>重点色换成 tool 的，存下来。</summary>
+        void SetBrand(Tool tool);
         void Quit();
 
         /// <summary>记一行日志（window.log），给排查问题用。</summary>
@@ -54,6 +57,8 @@ namespace SessionBoard
         /// <summary>数过去每天的 token，数完就退出，不开窗口。</summary>
         public bool CountDays;
         public string Data;
+        /// <summary>数据放在单独安装的窗口自己的目录里，不是 Claude 插件的。</summary>
+        public bool Standalone;
         /// <summary>Claude Code 的会话记录目录，数 token 用量用。</summary>
         public string Projects;
         /// <summary>用户目录，别的工具的数据都在它下面。</summary>
@@ -67,6 +72,8 @@ namespace SessionBoard
         /// <summary>贴纸册里点开哪一张。</summary>
         public string Pick;
         public Clarity Glass = Clarity.Regular;
+        /// <summary>重点色用哪个工具的。</summary>
+        public Tool? Brand;
         /// <summary>完整窗口的列表往下滚多少（DIP），看标题栏的玻璃。</summary>
         public double Scroll;
         public double Scale = 2;
@@ -96,19 +103,28 @@ namespace SessionBoard
                     case "--view": o.View = next; i++; break;
                     case "--pick": o.Pick = next; i++; break;
                     case "--glass": o.Glass = next == "clear" ? Clarity.Clear : next == "frosted" ? Clarity.Frosted : Clarity.Regular; i++; break;
+                    case "--brand": o.Brand = Tools.All.Single(tool => Tools.Key(tool) == next); i++; break;
                     case "--scale": o.Scale = double.Parse(next, System.Globalization.CultureInfo.InvariantCulture); i++; break;
                     case "--width": o.Width = double.Parse(next, System.Globalization.CultureInfo.InvariantCulture); i++; break;
                     case "--height": o.Height = double.Parse(next, System.Globalization.CultureInfo.InvariantCulture); i++; break;
                     case "--scroll": o.Scroll = double.Parse(next, System.Globalization.CultureInfo.InvariantCulture); i++; break;
                 }
             }
-            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (string.IsNullOrEmpty(o.Data)) o.Data = System.IO.Path.Combine(profile, ".claude", "plugins", "data", "session-board-session-board");
+            string profile = System.IO.Path.GetFullPath(o.Home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            // 没装 Claude 也能单独装这个窗口，数据放在 own。两种装法都有时只用一个目录，免得开出两个窗口、各攒各的卡：
+            // 有 own 就用它，插件那边也是这样（register.tsx 的 pluginData）；没有 own、插件用过，就用插件的。
+            string own = System.IO.Path.Combine(profile, ".session-board");
+            // Claude 的配置目录能用环境变量换地方。指明了用户目录的是测试和演示，不能去读真的那份。
+            string claude = (o.Home == null ? Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") : null) ?? System.IO.Path.Combine(profile, ".claude");
+            string plugin = System.IO.Path.Combine(claude, "plugins", "data", "session-board-session-board");
+            if (string.IsNullOrEmpty(o.Data)) o.Data = Directory.Exists(own) || !Directory.Exists(plugin) ? own : plugin;
             o.Data = System.IO.Path.GetFullPath(o.Data);
+            o.Standalone = string.Equals(o.Data, own, StringComparison.OrdinalIgnoreCase);
             // 离屏渲染是拿演示数据截图用的，没有指明时不碰用户自己的数据。
             o.Home = System.IO.Path.GetFullPath(o.Home ?? (o.Render == null ? profile : System.IO.Path.Combine(o.Data, "home")));
             // 插件的数据目录是 <Claude 配置目录>/plugins/data/<插件>，会话记录在 <Claude 配置目录>/projects。
-            o.Projects = System.IO.Path.GetFullPath(o.Projects ?? System.IO.Path.Combine(o.Data, @"..\..\..\projects"));
+            string config = o.Standalone ? claude : System.IO.Path.Combine(o.Data, @"..\..\..");
+            o.Projects = System.IO.Path.GetFullPath(o.Projects ?? System.IO.Path.Combine(config, "projects"));
             return o;
         }
     }
@@ -148,7 +164,7 @@ namespace SessionBoard
 
         /// <summary>
         /// 插件调用时会等进程退出、等输出管道关闭，所以这里另起一个不继承句柄的副本，
-        /// 自己马上返回 0。
+        /// 自己马上返回 0。开始菜单里的快捷方式也走这里：NewObjectsLimit 要在进程启动之前设好。
         /// </summary>
         static int Relaunch(Options o)
         {
@@ -178,17 +194,6 @@ namespace SessionBoard
             return Process.Start(info);
         }
 
-        static string InstanceKey(string data)
-        {
-            uint hash = 2166136261;
-            foreach (char c in data.ToLowerInvariant())
-            {
-                hash ^= c;
-                hash *= 16777619;
-            }
-            return @"Local\SessionBoard." + hash.ToString("x8");
-        }
-
         static int RunApp(Options o)
         {
             // 已经读过了；从窗口打开的别的程序不该带着它。
@@ -197,32 +202,8 @@ namespace SessionBoard
             // 显卡被别的程序占满时每一帧还要等它。浮窗展开收起时，缩放 100% 的屏幕上画一帧平均 2 毫秒、最慢 8 毫秒，
             // 200% 的平均 5 毫秒、最慢 15 毫秒；60 Hz 的屏幕一帧有 16 毫秒。
             RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
-            string key = InstanceKey(o.Data);
-            bool created;
-            Mutex mutex = new Mutex(true, key + ".lock", out created);
-            EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, key + ".show");
-            EventWaitHandle quit = new EventWaitHandle(false, EventResetMode.AutoReset, key + ".quit");
-            if (!created)
-            {
-                // 插件更新后会编译出新的 exe（文件名带源码哈希）。旧版本还在跑就让它退出，由新版本接手；
-                // 同一个版本在跑就只把它叫到前台。
-                string self = Process.GetCurrentProcess().ProcessName;
-                bool older = Process.GetProcesses().Any(pr =>
-                {
-                    try { return pr.ProcessName.StartsWith("SessionBoard-", StringComparison.OrdinalIgnoreCase) && pr.ProcessName != self; }
-                    catch (Exception) { return false; }
-                });
-                if (!older)
-                {
-                    show.Set();
-                    return 0;
-                }
-                quit.Set();
-                bool acquired;
-                try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(5)); }
-                catch (AbandonedMutexException) { acquired = true; }
-                if (!acquired) return 0;
-            }
+            Instance instance = Instance.Take(o.Data, File.GetLastWriteTimeUtc(Process.GetCurrentProcess().MainModule.FileName).Ticks);
+            if (instance == null) return 0;
 
             Application app = new Application();
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -236,7 +217,7 @@ namespace SessionBoard
 
             Thread listener = new Thread(delegate ()
             {
-                WaitHandle[] handles = { show, quit };
+                WaitHandle[] handles = { instance.Show, instance.Quit };
                 while (true)
                 {
                     int which = WaitHandle.WaitAny(handles);
@@ -253,8 +234,82 @@ namespace SessionBoard
 
             app.Dispatcher.BeginInvoke(new Action(controller.Start));
             app.Run();
-            try { mutex.ReleaseMutex(); } catch (Exception) { }
+            instance.Release();
             return 0;
+        }
+    }
+
+    /// <summary>
+    /// 同一个数据目录只开一个窗口。几个进程用有名字的系统对象商量：held 由开着窗口的那个拿着，它是什么时候编译的写在 built 里，
+    /// Show 叫它到前台，Quit 让它退出。
+    /// </summary>
+    sealed class Instance
+    {
+        public readonly EventWaitHandle Show, Quit;
+        readonly Mutex held;
+        readonly MemoryMappedFile built;
+
+        Instance(string key)
+        {
+            Show = new EventWaitHandle(false, EventResetMode.AutoReset, key + ".show");
+            Quit = new EventWaitHandle(false, EventResetMode.AutoReset, key + ".quit");
+            held = new Mutex(false, key + ".lock");
+            built = MemoryMappedFile.CreateOrOpen(key + ".built", sizeof(long));
+        }
+
+        /// <summary>
+        /// 该由自己开窗口时返回它。插件更新、重新安装以后编译出的是新的 exe，正在跑的比自己旧就让它退出，由自己接手；
+        /// 不比自己旧就只把它叫到前台，返回 null。
+        /// </summary>
+        /// <param name="at">自己是什么时候编译的。</param>
+        public static Instance Take(string data, long at)
+        {
+            uint hash = 2166136261;
+            foreach (char c in data.ToLowerInvariant()) hash = (hash ^ c) * 16777619;
+            string key = @"Local\SessionBoard." + hash.ToString("x8");
+            Instance instance = new Instance(key);
+            // 一下子打开好几个时排队，前一个接手完，下一个再看。不然后一个会在前一个还没写好编译时间时把它当成旧的，
+            // 或者多叫一次退出，把刚接手的也关掉。
+            using (Mutex turn = new Mutex(false, key + ".turn"))
+            {
+                Own(turn, Timeout.Infinite);
+                bool mine = instance.Claim(at);
+                turn.ReleaseMutex();
+                return mine ? instance : null;
+            }
+        }
+
+        bool Claim(long at)
+        {
+            using (MemoryMappedViewAccessor view = built.CreateViewAccessor())
+            {
+                if (!Own(held, 0))
+                {
+                    // 以前的版本不写编译时间，读到的是 0，算旧的。
+                    if (view.ReadInt64(0) >= at)
+                    {
+                        Show.Set();
+                        return false;
+                    }
+                    Quit.Set();
+                    if (!Own(held, 5000)) return false;
+                }
+                view.Write(0, at);
+                return true;
+            }
+        }
+
+        /// <summary>等到了返回 true。拿着它的进程没放手就没了时，系统会报一个异常，这时其实已经拿到了。</summary>
+        static bool Own(Mutex mutex, int wait)
+        {
+            try { return mutex.WaitOne(wait); }
+            catch (AbandonedMutexException) { return true; }
+        }
+
+        /// <summary>退出时放手，只能在 Take 的那个线程上。</summary>
+        public void Release()
+        {
+            held.ReleaseMutex();
         }
     }
 
@@ -296,6 +351,10 @@ namespace SessionBoard
         readonly Quotas quotas;
         readonly Dispatcher dispatcher;
         readonly DispatcherTimer timer;
+        readonly Action<string> note;
+        readonly string projects;
+        /// <summary>Claude Code 最近一次新开会话是什么时候，没用过是 0。只在读第一遍时看一次。</summary>
+        long claudeAt;
 
         /// <summary>token 或者额度变了。会话变了由 Store 通知。</summary>
         public event Action Changed;
@@ -304,7 +363,10 @@ namespace SessionBoard
         {
             Settings = settings;
             this.dispatcher = dispatcher;
+            this.note = note;
+            projects = o.Projects;
             Store = new BoardStore(o.Data, dispatcher);
+            Store.ShowsClaude = () => Shows(Tool.Claude);
             Cards = new Cards(o.Data, new Random(), note);
             sessions = new ToolSessions(o.Home, dispatcher, note);
             Follow();
@@ -324,10 +386,20 @@ namespace SessionBoard
             };
         }
 
-        /// <summary>在调用的线程上把别的工具的会话读一遍。</summary>
+        /// <summary>在调用的线程上把别的工具的会话读一遍，再看 Claude Code 最近用没用过。Claude 的放在后面，没读完时就定不出 Latest。</summary>
         public void ReadSessions()
         {
             sessions.Read();
+            try
+            {
+                // 新开会话会在它那个项目的目录里建文件，目录的修改时间跟着变。
+                if (Directory.Exists(projects)) claudeAt = new DirectoryInfo(projects).EnumerateDirectories().Select(project => Clock.At(project.LastWriteTimeUtc)).DefaultIfEmpty(0).Max();
+            }
+            catch (Exception e)
+            {
+                // 这个目录可能没有权限看，也可能指到了别的盘上、盘又没接。这里不接住，窗口就打不开。
+                note("看 Claude Code 最近用没用过时出错：" + e);
+            }
         }
 
         /// <summary>在调用的线程上都读一遍，不再跟着变。离屏渲染用。</summary>
@@ -399,13 +471,13 @@ namespace SessionBoard
 
         void Combine()
         {
-            Store.Combine(Shows(Tool.Claude), ToolState.Merge(sessions.States, Settings, Clock.Now()));
+            Store.Combine(ToolState.Merge(sessions.States, Settings, Clock.Now()));
         }
 
-        /// <summary>看板是 Claude 的插件打开的，所以 Claude 总算刚用过。</summary>
+        /// <summary>最近一次用它是什么时候，0 是没用过。Claude 的看插件写来的列表和它自己的会话记录，哪个新算哪个。</summary>
         long UsedAt(Tool tool)
         {
-            return tool == Tool.Claude ? Clock.Now() : sessions.States.Single(state => state.Tool == tool).UsedAt;
+            return tool == Tool.Claude ? Math.Max(Store.Snapshot.WrittenAt, claudeAt) : sessions.States.Single(state => state.Tool == tool).UsedAt;
         }
 
         bool Shows(Tool tool)
@@ -416,6 +488,12 @@ namespace SessionBoard
         public IDictionary<Tool, bool> Found
         {
             get { return Tools.All.Where(tool => UsedAt(tool) > 0).ToDictionary(tool => tool, Shows); }
+        }
+
+        /// <summary>显示着的工具里最近用过的那个；一个都没有，或者第一遍还没读完时是 null。</summary>
+        public Tool? Latest
+        {
+            get { return Tools.All.Where(Shows).OrderByDescending(UsedAt).Select(tool => (Tool?)tool).FirstOrDefault(); }
         }
 
         public void Choose(Tool tool, bool shown)
@@ -453,6 +531,7 @@ namespace SessionBoard
     sealed class Controller : IBoardHost
     {
         readonly string dir;
+        readonly bool standalone;
         readonly Dispatcher dispatcher;
         readonly BoardData data;
         readonly Settings settings;
@@ -474,6 +553,7 @@ namespace SessionBoard
         public Controller(Options o, Dispatcher dispatcher)
         {
             dir = o.Data;
+            standalone = o.Standalone;
             this.dispatcher = dispatcher;
             settings = Settings.Load(dir);
             data = new BoardData(o, settings, dispatcher, Note);
@@ -504,13 +584,18 @@ namespace SessionBoard
 
         public void Start()
         {
-            data.Store.Changed += delegate { RefreshVisible(); };
+            data.Store.Changed += delegate
+            {
+                if (settings.Brand == null) PickBrand();
+                RefreshVisible();
+            };
             data.Changed += delegate
             {
                 if (Seen(full)) full.ShowUsage();
                 if (Seen(island)) island.ShowUsage();
             };
             data.Start(reading);
+            PickBrand();
             // 相对时间（“3 分钟前”）和“数据停在…”需要随时间更新。
             tick = new DispatcherTimer(TimeSpan.FromSeconds(15), DispatcherPriority.Background, delegate { RefreshVisible(); }, dispatcher);
             Theme.Changed += delegate
@@ -521,6 +606,16 @@ namespace SessionBoard
             if (settings.Mode == "island") ShowIsland(); else ShowFull();
             tidy.Start();
             Frames.Changed += Moved;
+        }
+
+        /// <summary>
+        /// 重点色没选过时定一个，存下来，以后不自己变：用过插件的是 Claude 的，和以前一样；只单独安装的用最近用过的那个工具的。
+        /// 只单独安装、还说不准最近用过哪个时先不定，等列出会话再说。
+        /// </summary>
+        void PickBrand()
+        {
+            Tool? brand = settings.Brand ?? (standalone ? data.Latest : Tool.Claude);
+            if (brand != null) SetBrand(brand.Value);
         }
 
         void Moved()
@@ -593,6 +688,16 @@ namespace SessionBoard
             SaveSettings();
             if (full != null) full.ApplyTheme();
             if (island != null) island.ApplyTheme();
+        }
+
+        public void SetBrand(Tool tool)
+        {
+            if (settings.Brand != tool)
+            {
+                settings.Brand = tool;
+                SaveSettings();
+            }
+            Theme.Brand = tool;
         }
 
         public void Note(string text)
@@ -686,6 +791,7 @@ namespace SessionBoard
             public void ShowFull() { }
             public void ShowIsland() { }
             public void SetGlass(Clarity clarity) { }
+            public void SetBrand(Tool tool) { }
             public void Quit() { }
             public void Note(string text) { Console.Error.WriteLine(text); }
         }
@@ -696,6 +802,7 @@ namespace SessionBoard
             {
                 Spring.Instant = true;
                 Theme.Init(o.Dark ?? false);
+                Theme.Brand = o.Brand ?? Tool.Claude;
                 Palette p = Theme.Current;
                 Settings settings = new Settings();
                 settings.View = o.View;
@@ -831,7 +938,7 @@ namespace SessionBoard
 
         /// <summary>
         /// 浮窗截图的桌面：渐变壁纸上一排黑白条纹、两个色块、一个代码编辑器和一篇文档。
-        /// 色块不用陶土色，免得和点亮的会话分不清。
+        /// 色块不用 Claude 的陶土色，免得和点亮的会话分不清。
         /// </summary>
         static Canvas Desk(bool dark, double width, double height)
         {

@@ -22,8 +22,13 @@ namespace SessionBoard
         [STAThread]
         public static int Main(string[] args)
         {
+            // 和窗口的 Main 一样放开长路径。
+            AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+            AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
             // 测试里把自己复制成 agy.exe，读额度时窗口运行的就是它。
             if (args.Length == 2 && args[0] == "usage" && args[1] == "--json") return FakeAgy();
+            // 窗口每隔几秒看要不要另开一个进程数每天的 token，开的也是它自己（Program.CountDays）。
+            if (args[0] == "--count-days") return DayCounter.Run(Options.Parse(args));
             try
             {
                 string root = Path.GetFullPath(args[0]);
@@ -39,6 +44,7 @@ namespace SessionBoard
                 QuotaTexts();
                 ReadsQuotas(Path.Combine(root, "quota"));
                 AsksAfterUse(Path.Combine(root, "asks"));
+                WithoutClaude(Path.Combine(root, "alone"));
                 Console.WriteLine("Tools: " + assertions + " assertions passed");
                 return 0;
             }
@@ -551,6 +557,94 @@ namespace SessionBoard
             {
                 Until(() => with.Quotas.Any(), "脚本用过 Antigravity，窗口就去读它的额度");
                 Check(!File.Exists(Path.Combine(root, @"False\AppData\Local\agy\bin\asked")), "没勾上它就不读");
+            }
+        }
+
+        /// <summary>没装 Claude：数据放在自己的目录里，菜单和颜色只看真的在用的工具；后来装了 Claude，它的会话照样列出来。</summary>
+        static void WithoutClaude(string home)
+        {
+            Directory.CreateDirectory(home);
+            string own = Path.Combine(home, ".session-board"), claude = Path.Combine(home, ".claude"), plugin = Path.Combine(claude, @"plugins\data\session-board-session-board");
+            Func<string[], Options> parse = more => Options.Parse(new[] { "--home", home }.Concat(more).ToArray());
+            Options o = parse(new string[0]);
+            Check(o.Data == own && o.Standalone && o.Projects == Path.Combine(claude, "projects"), "没装过插件，数据放在用户目录下自己的目录里");
+            Directory.CreateDirectory(plugin);
+            o = parse(new string[0]);
+            Check(o.Data == plugin && !o.Standalone && o.Projects == Path.Combine(claude, "projects"), "插件用过，从开始菜单打开也用插件的，不另攒一份");
+            Directory.CreateDirectory(own);
+            Check(parse(new string[0]).Data == own, "先单独装过的一直用自己的");
+            o = parse(new[] { "--data", own.ToUpperInvariant() });
+            Check(o.Standalone && o.Projects == Path.Combine(claude, "projects"), "插件带着这个目录来打开，也认得出来");
+            Directory.Delete(claude, true);
+            string moved = Path.Combine(home, "别处"), movedPlugin = Path.Combine(moved, @"plugins\data\session-board-session-board");
+            string real = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".session-board");
+            Directory.CreateDirectory(movedPlugin);
+            Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", moved);
+            o = Options.Parse(new string[0]);
+            Check(o.Data == (Directory.Exists(real) ? real : movedPlugin) && o.Projects == Path.Combine(moved, "projects"), "Claude 的配置目录换了地方，插件的数据和会话记录都去那里找");
+            Check(parse(new string[0]).Projects == Path.Combine(claude, "projects"), "指明了用户目录就不看真的那份");
+            Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", null);
+
+            Func<BoardData> open = delegate
+            {
+                BoardData board = new BoardData(parse(new string[0]), Settings.Load(own), Dispatcher.CurrentDispatcher, error => { throw new Exception(error); });
+                board.ReadOnce();
+                return board;
+            };
+            using (BoardData board = open())
+            {
+                Check(board.Found.Count == 0 && board.Latest == null && !board.Store.NoData(now), "什么工具都没用过：菜单里没有，颜色先不定，也不说数据停了");
+            }
+            using (Database db = OpenCode(home)) db.Insert("session_v2", "id", "ok", "directory", "D:/code/app", "title", "照常", "time_updated", now - Hour, "time_busy", now - 2 * Hour, "time_idle", now - Hour);
+            using (BoardData board = open())
+            {
+                Check(board.Found.Keys.Single() == Tool.OpenCode && board.Latest == Tool.OpenCode, "只用过 OpenCode：菜单里没有 Claude，颜色用 OpenCode 的");
+                Check(board.Store.Snapshot.Rows.Single().Id == "opencode:ok", "没有 Claude 也列出别的工具的会话");
+            }
+
+            List<string> notes = new List<string>();
+            Directory.CreateDirectory(claude);
+            string projects = Path.Combine(claude, "projects");
+            Process.Start(new ProcessStartInfo("cmd.exe", "/c mklink /J \"" + projects + "\" \"" + Path.Combine(home, "没接的盘") + "\"") { UseShellExecute = false, CreateNoWindow = true }).WaitForExit();
+            using (BoardData board = new BoardData(parse(new string[0]), Settings.Load(own), Dispatcher.CurrentDispatcher, notes.Add))
+            {
+                board.ReadOnce();
+                Check(Directory.Exists(projects) && notes.Any(note => note.StartsWith("看 Claude Code")), "Claude 的会话目录打不开，记一行日志");
+                Check(board.Found.Keys.Single() == Tool.OpenCode && board.Store.Snapshot.Rows.Count == 1, "别的工具照样列出来");
+            }
+            Directory.Delete(projects);
+
+            string project = Path.Combine(claude, @"projects\D--code-app");
+            Directory.CreateDirectory(project);
+            Directory.SetLastWriteTimeUtc(project, DateTime.UtcNow.AddDays(-2));
+            using (BoardData board = open())
+            {
+                Check(board.Found[Tool.Claude] && board.Latest == Tool.OpenCode, "两天前用过 Claude Code：菜单里有它，颜色还是用最近用过的");
+            }
+            using (BoardData board = new BoardData(parse(new string[0]), Settings.Load(own), Dispatcher.CurrentDispatcher, error => { throw new Exception(error); }))
+            {
+                board.Changed += delegate { };
+                ManualResetEvent free = new ManualResetEvent(false);
+                board.Start(System.Threading.Tasks.Task.Run(delegate
+                {
+                    free.WaitOne();
+                    board.ReadSessions();
+                }));
+                Check(board.Latest == null, "磁盘慢，窗口先出来了：别的工具还没读到，颜色不能先定成 Claude 的");
+                free.Set();
+                Until(() => board.Latest == Tool.OpenCode, "读完再定");
+            }
+            Directory.SetLastWriteTimeUtc(project, DateTime.UtcNow.AddDays(-40));
+            using (BoardData board = open())
+            {
+                Check(!board.Found[Tool.Claude], "一个多月没用过 Claude，默认不显示它");
+                string snapshot = Path.Combine(own, @"snapshots\s.json");
+                Directory.CreateDirectory(Path.GetDirectoryName(snapshot));
+                File.WriteAllText(snapshot, "{\"version\":2,\"requestedAt\":" + Clock.Now() + ",\"writtenAt\":" + Clock.Now() + ",\"rows\":[{\"id\":\"local_a\",\"title\":\"新的\",\"mark\":\"unread\",\"lastActivityAt\":" + Clock.Now() + "}]}");
+                board.Changed += delegate { };
+                board.Start(System.Threading.Tasks.Task.FromResult(0));
+                Until(() => board.Store.Snapshot.Rows.Count == 2, "装上插件、开了会话，Claude 的会话就列出来");
+                Check(board.Found[Tool.Claude], "菜单里也勾上了");
             }
         }
 

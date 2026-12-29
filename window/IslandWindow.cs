@@ -69,7 +69,7 @@ namespace SessionBoard
         }
     }
 
-    /// <summary>左上角的小图标：平时是火花，有会话在运行时换成转圈，数据过期时是钟。换的时候淡入淡出。</summary>
+    /// <summary>左上角的小图标：平时是选了重点色的那个工具的标记，有会话在运行时换成转圈，数据过期时是钟。换的时候淡入淡出。</summary>
     sealed class Indicator : Grid
     {
         public enum Kind { Idle, Running, Stale }
@@ -77,23 +77,23 @@ namespace SessionBoard
         /// <summary>三种图标都按奇数尺寸画，中心落在同一个像素正中。</summary>
         public const double Size = 17;
 
-        readonly FrameworkElement spark;
+        readonly FrameworkElement mark;
         readonly FrameworkElement spinner;
         readonly FrameworkElement clock;
         Kind kind = (Kind)(-1);
 
-        public Indicator(Brush sparkInk, Brush clockInk, Color arc, Color track)
+        public Indicator(Tool brand, Brush markInk, Brush clockInk, Color arc, Color track)
         {
             Width = Size;
             Height = Size;
-            spark = Ui.Spark(sparkInk, Size);
+            mark = Ui.Mark(brand, markInk, Size);
             spinner = new Spinner(arc, track, true);
             spinner.Width = Size - 2;
             spinner.Height = Size - 2;
             clock = Ui.StaleClock(clockInk);
             clock.Width = Size - 2;
             clock.Height = Size - 2;
-            foreach (FrameworkElement e in new[] { spark, spinner, clock })
+            foreach (FrameworkElement e in new[] { mark, spinner, clock })
             {
                 e.HorizontalAlignment = HorizontalAlignment.Center;
                 e.VerticalAlignment = VerticalAlignment.Center;
@@ -107,7 +107,7 @@ namespace SessionBoard
         {
             if (next == kind) return;
             kind = next;
-            Ui.Show(spark, next == Kind.Idle, animate);
+            Ui.Show(mark, next == Kind.Idle, animate);
             Ui.Show(spinner, next == Kind.Running, animate);
             Ui.Show(clock, next == Kind.Stale, animate);
         }
@@ -178,7 +178,7 @@ namespace SessionBoard
 
     /// <summary>
     /// 浮窗里一个会话的卡片：左边是状态和哪个工具的，右边第一行标题和时间，第二行是它现在说的话，占满整行。
-    /// 在等你的会话整张点亮成陶土色，左边只画哪个工具的。卡片跟着会话一直在，数据变了只改变了的部分。
+    /// 在等你的会话整张点亮成重点色，左边只画哪个工具的。卡片跟着会话一直在，数据变了只改变了的部分。
     /// 指针移上来时操作按钮盖在右端，底下的字往右淡出去让位，平时按钮不占标题的地方。
     /// 位置、缩放、透明度各由一个弹簧带着，目标由 Tray 定。
     /// </summary>
@@ -230,7 +230,7 @@ namespace SessionBoard
         readonly Button dismiss;
         readonly Spring hover;
         readonly Spring lamp;
-        // 字和按钮的颜色跟着点亮的程度走，在中性色和压在陶土色上的深色之间过渡。
+        // 字和按钮的颜色跟着点亮的程度走，在中性色和压在重点色上的墨色之间过渡。
         readonly SolidColorBrush titleInk = new SolidColorBrush();
         readonly SolidColorBrush lineInk = new SolidColorBrush();
         readonly SolidColorBrush timeInk = new SolidColorBrush();
@@ -711,7 +711,7 @@ namespace SessionBoard
                     c.Lift.Snap(lift);
                     if (animate && !spread && n > 1)
                     {
-                        // 叠着时和从后面翻上来的一样：从最底下那层的位置长出来，字和陶土色再亮起来。
+                        // 叠着时和从后面翻上来的一样：从最底下那层的位置长出来，字和重点色再亮起来。
                         c.Y.Snap(h0 + Layers * peek - h);
                         c.Scale.Snap(1 - Shrink * Layers);
                         c.Face.Snap(0);
@@ -875,7 +875,7 @@ namespace SessionBoard
     /// 浮窗内容：上面是一条工具条（玻璃胶囊），下面是会话卡片。
     /// 平时只有工具条，铃铛上的角标说明最要紧的那种状态有几个会话；点铃铛，卡片叠成一摞出现在工具条下面，铃铛变成收起箭头；
     /// 点这摞卡片展开成列表。吸在屏幕顶边或左右边上时，工具条平时缩成边上的一小块，指针移上去再展开；
-    /// 有会话在等你时，这一小块整个点亮成陶土色。
+    /// 有会话在等你时，这一小块整个点亮成重点色。
     /// 吸在左右边上时小块是竖的，状态图标和数字上下排，展开的工具条和卡片靠那条边。
     /// 工具条上还有一张小卡，攒够了点它抽一张，卡从那里飞到工具条下面（见 CardStage）；抽到的贴纸能贴在工具条的一头。
     /// 动画都只动发生变化的那部分：卡片区、单张卡片、卡片里的一行字、铃铛、胶囊本身。
@@ -948,7 +948,7 @@ namespace SessionBoard
         /// <summary>小块里状态图标和数字之间的空：横排（吸顶边）和竖排（吸左右边）。</summary>
         const double CompactGapTop = 6;
         const double CompactGapSide = 4;
-        /// <summary>小块点亮时，数字直接写在陶土色上，不用角标：字号和行高。</summary>
+        /// <summary>小块点亮时，数字直接写在重点色上，不用角标：字号和行高。</summary>
         const double LitNumberSize = 12;
         const double LitNumberHeight = 14;
 
@@ -1282,7 +1282,7 @@ namespace SessionBoard
             compactLayer.HorizontalAlignment = HorizontalAlignment.Center;
             compactLayer.VerticalAlignment = VerticalAlignment.Center;
             compactLayer.IsHitTestVisible = false;
-            // 小块有两副样子叠在一起：平时是状态图标加角标；有会话在等你时，深色的图标和数字压在陶土色上。
+            // 小块有两副样子叠在一起：平时是状态图标加角标；有会话在等你时，图标和数字换成重点色上的墨色。
             compactRow = CompactRow();
             compactIndicator = CalmIndicator();
             compactRow.Children.Add(compactIndicator);
@@ -1293,7 +1293,7 @@ namespace SessionBoard
             compactLayer.Children.Add(compactRow);
             Brush ink = Theme.Solid(p.Ink);
             litRow = CompactRow();
-            litIndicator = new Indicator(ink, ink, p.SpinOnLamp, p.SpinTrackOnLamp);
+            litIndicator = new Indicator(p.Brand, ink, ink, p.SpinOnLamp, p.SpinTrackOnLamp);
             litRow.Children.Add(litIndicator);
             litNumber = Ui.Numeric("", LitNumberSize, ink);
             litNumber.FontWeight = FontWeights.Bold;
@@ -1563,7 +1563,7 @@ namespace SessionBoard
             // 竖的小块比放它的格子高，往下伸出去，格子的高度（下面卡片的位置）不变。
             capsule.Margin = new Thickness(shape.Left, 0, 0, shape.Full.Height - shape.Height);
             capsule.Radius = CompactRadius + (FullRadius - CompactRadius) * t;
-            // 点亮的是收起的小块；展开成工具条时陶土色退回到铃铛的角标上。
+            // 点亮的是收起的小块；展开成工具条时重点色退回到铃铛的角标上。
             capsule.Lit = lamp.Value * (1 - t);
             fullLayer.Width = shape.Full.Width;
             fullLayer.Height = shape.Full.Height;
@@ -2019,7 +2019,7 @@ namespace SessionBoard
             ShowUsage();
             if (count > 0)
             {
-                Color fill = urgent == Group.Waiting ? ((SolidColorBrush)p.Clay).Color : urgent == Group.Failed ? p.Failed : p.Done;
+                Color fill = urgent == Group.Waiting ? ((SolidColorBrush)p.Accent).Color : urgent == Group.Failed ? p.Failed : p.Done;
                 Color ink = urgent == Group.Waiting ? p.Ink : p.BadgeInk;
                 bellBadge.Tone(fill, ink, animate);
                 compactBadge.Tone(fill, ink, animate);
@@ -2051,7 +2051,7 @@ namespace SessionBoard
         }
 
         /// <summary>
-        /// 工具条左边：转圈表示有会话在运行，火花表示空闲；指针停在上面时说明详情。
+        /// 工具条左边：转圈表示有会话在运行，选了重点色的那个工具的标记表示空闲；指针停在上面时说明详情。
         /// 数据停了时写停在什么时候，字出现、消失时工具条的宽度跟着弹过去，只动这一处。
         /// </summary>
         void ShowStatus(Snapshot snap, bool noData, int running, long now, bool animate)
@@ -2060,7 +2060,7 @@ namespace SessionBoard
             string tip;
             if (noData)
             {
-                text = !snap.Exists || snap.WrittenAt == 0 ? "无数据" : "停在 " + TimeText.Ago(snap.WrittenAt, now);
+                text = snap.WrittenAt == 0 ? "无数据" : "停在 " + TimeText.Ago(snap.WrittenAt, now);
                 tip = snap.StaleReason(now);
             }
             else tip = running > 0 ? running + " 个会话正在运行" : "没有会话在运行";
@@ -2401,7 +2401,7 @@ namespace SessionBoard
 
         Indicator CalmIndicator()
         {
-            return new Indicator(p.Clay, p.Text2, p.Spin, p.SpinTrack);
+            return new Indicator(p.Brand, p.Accent, p.Text2, p.Spin, p.SpinTrack);
         }
 
         static StackPanel CompactRow()
@@ -2522,6 +2522,7 @@ namespace SessionBoard
                     string name = c == Clarity.Clear ? "清透" : c == Clarity.Regular ? "标准" : "雾面";
                     menu.Items.Add(Ui.MenuChoice(p, "玻璃" + name, host.Settings.Glass == c, delegate { host.SetGlass(target); }));
                 }
+                menu.Items.Add(Ui.MenuBrands(p, menu, host.SetBrand));
             }
             menu.Items.Add(Ui.MenuDivider(p));
             menu.Items.Add(Ui.MenuEntry("退出会话看板", delegate { host.Quit(); }));

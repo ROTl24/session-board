@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# cmd.exe 在只有 LF 的文件里会找错 goto 的标签。
+*.cmd text eol=crlf

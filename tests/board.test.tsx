@@ -154,8 +154,9 @@ function fakeFiles(on: On, present: Record<string, string> = {}, now: () => numb
     return { value: e.as === 'bytes' ? { base64: new TextEncoder().encode(text).toBase64() } : text }
   })
   on('fs.exists', (_, e) => {
-    looks.push(plain(e.path))
-    return { value: disk.has(plain(e.path)) }
+    const path = plain(e.path)
+    looks.push(path)
+    return { value: disk.has(path) || [...disk.keys()].some(file => file.startsWith(`${path}/`)) }
   })
   on('fs.stat', (_, e) => {
     const path = plain(e.path)
@@ -497,7 +498,7 @@ const WINMD = 'C:\\Windows\\System32\\WinMetadata'
 const EXE = /^\\data\\window\\SessionBoard-[0-9a-f]{8}\.exe$/
 
 /**
- * 假的 Windows 主机：WINDIR 是 C:\Windows，csc 列表里的编译器在。
+ * 假的 Windows 主机：WINDIR 是 C:\Windows，csc 列表里的编译器在，home 是用户目录。
  * 假的 csc 成功时在 /out: 指的位置留下 exe；compile 和 launch 是 csc 与窗口程序的结果，测试里可以换。
  */
 function windowsHost(
@@ -506,10 +507,11 @@ function windowsHost(
     platform = 'windows',
     csc = [CSC],
     windir = 'C:\\Windows',
-  }: { platform?: 'windows' | 'macos'; csc?: string[]; windir?: string } = {},
+    home,
+  }: { platform?: 'windows' | 'macos'; csc?: string[]; windir?: string; home?: string } = {},
 ) {
   const clock = mock.clock(on, { now: NOW })
-  mock.env(on, { WINDIR: windir })
+  mock.env(on, home === undefined ? { WINDIR: windir } : { WINDIR: windir, USERPROFILE: home })
   on('session.info', () => ({ value: { transcriptPath: '', platform } }))
   const files = fakeFiles(on, Object.fromEntries(csc.map(path => [plain(path), ''])))
   const host = { compile: ran(0), launch: ran(0), runs: [] as string[][], toasts: [] as string[] }
@@ -637,6 +639,27 @@ test('打开独立窗口后马上读一次会话列表，不等下一次看', as
   files.controls.isWindowOpen = true
   await clock.advance(1_500)
   expect(calls).toContain('list_sessions')
+})
+
+test('先单独装过窗口、后来又装了插件：插件也用窗口那边的数据目录', async ($, on) => {
+  const { files, host } = windowsHost(on, { home: 'C:\\Users\\me' })
+  files.disk.set('/Users/me/.session-board/window.json', '{}')
+
+  await openWindow($)
+
+  const [compile = [], launch = []] = host.runs
+  expect(compile[6]).toMatch(/^\/out:C:\\Users\\me\\\.session-board\\window\\SessionBoard-[0-9a-f]{8}\.exe\.s1\.tmp\.exe$/)
+  expect(launch.slice(1)).toEqual(['--launch', '--data', 'C:\\Users\\me\\.session-board'])
+  expect([...files.disk.keys()].filter(path => path.startsWith('/data/'))).toEqual([])
+})
+
+test('没有单独装过窗口，数据还在插件自己的目录', async ($, on) => {
+  const { files, host } = windowsHost(on, { home: 'C:\\Users\\me' })
+  files.disk.set('/Users/me/.claude/settings.json', '{}')
+
+  await openWindow($)
+
+  expect(host.runs.at(-1)).toEqual([expect.stringMatching(EXE), '--launch', '--data', '\\data'])
 })
 
 test('同时点两次独立窗口只编译一次', async ($, on) => {

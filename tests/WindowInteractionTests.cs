@@ -45,6 +45,8 @@ namespace SessionBoard
             TokenUsage();
             ToolMarks();
             ToolMenu();
+            Brands();
+            NothingListed();
             QuotaGauges();
             UsageView();
             CardOnToolbar();
@@ -466,17 +468,23 @@ namespace SessionBoard
             Check(!Tips(full).Contains("Claude") && !Tips(island).Contains("Claude"), "只剩一种工具时标记收起来");
         }
 
-        /// <summary>点火花选显示哪些工具：点一项就勾上或去掉，菜单不关。</summary>
+        /// <summary>点左上角的标记选显示哪些工具：点一项就勾上或去掉，菜单不关。</summary>
         static void ToolMenu()
         {
             FakeHost host = new FakeHost(Session("menu", Group.Running));
             FullView full = new FullView(host, null, Theme.Current);
             full.Refresh();
-            Button spark = FindButton(full, "显示哪些工具");
-            Check(!spark.IsHitTestVisible, "只找到 Claude 时，火花不能点");
-            host.Found[Tool.Codex] = true;
-            full.Refresh();
-            Check(spark.IsHitTestVisible, "找到别的工具后，火花可以点");
+            ContextMenu menu = Ui.Menu(Theme.Current);
+            Func<string> tools = delegate
+            {
+                full.FillTools(menu);
+                return string.Join(" ", menu.Items.OfType<MenuItem>().Select(AutomationProperties.GetName).Where(name => name.Length > 0));
+            };
+            Check(tools() == "" && menu.Items.Count == 1, "只有一种工具、又显示着，菜单里只有颜色");
+            host.Found[Tool.Claude] = false;
+            Check(tools() == "Claude", "唯一的工具没显示，要能勾上");
+            host.Found[Tool.Claude] = host.Found[Tool.Codex] = true;
+            Check(tools() == "Claude Codex" && menu.Items.Count == 4, "找到几种就列几种，隔一条线是颜色");
 
             MenuItem item = Ui.MenuTool(Theme.Current, Tool.Codex, true, shown => host.Choose(Tool.Codex, shown));
             Check(item.StaysOpenOnClick, "点一项后菜单不关，可以接着选");
@@ -484,6 +492,70 @@ namespace SessionBoard
             Expect(host, "点勾着的一项，不再显示它", "choose:Codex:False");
             item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             Expect(host, "再点一下又显示", "choose:Codex:True");
+        }
+
+        /// <summary>重点色：每个工具一个圆点，点了换上；换了以后两个窗口都用它的颜色和标记，字压在上面看得清。</summary>
+        static void Brands()
+        {
+            FakeHost host = new FakeHost(Session("brand", Group.Waiting));
+            MenuItem item = Ui.MenuBrands(Theme.Current, Ui.Menu(Theme.Current), host.SetBrand);
+            Button[] dots = Descendants((DependencyObject)item.Header).OfType<Button>().ToArray();
+            Check(dots.Select(dot => (string)dot.ToolTip).SequenceEqual(Tools.All.Select(Tools.Name)), "每个工具一个圆点");
+            Check(dots.Count(dot => AutomationProperties.GetItemStatus(dot) == "正在用") == 1 && AutomationProperties.GetItemStatus(dots[0]) == "正在用", "正在用的那个套着圈");
+            click.Invoke(dots[1], null);
+            Expect(host, "点一个就换成它的", "brand:Codex");
+
+            int changes = 0;
+            EventHandler count = delegate { changes++; };
+            Theme.Changed += count;
+            Theme.Brand = Tool.Claude;
+            Check(changes == 0, "还是原来的就不重画");
+            Theme.Brand = Tool.Antigravity;
+            Check(changes == 1 && Theme.Current.Brand == Tool.Antigravity && !Theme.Current.Dark, "换了颜色通知一次，深浅色不变");
+            Theme.Changed -= count;
+            Theme.Brand = Tool.Claude;
+
+            foreach (bool dark in new[] { false, true })
+            foreach (Tool tool in Tools.All)
+            {
+                Palette p = Theme.For(dark, tool);
+                string name = Tools.Name(tool) + (dark ? "，深色" : "，浅色");
+                foreach (GradientStop stop in ((LinearGradientBrush)p.Lamp).GradientStops)
+                {
+                    Check(Contrast(p.Ink, stop.Color) >= 4.5 && Contrast(p.Ink2, stop.Color) >= 4.5, "点亮的底上，字和底的对比至少 4.5：" + name);
+                }
+                Check(Contrast(((SolidColorBrush)p.Accent).Color, ((SolidColorBrush)p.Window).Color) >= 2.9, "左上角的标记在窗口底色上看得见：" + name);
+            }
+        }
+
+        /// <summary>两种颜色的对比度，按网页无障碍标准（WCAG）的算法。</summary>
+        static double Contrast(Color a, Color b)
+        {
+            Func<byte, double> linear = v => v <= 10 ? v / 255.0 / 12.92 : Math.Pow((v / 255.0 + 0.055) / 1.055, 2.4);
+            Func<Color, double> light = c => 0.2126 * linear(c.R) + 0.7152 * linear(c.G) + 0.0722 * linear(c.B) + 0.05;
+            return Math.Max(light(a), light(b)) / Math.Min(light(a), light(b));
+        }
+
+        /// <summary>没有会话可列时，窗口中间按情况说怎么才会有。</summary>
+        static void NothingListed()
+        {
+            FakeHost host = new FakeHost();
+            FullView full = new FullView(host, null, Theme.Current);
+            host.Found.Clear();
+            full.Refresh();
+            Check(Shows(full, "还没有会话") && Shows(full, "Codex、Antigravity 或 OpenCode") && !Shows(full, "Claude"), "什么工具都没用过，说用哪几个能列出来");
+            host.Found[Tool.Claude] = true;
+            host.Store.Snapshot.Exists = false;
+            full.Refresh();
+            Check(Shows(full, "装了插件的 Claude 桌面版"), "用着 Claude，插件还没写过数据，说要装插件");
+            host.Store.Snapshot.Exists = true;
+            full.Refresh();
+            Check(Shows(full, "24 小时内没有会话活动") && !Shows(full, "Claude"), "有数据，只是最近没有会话");
+            host.Store.Snapshot.Exists = false;
+            host.Found[Tool.Claude] = false;
+            host.Found[Tool.Codex] = true;
+            full.Refresh();
+            Check(Shows(full, "24 小时内没有会话活动"), "去掉了 Claude，不提插件");
         }
 
         /// <summary>剩余额度：完整窗口每个订阅一块油表，指着最紧的一档；工具条上只有一块，指着所有订阅里最紧的。</summary>
@@ -1039,6 +1111,7 @@ namespace SessionBoard
             public void ShowFull() { Actions.Add("full"); }
             public void ShowIsland() { Actions.Add("island"); }
             public void SetGlass(Clarity clarity) { Actions.Add("glass:" + clarity); }
+            public void SetBrand(Tool tool) { Actions.Add("brand:" + tool); }
             public void Quit() { Actions.Add("quit"); }
             public void Note(string text) { Actions.Add("note:" + text); }
         }
