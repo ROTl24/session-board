@@ -74,17 +74,6 @@
   <a href="https://cdn.jsdelivr.net/gh/ROTl24/session-board@main/docs/images/film.mp4"><img src="docs/images/film.webp" alt="37 秒演示：浮窗吸顶、会话提醒、跳转到 Claude 和 Codex、查看用量、抽贴纸" width="100%" /></a>
   <br />
   <sub>浮窗吸到顶边 → 会话提醒 → 点卡片跳到 Claude 和 Codex → 查看用量与剩余额度 → 抽贴纸并贴到浮窗上（<a href="https://cdn.jsdelivr.net/gh/ROTl24/session-board@main/docs/images/film.mp4">高清视频，有声音，37 秒</a>；会话与用量为演示数据）</sub>
-  <br /><br />
-</div>
-
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/demo-dark.gif" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/demo-light.gif" />
-    <img src="docs/images/demo-light.gif" alt="浮窗动态演示：会话完成提醒、展开列表、实时动态、悬停停止与吸顶胶囊" width="640" />
-  </picture>
-  <br />
-  <sub>会话跑完铃铛轻摇落卡 → 点铃铛叠成卡片栈 → 展开列表看实时动态 → 悬停露出关注 / 跳转 / 停止 → 拖到顶边吸成胶囊</sub>
 </div>
 
 ### 完整窗口：浅色与深色双主题
@@ -543,7 +532,7 @@ session-board/
 ├── install.cmd              # 不用 Claude 时双击它安装，调用 tools/install.ps1
 ├── tools/                   # 安全检查入口、编译和单独安装的脚本、构建号计算
 │   ├── icon/                # 图标的矢量图 (character.svg) 和出图脚本 (build.js)
-│   └── demo/                # 模拟数据 (data.js)、README 截图 (screenshots.ps1) 与演示动图录制 (record.ps1)
+│   └── demo/                # 模拟数据 (data.js)、README 截图 (screenshots.ps1) 与浮窗动图录制 (record.ps1)
 ├── types/                   # TypeScript 类型定义 (index.d.ts)
 └── docs/images/             # README 展示图与矢量图标
 ```
@@ -600,7 +589,7 @@ SessionBoard.exe --render out.png --data <数据目录> --mode full|island `
 
 `--home` 是找别的工具的数据用的用户目录。离屏渲染时不给就用 `<数据目录>\home`，不会读你自己的。
 
-### 重新生成 README 截图与动图
+### 重新生成 README 截图
 
 `tools/demo/data.js` 生成一组虚构的数据：Claude 的会话和额度按插件写给窗口的格式写，攒的卡和贴纸按窗口自己存的格式写，Codex、OpenCode、Antigravity 的按它们自己的格式写进一个假的用户目录 `home/`。只写进临时目录，不碰真实数据。界面改动后用它重出 `docs/images/` 下的图（需要 Node.js 22.13 以上；动图还需要带 `gdigrab` 的 ffmpeg）：
 
@@ -610,7 +599,7 @@ SessionBoard.exe --render out.png --data <数据目录> --mode full|island `
 # 浅色、深色各一套静态截图（离屏渲染并拼图）
 .\tools\demo\screenshots.ps1
 
-# 浮窗演示动图：启动真实窗口、铺假壁纸、脚本驱动鼠标并录屏。录制约 20 秒，期间不要动鼠标
+# 录一段浮窗动图（README 没有用到）：启动真实窗口、铺假壁纸、脚本驱动鼠标并录屏。录制约 20 秒，期间不要动鼠标
 .\tools\demo\record.ps1 -Theme light
 .\tools\demo\record.ps1 -Theme dark
 ```
