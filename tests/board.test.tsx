@@ -99,12 +99,18 @@ function sourceOf(path: string): string | undefined {
  * 插件数据目录和文件读写都替换掉，测试不碰真实的文件。
  * disk 是假的磁盘（键是 plain 过的路径），present 是一开始就在的文件；
  * mtimes 记文件的修改时间，写入和改名记成当时的时钟，没记的算 NOW；looks 依次记下看过、读过、写过哪些路径。
- * controls.isWindowOpen 为 true 时，独立窗口的 window.alive 一直是刚改过的。
+ * controls.isWindowOpen 为 true 时，独立窗口的 window.alive 一直是刚改过的；env 是环境变量，没列的算没设。
  */
-function fakeFiles(on: On, present: Record<string, string> = {}, now: () => number = () => NOW) {
+function fakeFiles(
+  on: On,
+  present: Record<string, string> = {},
+  now: () => number = () => NOW,
+  env: Record<string, string> = {},
+) {
+  mock.env(on, env)
   const disk = new Map<string, string>(Object.entries(present))
   const renames: Array<[string, string]> = []
-  /** 路径 → 还要拒绝几次写入或改名覆盖（像 Windows 上别的程序正占着它）。 */
+  /** 路径 → 还要拒绝几次写入、改名覆盖或者看它在不在（像 Windows 上别的程序正占着它）。 */
   const busy = new Map<string, number>()
   const isRefused = (path: string): boolean => {
     const refusals = busy.get(path) ?? 0
@@ -156,6 +162,7 @@ function fakeFiles(on: On, present: Record<string, string> = {}, now: () => numb
   on('fs.exists', (_, e) => {
     const path = plain(e.path)
     looks.push(path)
+    if (isRefused(path)) return { deny: `$.fs.exists(${path}) failed: EPERM` }
     return { value: disk.has(path) || [...disk.keys()].some(file => file.startsWith(`${path}/`)) }
   })
   on('fs.stat', (_, e) => {
@@ -511,9 +518,9 @@ function windowsHost(
   }: { platform?: 'windows' | 'macos'; csc?: string[]; windir?: string; home?: string } = {},
 ) {
   const clock = mock.clock(on, { now: NOW })
-  mock.env(on, home === undefined ? { WINDIR: windir } : { WINDIR: windir, USERPROFILE: home })
   on('session.info', () => ({ value: { transcriptPath: '', platform } }))
-  const files = fakeFiles(on, Object.fromEntries(csc.map(path => [plain(path), ''])))
+  const env = home === undefined ? { WINDIR: windir } : { WINDIR: windir, USERPROFILE: home }
+  const files = fakeFiles(on, Object.fromEntries(csc.map(path => [plain(path), ''])), undefined, env)
   const host = { compile: ran(0), launch: ran(0), runs: [] as string[][], folders: [] as (string | undefined)[], toasts: [] as string[] }
   on('process.run', (_, e) => {
     const argv = [...e.argv]
@@ -653,6 +660,20 @@ test('先单独装过窗口、后来又装了插件：插件也用窗口那边�
   const [compile = [], launch = []] = host.runs
   expect(compile[6]).toMatch(/^\/out:C:\\Users\\me\\\.session-board\\window\\SessionBoard-[0-9a-f]{8}\.exe\.s1\.tmp\.exe$/)
   expect(launch.slice(1)).toEqual(['--launch', '--data', 'C:\\Users\\me\\.session-board'])
+  expect([...files.disk.keys()].filter(path => path.startsWith('/data/'))).toEqual([])
+})
+
+test('一时看不了单独装过没有：这次报错，下次再看，不会改用插件自己的目录', async ($, on) => {
+  const { files, host } = windowsHost(on, { home: 'C:\\Users\\me' })
+  files.disk.set('/Users/me/.session-board/window.json', '{}')
+  files.busy.set('/Users/me/.session-board', 1)
+
+  const failed = await openWindow($)
+  expect(failed.text).toContain('EPERM')
+  expect(host.runs).toEqual([])
+
+  await openWindow($)
+  expect(host.runs.at(-1)?.slice(1)).toEqual(['--launch', '--data', 'C:\\Users\\me\\.session-board'])
   expect([...files.disk.keys()].filter(path => path.startsWith('/data/'))).toEqual([])
 })
 

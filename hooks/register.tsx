@@ -447,12 +447,13 @@ type DataPaths = { dir: string; token: string; writer: string }
 /**
  * 没装 Claude 的人单独安装过的窗口，数据在用户目录下的 .session-board 里。后来又装了插件时，插件也用它，
  * 不然会开出两个窗口，各攒各的卡。窗口那边的规则在 App.cs 的 Options.Parse。
+ * 看不了这个目录在不在时照样报错，下次用到再看：当成不在的话，这个会话会一直写到插件自己的目录里。
  */
 async function standaloneData($: EngineInterface): Promise<string | undefined> {
-  const home = await $.env.get('USERPROFILE').catch(() => undefined)
+  const home = await $.env.get('USERPROFILE')
   if (home === undefined || home === '') return undefined
   const dir = `${home}/.session-board`
-  return (await $.fs.exists(dir).catch(() => false)) ? dir : undefined
+  return (await $.fs.exists(dir)) ? dir : undefined
 }
 
 let dataPaths: Promise<DataPaths> | undefined
