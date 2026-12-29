@@ -1087,18 +1087,11 @@ export function fitWidget(
 }
 
 /**
- * csc 的参数。fw 是 csc.exe 所在的 .NET Framework 目录，WPF 的程序集在它下面；
+ * csc 的参数，后面再接源文件。fw 是 csc.exe 所在的 .NET Framework 目录，WPF 的程序集在它下面；
  * winmd 是系统的 Windows 运行时元数据目录，浮窗的模糊层用其中的 Windows.UI.Composition。
+ * 在 window/ 目录里运行，那里的文件只写名字：嵌资源的参数拿逗号分隔，路径里有逗号就会读错。
  */
-function cscArgs(
-  fw: string,
-  winmd: string,
-  out: string,
-  manifest: string,
-  icon: string,
-  resources: readonly string[],
-  sources: readonly string[],
-): string[] {
+function cscArgs(fw: string, winmd: string, out: string): string[] {
   return [
     '/nologo',
     '/target:winexe',
@@ -1106,9 +1099,9 @@ function cscArgs(
     '/utf8output',
     '/codepage:65001',
     `/out:${out}`,
-    `/win32manifest:${manifest}`,
-    `/win32icon:${icon}`,
-    ...resources.map(path => `/resource:${path},${path.slice(path.lastIndexOf('\\') + 1)}`),
+    `/win32manifest:${WINDOW_MANIFEST}`,
+    `/win32icon:${WINDOW_ICON}`,
+    ...WINDOW_RESOURCES.map(name => `/resource:${name}`),
     `/r:${fw}\\WPF\\PresentationFramework.dll`,
     `/r:${fw}\\WPF\\PresentationCore.dll`,
     `/r:${fw}\\WPF\\WindowsBase.dll`,
@@ -1122,12 +1115,11 @@ function cscArgs(
     '/r:System.Core.dll',
     '/r:System.Xml.dll',
     '/r:System.Numerics.dll',
-    ...sources,
   ]
 }
 
 /** 参数模板也算进构建号：改了编译参数就会重新编译。 */
-const BUILD_SALT = cscArgs('<fw>', '<winmd>', '<out>', '<manifest>', '<icon>', WINDOW_RESOURCES, []).join(' ')
+const BUILD_SALT = cscArgs('<fw>', '<winmd>', '<out>').join(' ')
 
 /** FNV-1a 32 位哈希，按 UTF-8 字节算，返回 8 位十六进制。 */
 function fnv1a(text: string): string {
@@ -1205,17 +1197,8 @@ async function compileWindow(
   // csc 不会自己建输出目录，$.fs.write 会：先写个占位文件把目录建出来。
   await $.fs.write(`${dir}/window/.keep`, '')
   $.ui.toast('正在编译会话看板独立窗口，第一次打开要等几秒…')
-  const source = (name: string) => winPath(`${folder}/${name}`)
-  const args = cscArgs(
-    fw,
-    winmd,
-    winPath(tmp),
-    source(WINDOW_MANIFEST),
-    source(WINDOW_ICON),
-    WINDOW_RESOURCES.map(source),
-    WINDOW_SOURCES.map(source),
-  )
-  const result = await $.process.run([csc, ...args], {
+  const result = await $.process.run([csc, ...cscArgs(fw, winmd, winPath(tmp)), ...WINDOW_SOURCES], {
+    cwd: winPath(folder),
     timeoutMs: COMPILE_TIMEOUT_MS,
   })
   if (result.exitCode !== 0) {

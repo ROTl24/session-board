@@ -30,17 +30,21 @@ $fw = 'Framework64', 'Framework' | ForEach-Object { Join-Path $env:WINDIR "Micro
   Where-Object { Test-Path -LiteralPath (Join-Path $_ 'csc.exe') } | Select-Object -First 1
 if (-not $fw) { throw '找不到 Windows 自带的 .NET Framework 4 编译器（csc.exe）' }
 $winmd = Join-Path $env:WINDIR 'System32\WinMetadata'
-$files = 'App.cs','Board.cs','Storage.cs','Tools.cs','Usage.cs','History.cs','Quota.cs','Tach.cs','Theme.cs','Native.cs','Ui.cs','Glass.cs','Composition.cs','MainWindow.cs','UsagePage.cs','IslandWindow.cs','Cards.cs','CardArt.cs','CardStage.cs','CardFace.cs','Pixels.cs','Bits.cs','Smash.cs','SmashPaint.cs','Sound.cs','StickerPage.cs' | ForEach-Object { Join-Path $Src $_ }
-$files += $ExtraSources
+# 编译时站在源文件的目录里，只写文件名：嵌资源的参数拿逗号分隔，路径里有逗号就会读错。别的路径先写成完整的。
+$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$files = 'App.cs','Board.cs','Storage.cs','Tools.cs','Usage.cs','History.cs','Quota.cs','Tach.cs','Theme.cs','Native.cs','Ui.cs','Glass.cs','Composition.cs','MainWindow.cs','UsagePage.cs','IslandWindow.cs','Cards.cs','CardArt.cs','CardStage.cs','CardFace.cs','Pixels.cs','Bits.cs','Smash.cs','SmashPaint.cs','Sound.cs','StickerPage.cs'
+$files += @($ExtraSources | ForEach-Object { (Resolve-Path -LiteralPath $_).ProviderPath })
 # 嵌进 exe 的图和字体，程序里按文件名取。
-$resources = 'stickers.png','cards.png','smash.png','names.ttf' | ForEach-Object { "/resource:$(Join-Path $Src $_),$_" }
+$resources = 'stickers.png','cards.png','smash.png','names.ttf' | ForEach-Object { "/resource:$_" }
 [string[]]$target = if ($EntryPoint) { @('/target:exe', "/main:$EntryPoint") } else { @('/target:winexe') }
-& "$fw\csc.exe" /nologo @target /optimize+ /utf8output /codepage:65001 "/out:$Out" "/win32manifest:$(Join-Path $Src 'app.manifest')" "/win32icon:$(Join-Path $Src 'app.ico')" `
+Push-Location -LiteralPath $Src
+& "$fw\csc.exe" /nologo @target /optimize+ /utf8output /codepage:65001 "/out:$Out" /win32manifest:app.manifest /win32icon:app.ico `
   "/r:$fw\WPF\PresentationFramework.dll" "/r:$fw\WPF\PresentationCore.dll" "/r:$fw\WPF\WindowsBase.dll" `
   "/r:$fw\System.Xaml.dll" `
   "/r:$fw\System.Runtime.dll" "/r:$fw\System.Runtime.WindowsRuntime.dll" "/r:$fw\System.Numerics.Vectors.dll" `
   "/r:$winmd\Windows.Foundation.winmd" "/r:$winmd\Windows.UI.winmd" `
   /r:System.dll /r:System.Core.dll /r:System.Xml.dll /r:System.Numerics.dll @resources @files
+Pop-Location
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Output $Out
 if ($Launch) { Start-Process $Out -ArgumentList '--launch', '--data', "`"$data`"" }

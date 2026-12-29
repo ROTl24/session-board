@@ -5,8 +5,8 @@ const path = require('path')
 const folder = process.argv[2]
 const names = ['App.cs', 'Board.cs', 'Storage.cs', 'Tools.cs', 'Usage.cs', 'History.cs', 'Quota.cs', 'Tach.cs', 'Theme.cs', 'Native.cs', 'Ui.cs', 'Glass.cs', 'Composition.cs', 'MainWindow.cs', 'UsagePage.cs', 'IslandWindow.cs', 'Cards.cs', 'CardArt.cs', 'CardStage.cs', 'CardFace.cs', 'Pixels.cs', 'Bits.cs', 'Smash.cs', 'SmashPaint.cs', 'Sound.cs', 'StickerPage.cs', 'app.manifest', 'app.ico', 'stickers.png', 'cards.png', 'smash.png', 'names.ttf']
 const salt = [
-  '/nologo', '/target:winexe', '/optimize+', '/utf8output', '/codepage:65001', '/out:<out>', '/win32manifest:<manifest>', '/win32icon:<icon>',
-  '/resource:stickers.png,stickers.png', '/resource:cards.png,cards.png', '/resource:smash.png,smash.png', '/resource:names.ttf,names.ttf',
+  '/nologo', '/target:winexe', '/optimize+', '/utf8output', '/codepage:65001', '/out:<out>', '/win32manifest:app.manifest', '/win32icon:app.ico',
+  '/resource:stickers.png', '/resource:cards.png', '/resource:smash.png', '/resource:names.ttf',
   '/r:<fw>\\WPF\\PresentationFramework.dll', '/r:<fw>\\WPF\\PresentationCore.dll', '/r:<fw>\\WPF\\WindowsBase.dll',
   '/r:<fw>\\System.Xaml.dll',
   '/r:<fw>\\System.Runtime.dll', '/r:<fw>\\System.Runtime.WindowsRuntime.dll', '/r:<fw>\\System.Numerics.Vectors.dll',

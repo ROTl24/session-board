@@ -27,14 +27,15 @@ if ($LASTEXITCODE -ne 0) {
 if (Test-Path -LiteralPath $exe) { [IO.File]::Replace($new, $exe, (Join-Path $Program "old-$([Guid]::NewGuid().ToString('N')).exe")) } else { [IO.File]::Move($new, $exe) }
 Get-ChildItem -LiteralPath $Program -Filter 'old-*.exe' | Remove-Item -Force -ErrorAction SilentlyContinue
 
-# 系统的默认编码不是中文时，它存不了中文文件名，所以先用英文名存在程序旁边，再挪过去。
-$plain = Join-Path $Program 'SessionBoard.lnk'
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut($plain)
-$link.TargetPath = $exe
+# 脚本里常用的 WScript.Shell 只认系统默认编码里有的字，文件名、用户名里有别的字就建不了快捷方式。
+# 资源管理器用的接口什么字都行，但只能改已经有的快捷方式，所以先放一个空的。
+$name = '会话看板.lnk'
+[IO.File]::WriteAllBytes((Join-Path $Shortcuts $name), [byte[]]@())
+$link = (New-Object -ComObject Shell.Application).NameSpace($Shortcuts).ParseName($name).GetLink
+$link.Path = $exe
 $link.Arguments = '--launch'
 $link.WorkingDirectory = $Program
 $link.Save()
-Move-Item -LiteralPath $plain -Destination (Join-Path $Shortcuts '会话看板.lnk') -Force
 
 if (-not $NoLaunch) { Start-Process -FilePath $exe -ArgumentList '--launch' }
 Write-Host '装好了，以后在开始菜单里打开「会话看板」。'

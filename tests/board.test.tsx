@@ -104,7 +104,7 @@ function sourceOf(path: string): string | undefined {
 function fakeFiles(on: On, present: Record<string, string> = {}, now: () => number = () => NOW) {
   const disk = new Map<string, string>(Object.entries(present))
   const renames: Array<[string, string]> = []
-  /** 目标路径 → 还要拒绝几次写入或改名覆盖（像 Windows 上别的程序正占着它）。 */
+  /** 路径 → 还要拒绝几次写入或改名覆盖（像 Windows 上别的程序正占着它）。 */
   const busy = new Map<string, number>()
   const isRefused = (path: string): boolean => {
     const refusals = busy.get(path) ?? 0
@@ -514,10 +514,11 @@ function windowsHost(
   mock.env(on, home === undefined ? { WINDIR: windir } : { WINDIR: windir, USERPROFILE: home })
   on('session.info', () => ({ value: { transcriptPath: '', platform } }))
   const files = fakeFiles(on, Object.fromEntries(csc.map(path => [plain(path), ''])))
-  const host = { compile: ran(0), launch: ran(0), runs: [] as string[][], toasts: [] as string[] }
+  const host = { compile: ran(0), launch: ran(0), runs: [] as string[][], folders: [] as (string | undefined)[], toasts: [] as string[] }
   on('process.run', (_, e) => {
     const argv = [...e.argv]
     host.runs.push(argv)
+    host.folders.push(e.init?.cwd)
     if (!argv[0]?.endsWith('csc.exe')) return host.launch
     const out = argv.find(arg => arg.startsWith('/out:'))
     if (host.compile.value.exitCode === 0 && out !== undefined) {
@@ -559,12 +560,12 @@ test('第一次打开独立窗口：用 csc 编译到临时文件，改名成 ex
     '/utf8output',
     '/codepage:65001',
     expect.stringMatching(/^\/out:\\data\\window\\SessionBoard-[0-9a-f]{8}\.exe\.s1\.tmp\.exe$/),
-    expect.stringMatching(/^\/win32manifest:.*\\window\\app\.manifest$/),
-    expect.stringMatching(/^\/win32icon:.*\\window\\app\.ico$/),
-    expect.stringMatching(/^\/resource:.*\\window\\stickers\.png,stickers\.png$/),
-    expect.stringMatching(/^\/resource:.*\\window\\cards\.png,cards\.png$/),
-    expect.stringMatching(/^\/resource:.*\\window\\smash\.png,smash\.png$/),
-    expect.stringMatching(/^\/resource:.*\\window\\names\.ttf,names\.ttf$/),
+    '/win32manifest:app.manifest',
+    '/win32icon:app.ico',
+    '/resource:stickers.png',
+    '/resource:cards.png',
+    '/resource:smash.png',
+    '/resource:names.ttf',
     `/r:${CSC_DIR}\\WPF\\PresentationFramework.dll`,
     `/r:${CSC_DIR}\\WPF\\PresentationCore.dll`,
     `/r:${CSC_DIR}\\WPF\\WindowsBase.dll`,
@@ -578,8 +579,10 @@ test('第一次打开独立窗口：用 csc 编译到临时文件，改名成 ex
     '/r:System.Core.dll',
     '/r:System.Xml.dll',
     '/r:System.Numerics.dll',
-    ...SOURCES.map(name => expect.stringMatching(new RegExp(`\\\\window\\\\${name}$`))),
+    ...SOURCES,
   ])
+  // 源文件、图和字体只写了名字，所以要在 window 目录里编译
+  expect(host.folders[0]).toMatch(/\\window$/)
   const exe = plain(launch[0] ?? '')
   expect(launch).toEqual([expect.stringMatching(EXE), '--launch', '--data', '\\data'])
   // csc 写的是临时文件，成功后改名成 exe；目录先由占位文件建出来

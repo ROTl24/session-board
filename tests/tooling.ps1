@@ -89,17 +89,26 @@ Write-Output 'PASS check propagates failure'
 $passed++
 
 # 单独安装：程序和快捷方式都放进临时目录，不碰用户的开始菜单，也不打开窗口。
-$installed = Join-Path $OutDir '安 装'
+# 目录名里同时有中文和泰文，哪种系统默认编码都存不全；源文件在带逗号的目录里。
+$installed = Join-Path $OutDir '安 装 กข'
+$source = Join-Path $OutDir '源,码'
+New-Item -ItemType Directory -Path (Join-Path $source 'tools') -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $repo 'window') -Destination $source -Recurse
+foreach ($name in 'install.ps1', 'build-window.ps1') { Copy-Item -LiteralPath (Join-Path $repo "tools\$name") -Destination (Join-Path $source 'tools') }
 $program = Join-Path $installed '程序'
 $shortcuts = Join-Path $installed '菜单'
 $exe = Join-Path $program 'SessionBoard.exe'
 New-Item -ItemType Directory -Path $shortcuts -Force | Out-Null
 $installLog = Join-Path $installed 'install.log'
-$install = (Join-Path $repo 'tools\install.ps1'), '-Program', $program, '-Shortcuts', $shortcuts, '-NoLaunch'
+$install = (Join-Path $source 'tools\install.ps1'), '-Program', $program, '-Shortcuts', $shortcuts, '-NoLaunch'
+# 真的用户名里有这些字时，临时目录的路径里也有。
+$temps = $env:TEMP, $env:TMP
+$env:TEMP = $env:TMP = $installed
 Invoke-Script $installLog $install
+$env:TEMP, $env:TMP = $temps
 Assert ($LASTEXITCODE -eq 0) "安装失败：$(Get-Content -LiteralPath $installLog -Raw)"
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $shortcuts '会话看板.lnk'))
-Assert ($link.TargetPath -eq $exe -and $link.Arguments -eq '--launch') "快捷方式不对：$($link.TargetPath) $($link.Arguments)"
+$link = (New-Object -ComObject Shell.Application).NameSpace($shortcuts).ParseName('会话看板.lnk').GetLink
+Assert ($link.Path -eq $exe -and $link.Arguments -eq '--launch' -and $link.WorkingDirectory -eq $program) "快捷方式不对：$($link.Path) $($link.Arguments) $($link.WorkingDirectory)"
 Assert (((Get-ChildItem -LiteralPath $program, $shortcuts).Name -join ' ') -eq 'SessionBoard.exe 会话看板.lnk') '装完只该留下程序和快捷方式'
 Write-Output 'PASS standalone install'
 $passed++
