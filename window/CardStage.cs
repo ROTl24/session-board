@@ -388,6 +388,7 @@ namespace SessionBoard
         double pending;
         bool still = true;
         DateTime stirred;
+        DateTime openedAt;
         Point seen;
 
         /// <summary>画在工具条和卡后面的那一层特效，由浮窗放到最底下，和这一层对齐。</summary>
@@ -539,6 +540,12 @@ namespace SessionBoard
             get { return play != null && play.IsOpen; }
         }
 
+        /// <summary>翻开有一会儿了，看得清是什么了。关了动画时卡一翻开就不再往前走，只能按钟表算。</summary>
+        bool SeenEnough
+        {
+            get { return play.Still ? IsOpen && DateTime.UtcNow - openedAt > TimeSpan.FromSeconds(Smash.SeenAfter) : play.Seen; }
+        }
+
         /// <summary>这里还要有卡，不是收走了就完。</summary>
         public bool Stays
         {
@@ -598,7 +605,7 @@ namespace SessionBoard
         /// </summary>
         public void Tap()
         {
-            if (Active && !play.Seen)
+            if (Active && !SeenEnough)
             {
                 play.Knock();
                 Run();
@@ -607,10 +614,10 @@ namespace SessionBoard
             Next();
         }
 
-        /// <summary>抽一张，翻开着的先收下。</summary>
+        /// <summary>抽一张，翻开着的先收下。关了动画时新的一张当场翻开，“再抽一张”还在原处，连着点它的第二下也不算。</summary>
         void Next()
         {
-            if (host.Cards.Ready == 0) return;
+            if (host.Cards.Ready == 0 || IsOpen && play.Still && !SeenEnough) return;
             Prepare();
             AutomationProperties.SetName(pad, "还没砸开的卡");
             bar.Measure(play, this, (Point)(center / scale));
@@ -753,6 +760,7 @@ namespace SessionBoard
 
         void Opened()
         {
+            openedAt = DateTime.UtcNow;
             Sticker sticker = play.Sticker;
             AutomationProperties.SetName(pad, Sticker.Tiers[sticker.Tier] + "，" + sticker.Name + "，" + sticker.Line);
             pills[0].Visibility = host.Cards.Ready > 0 ? Visibility.Visible : Visibility.Collapsed;

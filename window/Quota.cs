@@ -246,8 +246,11 @@ namespace SessionBoard
                 string text = RunAgy();
                 IDictionary<string, object> root = Json.ParseObject(text);
                 if (root == null || Json.Str(root, "status") != "SUCCESS") throw new IOException("agy usage 没有给出额度");
+                ToolQuota quota = ToolQuota.Antigravity(root, now);
+                // 一档都没说剩多少，也算没读成：留着上次的，过一会儿再读。
+                if (quota.Lines.Count == 0) throw new IOException("agy usage 没有说还剩多少");
                 Json.WriteAtomic(antigravityPath, text);
-                return ToolQuota.Antigravity(root, now);
+                return quota;
             }).ContinueWith(done => dispatcher.BeginInvoke(new Action(() =>
             {
                 if (done.IsFaulted)

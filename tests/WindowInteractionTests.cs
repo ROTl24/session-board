@@ -685,8 +685,18 @@ namespace SessionBoard
             Sticker first = stage.Shown;
             Check(Descendants(stage).OfType<UIElement>().Any(card => AutomationProperties.GetName(card) == Sticker.Tiers[first.Tier] + "，" + first.Name + "，" + first.Line), "读屏软件念得出抽到了什么");
             Check(island.ContentBottom > low + CardArt.Height, "卡开着时，浮窗按卡的下沿算自己有多高");
+            click.Invoke(tiny, null);
+            Check(stage.IsOpen && stage.Shown == first && host.Cards.Ready == 9, "关了动画时双击小卡，第二下不算，不会没看清就收走再抽");
+            // 钟表走过一秒才算看清了。
+            Action look = () => System.Threading.Thread.Sleep(TimeSpan.FromSeconds(Smash.SeenAfter + 0.1));
+            look();
             click.Invoke(FindNamed(island, "再抽一张"), null);
             Check(stage.IsOpen && host.Cards.Ready == 8, "再抽一张");
+            click.Invoke(FindNamed(island, "再抽一张"), null);
+            Check(stage.IsOpen && host.Cards.Ready == 8, "双击“再抽一张”也只抽一张");
+            look();
+            click.Invoke(tiny, null);
+            Check(stage.IsOpen && host.Cards.Ready == 7, "看清了再点小卡，抽下一张");
             click.Invoke(FindNamed(island, "收下"), null);
             Check(!stage.Active && stage.Shown == null && island.ContentBottom == low, "收下以后卡没了，浮窗变回原来的高度");
 

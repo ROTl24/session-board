@@ -1545,10 +1545,13 @@ namespace SessionBoard
             get { return grab != null; }
         }
 
+        /// <summary>翻开这么多秒以后才看得清是什么。</summary>
+        public const double SeenAfter = 1;
+
         /// <summary>翻开有一会儿了，看得清是什么了。</summary>
         public bool Seen
         {
-            get { return IsOpen && age > 1; }
+            get { return IsOpen && age > SeenAfter; }
         }
 
         /// <summary>不用指针也能砸：随便挑个地方来一下；已经碎了就快点放完。</summary>

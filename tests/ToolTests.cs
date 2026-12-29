@@ -527,6 +527,17 @@ namespace SessionBoard
             Pump(300);
             Equal(File.ReadAllText(asked) + notes.Count, "62", "问成了就不再问");
 
+            File.WriteAllText(asked + "-blank", "");
+            string saved = File.ReadAllText(Path.Combine(root, "quota-antigravity.json"));
+            at = usedAt = at + Day;
+            quotas.Ask(at);
+            Until(() => notes.Count == 3, "问到了，可是一档都没说剩多少，算没问成");
+            Equal(shown(now) + changes, "Gemini 40|Claude/GPT 65 本周4", "上次问到的还留着");
+            Equal(File.ReadAllText(Path.Combine(root, "quota-antigravity.json")), saved, "存的也不换");
+            File.Delete(asked + "-blank");
+            quotas.Ask(at + 4 * Minute);
+            Until(() => changes == 5, "没再用过，过一会儿也再问");
+
             Func<string, string> partly = buckets => ToolQuota.Describe(new[] { ToolQuota.Antigravity(
                 Json.ParseObject("{\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[" + buckets + "]}]}}}"), now) }, now);
             Equal(partly("{\"remaining_fraction\":0.7},{\"id\":\"gemini-5h\"}") + "|" + partly("{\"id\":\"gemini-weekly\"},{\"remaining_fraction\":null}"), "Antigravity Gemini剩 70% |", "没说剩多少的那一档不列，不当成 100%");
@@ -634,6 +645,22 @@ namespace SessionBoard
                 free.Set();
                 Until(() => board.Latest == Tool.OpenCode, "读完再定");
             }
+            Directory.SetLastWriteTimeUtc(project, DateTime.UtcNow);
+            using (BoardData board = new BoardData(parse(new string[0]), Settings.Load(own), Dispatcher.CurrentDispatcher, error => { throw new Exception(error); }))
+            {
+                board.Changed += delegate { };
+                ToolSessions others = (ToolSessions)typeof(BoardData).GetField("sessions", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(board);
+                ManualResetEvent free = new ManualResetEvent(false);
+                board.Start(System.Threading.Tasks.Task.Run(delegate
+                {
+                    others.Read();
+                    free.WaitOne();
+                    board.ReadSessions();
+                }));
+                Check(board.Store.Snapshot.Rows.Count == 1 && board.Latest == null, "别的工具读到了，Claude 用没用过还没看完：颜色也不能先定");
+                free.Set();
+                Until(() => board.Latest == Tool.Claude, "看完了，Claude 用得更晚，用它的");
+            }
             Directory.SetLastWriteTimeUtc(project, DateTime.UtcNow.AddDays(-40));
             using (BoardData board = open())
             {
@@ -669,6 +696,11 @@ namespace SessionBoard
             {
                 Console.Write("{\"status\":\"ERROR\"}");
                 return 1;
+            }
+            if (File.Exists(asked + "-blank"))
+            {
+                Console.Write("{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-5h\"},{\"id\":\"gemini-weekly\"}]}]}}}");
+                return 0;
             }
             if (File.Exists(asked + "-child"))
             {

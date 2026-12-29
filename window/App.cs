@@ -355,6 +355,8 @@ namespace SessionBoard
         readonly string projects;
         /// <summary>Claude Code 最近一次新开会话是什么时候，没用过是 0。只在读第一遍时看一次。</summary>
         long claudeAt;
+        /// <summary>第一遍都读完了：别的工具的会话，和 Claude Code 最近用没用过。</summary>
+        volatile bool looked;
 
         /// <summary>token 或者额度变了。会话变了由 Store 通知。</summary>
         public event Action Changed;
@@ -386,7 +388,7 @@ namespace SessionBoard
             };
         }
 
-        /// <summary>在调用的线程上把别的工具的会话读一遍，再看 Claude Code 最近用没用过。Claude 的放在后面，没读完时就定不出 Latest。</summary>
+        /// <summary>在调用的线程上把别的工具的会话读一遍，再看 Claude Code 最近用没用过。</summary>
         public void ReadSessions()
         {
             sessions.Read();
@@ -400,6 +402,7 @@ namespace SessionBoard
                 // 这个目录可能没有权限看，也可能指到了别的盘上、盘又没接。这里不接住，窗口就打不开。
                 note("看 Claude Code 最近用没用过时出错：" + e);
             }
+            looked = true;
         }
 
         /// <summary>在调用的线程上都读一遍，不再跟着变。离屏渲染用。</summary>
@@ -493,7 +496,7 @@ namespace SessionBoard
         /// <summary>显示着的工具里最近用过的那个；一个都没有，或者第一遍还没读完时是 null。</summary>
         public Tool? Latest
         {
-            get { return Tools.All.Where(Shows).OrderByDescending(UsedAt).Select(tool => (Tool?)tool).FirstOrDefault(); }
+            get { return looked ? Tools.All.Where(Shows).OrderByDescending(UsedAt).Select(tool => (Tool?)tool).FirstOrDefault() : null; }
         }
 
         public void Choose(Tool tool, bool shown)
@@ -596,6 +599,8 @@ namespace SessionBoard
             };
             data.Start(reading);
             PickBrand();
+            // 第一遍没赶上的，读完再定。列出来的会话可能和已经显示的一样，那时 Store 不会通知。
+            reading.ContinueWith(done => dispatcher.BeginInvoke(new Action(PickBrand)));
             // 相对时间（“3 分钟前”）和“数据停在…”需要随时间更新。
             tick = new DispatcherTimer(TimeSpan.FromSeconds(15), DispatcherPriority.Background, delegate { RefreshVisible(); }, dispatcher);
             Theme.Changed += delegate
