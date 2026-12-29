@@ -963,7 +963,7 @@ namespace SessionBoard
         readonly Palette p;
         readonly GlassLook glass;
         readonly StackPanel column;
-        readonly Grid slot;
+        readonly Canvas slot;
         readonly Grid body;
         readonly Glass capsule;
         readonly TranslateTransform capsuleShift = new TranslateTransform();
@@ -1083,7 +1083,8 @@ namespace SessionBoard
             Children.Add(column);
 
             // ── 工具条胶囊：完整的一条和吸边时的小块是同一块玻璃，宽度、圆角、位置连续变化。
-            slot = new Grid();
+            // 工具条能比卡片列宽，竖的小块比这一格高。Canvas 不裁里面的东西；换成 Grid，排版会把伸出去的那截裁掉。
+            slot = new Canvas();
             slot.Height = CapsuleHeight;
             column.Children.Add(slot);
             // 吸边展开时工具条往屏幕里滑开，和屏幕边隔着一截。指针顶在屏幕边上时，这一截也算在浮窗上，
@@ -1091,7 +1092,6 @@ namespace SessionBoard
             // 底色几乎透明但不是全透明：分层窗口在全透明的地方不接收鼠标。
             edgeBridge = new Border();
             edgeBridge.Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
-            edgeBridge.VerticalAlignment = VerticalAlignment.Top;
             edgeBridge.Visibility = Visibility.Collapsed;
             slot.Children.Add(edgeBridge);
             // 胶囊的位置和大小每帧都在变，不让排版把它们取整到整像素：取整后变形慢下来的那一段，
@@ -1100,8 +1100,6 @@ namespace SessionBoard
             capsule = new Glass(glass.Floating, FullRadius);
             capsule.Interactive(capsule);
             capsule.UseLayoutRounding = false;
-            capsule.HorizontalAlignment = HorizontalAlignment.Left;
-            capsule.VerticalAlignment = VerticalAlignment.Top;
             capsule.Height = CapsuleHeight;
             capsule.ClipContent = true;
             capsule.RenderTransform = capsuleShift;
@@ -1109,8 +1107,6 @@ namespace SessionBoard
             layers.Background = Brushes.Transparent;
             capsule.Content.Child = layers;
             slot.Children.Add(capsule);
-            stuckLayer.HorizontalAlignment = HorizontalAlignment.Left;
-            stuckLayer.VerticalAlignment = VerticalAlignment.Top;
             stuckLayer.RenderTransform = stuckPlace;
             stuckLayer.Children.Add(stuck);
             slot.Children.Add(stuckLayer);
@@ -1560,8 +1556,7 @@ namespace SessionBoard
             CapsuleShape shape = ShapeAt(dock, v);
             capsule.Width = shape.Width;
             capsule.Height = shape.Height;
-            // 竖的小块比放它的格子高，往下伸出去，格子的高度（下面卡片的位置）不变。
-            capsule.Margin = new Thickness(shape.Left, 0, 0, shape.Full.Height - shape.Height);
+            Canvas.SetLeft(capsule, shape.Left);
             capsule.Radius = CompactRadius + (FullRadius - CompactRadius) * t;
             // 点亮的是收起的小块；展开成工具条时重点色退回到铃铛的角标上。
             capsule.Lit = lamp.Value * (1 - t);
@@ -1575,7 +1570,7 @@ namespace SessionBoard
             trayShift.X = shape.Shift.X;
             alertShift.X = shape.Shift.X;
             stageShift.X = shape.Shift.X;
-            PlaceBridge(shape.Shift);
+            PlaceBridge(shape);
             compactLayer.Opacity = Math.Max(0, Math.Min(1, 1 - v * 2.2));
             fullLayer.Opacity = Math.Max(0, Math.Min(1, v * 2 - 1));
             fullLayer.IsHitTestVisible = v > 0.5;
@@ -1589,24 +1584,22 @@ namespace SessionBoard
         /// 屏幕边和展开的工具条之间那一截。吸在左右边上时它和竖的小块一样高：
         /// 指针停在屏幕边上小块的范围里，工具条展开后指针还在浮窗上。
         /// </summary>
-        void PlaceBridge(Vector shift)
+        void PlaceBridge(CapsuleShape shape)
         {
-            double reach = Math.Abs(shift.X) + Math.Abs(shift.Y);
+            double reach = Math.Abs(shape.Shift.X) + Math.Abs(shape.Shift.Y);
             edgeBridge.Visibility = reach > 0 ? Visibility.Visible : Visibility.Collapsed;
             if (reach <= 0) return;
             if (dock == DockEdge.Top)
             {
-                edgeBridge.HorizontalAlignment = HorizontalAlignment.Center;
-                edgeBridge.Width = capsule.Width;
+                Canvas.SetLeft(edgeBridge, shape.Left);
+                edgeBridge.Width = shape.Width;
                 edgeBridge.Height = reach + CapsuleHeight / 2;
-                edgeBridge.Margin = new Thickness(0);
                 return;
             }
-            double h = Math.Max(CapsuleHeight, sideCompact.Height);
-            edgeBridge.HorizontalAlignment = dock == DockEdge.Left ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-            edgeBridge.Width = reach + capsule.Width / 2;
-            edgeBridge.Height = h;
-            edgeBridge.Margin = new Thickness(0, 0, 0, CapsuleHeight - h);
+            double wide = reach + shape.Width / 2;
+            Canvas.SetLeft(edgeBridge, dock == DockEdge.Left ? 0 : CardWidth - wide);
+            edgeBridge.Width = wide;
+            edgeBridge.Height = Math.Max(CapsuleHeight, sideCompact.Height);
         }
 
         /// <summary>

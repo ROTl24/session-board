@@ -52,6 +52,7 @@ namespace SessionBoard
             CardOnToolbar();
             SmashOnToolbar();
             StickerOnToolbar();
+            WideToolbar();
             StickerAlbum();
             TaskbarIcon();
 
@@ -933,6 +934,48 @@ namespace SessionBoard
             again.ShowUsage();
             Check(Descendants(again).OfType<StuckSticker>().Single().Sticker == null && again.ToolbarWidth == bare, "揭下来以后工具条变回原来的宽度");
             host.DeleteData();
+        }
+
+        /// <summary>工具条上样样都有时比卡片宽得多，两头照样露全。</summary>
+        static void WideToolbar()
+        {
+            FakeHost host = new FakeHost(Enumerable.Range(0, 100).Select(i => Session("wide" + i, Group.Waiting)).ToArray());
+            StartCollecting(host);
+            host.Cards.Stick(host.Cards.Draw().Last);
+            host.Usage = new Usage { CacheRead = 8888000000, PerMinute = 1180000 };
+            ToolQuota quota = new ToolQuota(Tool.Claude, Clock.Now());
+            quota.Add("5 小时", 0.08, Clock.Now() + 3600000);
+            host.Quotas.Add(quota);
+            IslandView island = new IslandView(host, null, Theme.Current, false, null);
+            island.Refresh();
+            Button bell = FindNamed(island, "会话");
+            Glass capsule = Ancestors(bell).OfType<Glass>().Last();
+            Border bridge = (Border)typeof(IslandView).GetField("edgeBridge", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(island);
+            foreach (DockEdge edge in new[] { DockEdge.None, DockEdge.Top, DockEdge.Left, DockEdge.Right })
+            {
+                island.SetDocked(edge, true);
+                Awake(island).Snap(1);
+                Arrange(island, IslandView.ViewWidth);
+                Check(capsule.ActualWidth > IslandView.CardWidth + 30 && Uncut(capsule, island), "工具条比卡片宽时两头不被裁掉：" + edge);
+                if (edge == DockEdge.None) continue;
+                Rect bar = new Rect(capsule.TranslatePoint(new Point(), island), capsule.RenderSize), reach = new Rect(bridge.TranslatePoint(new Point(), island), bridge.RenderSize);
+                bool covers = edge == DockEdge.Top ? Math.Abs(reach.Left - bar.Left) < 0.01 && Math.Abs(reach.Right - bar.Right) < 0.01
+                    : edge == DockEdge.Left ? reach.Left < bar.Left && reach.Right > bar.Left
+                    : reach.Right > bar.Right && reach.Left < bar.Right;
+                Check(covers && Uncut(bridge, island), "工具条和屏幕边之间那一截跟工具条对齐，也没被裁掉：" + edge);
+            }
+            host.DeleteData();
+        }
+
+        /// <summary>element 整个露着：它自己和 root 里它上面的每一层，排版时都没有把它裁掉一块。</summary>
+        static bool Uncut(FrameworkElement element, FrameworkElement root)
+        {
+            Rect whole = new Rect(element.RenderSize);
+            return new[] { element }.Concat(Ancestors(element).OfType<FrameworkElement>().TakeWhile(e => e != root)).All(e =>
+            {
+                Geometry clip = LayoutInformation.GetLayoutClip(e);
+                return clip == null || Rect.Inflate(clip.Bounds, 0.01, 0.01).Contains(e == element ? whole : element.TransformToAncestor(e).TransformBounds(whole));
+            });
         }
 
         /// <summary>“贴纸”一页：抽到的是贴纸，没抽到的是形状；点一张看它是什么，抽到的可以贴到浮窗上。</summary>
