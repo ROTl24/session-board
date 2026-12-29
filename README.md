@@ -71,9 +71,10 @@
 ### 动态演示
 
 <div align="center">
-  <a href="docs/images/film.mp4"><img src="docs/images/film.webp" alt="37 秒演示：浮窗吸顶、会话提醒、跳转到 Claude 和 Codex、查看用量、抽贴纸" width="100%" /></a>
+  <a href="https://cdn.jsdelivr.net/gh/ROTl24/session-board@main/docs/images/film.mp4"><img src="docs/images/film.webp" alt="37 秒演示：浮窗吸顶、会话提醒、跳转到 Claude 和 Codex、查看用量、抽贴纸" width="100%" /></a>
   <br />
-  <sub>浮窗吸到顶边 → 会话提醒 → 点卡片跳到 Claude 和 Codex → 查看用量与剩余额度 → 抽贴纸并贴到浮窗上（<a href="docs/images/film.mp4">高清视频，有声音，37 秒</a>；会话与用量为演示数据）</sub>
+  <sub>浮窗吸到顶边 → 会话提醒 → 点卡片跳到 Claude 和 Codex → 查看用量与剩余额度 → 抽贴纸并贴到浮窗上（<a href="https://cdn.jsdelivr.net/gh/ROTl24/session-board@main/docs/images/film.mp4">高清视频，有声音，37 秒</a>；会话与用量为演示数据）</sub>
+  <br /><br />
 </div>
 
 <div align="center">
